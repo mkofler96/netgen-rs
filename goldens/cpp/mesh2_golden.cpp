@@ -7,7 +7,8 @@
 // geometry: the mesh size tree spans the bounding box (grading 0.3) and is
 // restricted to the segment lengths at the segment midpoints, then
 // GenerateMesh runs with maxh. <case>.out.vol is the result and <case>.txt
-// the return code. Linked against netgen's object files, since most of the
+// the return code. <case>.<op>.vol is the mesh after one MeshOptimize2d step
+// on face 1 and Compress, <case>.opt.vol after OptimizeSurface. Linked against netgen's object files, since most of the
 // mesher is not exported from libnglib.
 
 #include <mystdlib.h>
@@ -18,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -53,6 +55,14 @@ public:
     gi.v = p(1);
     return true;
   }
+  void PointBetween(const Point<3> &p1, const Point<3> &p2, double secpoint, int, const PointGeomInfo &gi1,
+                    const PointGeomInfo &gi2, Point<3> &newp, PointGeomInfo &newgi) const override {
+    newp = p1 + secpoint * (p2 - p1);
+    newgi.trignum = gi1.trignum;
+    newgi.u = gi1.u + secpoint * (gi2.u - gi1.u);
+    newgi.v = gi1.v + secpoint * (gi2.v - gi1.v);
+    if (!ProjectPointGI(1, newp, newgi)) newgi = ProjectPoint(1, newp);
+  }
   PointGeomInfo ProjectPoint(int, Point<3> &p) const override {
     p(2) = 0;
     PointGeomInfo gi;
@@ -67,6 +77,34 @@ struct Loop {
   std::vector<Point<3>> corners; // the polygon
   int nsub;                      // subdivisions per edge
 };
+
+// Loads <name>.vol and meshes it as described above; the mesh gets the plane
+// geometry, for the optimizers.
+static int MeshFace(const std::string &name, Mesh &mesh, double maxh) {
+  {
+    std::ifstream f(outdir + "/" + name + ".vol");
+    mesh.Load(f);
+  }
+  auto geo = make_shared<PlaneGeometry>();
+  mesh.SetGeometry(geo);
+  Point<3> pmin, pmax;
+  mesh.GetBox(pmin, pmax);
+  Vec<3> diag = pmax - pmin;
+  double d = diag.Length();
+  pmin -= Vec<3>(0.1 * d, 0.1 * d, 0.1 * d);
+  pmax += Vec<3>(0.1 * d, 0.1 * d, 0.1 * d);
+  mesh.SetLocalH(pmin, pmax, 0.3);
+  for (auto &seg : mesh.LineSegments())
+    mesh.RestrictLocalH(Center(mesh[seg[0]], mesh[seg[1]]), Dist(mesh[seg[0]], mesh[seg[1]]));
+
+  MeshingParameters mp;
+  Meshing2 meshing(*geo, mp, Box<3>(pmin, pmax));
+  for (PointIndex pi : mesh.Points().Range()) meshing.AddPoint(mesh[pi], pi);
+  PointGeomInfo gi;
+  gi.trignum = 1;
+  for (auto &seg : mesh.LineSegments()) meshing.AddBoundaryElement(seg[0], seg[1], gi, gi);
+  return meshing.GenerateMesh(mesh, mp, maxh, 1);
+}
 
 static void RunCase(const std::string &name, const std::vector<Loop> &loops, double maxh, double jitter = 0) {
   {
@@ -102,33 +140,39 @@ static void RunCase(const std::string &name, const std::vector<Loop> &loops, dou
     WriteFile(name + ".vol", SaveString(m));
   }
 
-  Mesh mesh;
   {
-    std::ifstream f(outdir + "/" + name + ".vol");
-    mesh.Load(f);
+    Mesh mesh;
+    int res = MeshFace(name, mesh, maxh);
+    WriteFile(name + ".out.vol", SaveString(mesh));
+    WriteFile(name + ".txt", std::to_string(res) + "\n");
+    std::printf("%s: %d points, %d trigs, result %d\n", name.c_str(), int(mesh.GetNP()), int(mesh.GetNSE()), res);
   }
-  Point<3> pmin, pmax;
-  mesh.GetBox(pmin, pmax);
-  Vec<3> diag = pmax - pmin;
-  double d = diag.Length();
-  pmin -= Vec<3>(0.1 * d, 0.1 * d, 0.1 * d);
-  pmax += Vec<3>(0.1 * d, 0.1 * d, 0.1 * d);
-  mesh.SetLocalH(pmin, pmax, 0.3);
-  for (auto &seg : mesh.LineSegments())
-    mesh.RestrictLocalH(Center(mesh[seg[0]], mesh[seg[1]]), Dist(mesh[seg[0]], mesh[seg[1]]));
-
-  PlaneGeometry geo;
-  MeshingParameters mp;
-  Meshing2 meshing(geo, mp, Box<3>(pmin, pmax));
-  for (PointIndex pi : mesh.Points().Range()) meshing.AddPoint(mesh[pi], pi);
-  PointGeomInfo gi;
-  gi.trignum = 1;
-  for (auto &seg : mesh.LineSegments()) meshing.AddBoundaryElement(seg[0], seg[1], gi, gi);
-  int res = meshing.GenerateMesh(mesh, mp, maxh, 1);
-
-  WriteFile(name + ".out.vol", SaveString(mesh));
-  WriteFile(name + ".txt", std::to_string(res) + "\n");
-  std::printf("%s: %d points, %d trigs, result %d\n", name.c_str(), int(mesh.GetNP()), int(mesh.GetNSE()), res);
+  // one optimization step after meshing (s/S = topological/metric edge
+  // swapping, m = smoothing, c = combining), then Compress
+  const std::map<char, std::string> opname = {{'s', "swap"}, {'S', "swapmetric"}, {'m', "smooth"}, {'c', "combine"}};
+  for (char op : std::string("sSmc")) {
+    Mesh mesh;
+    MeshFace(name, mesh, maxh);
+    MeshingParameters mp;
+    MeshOptimize2d opt(mesh);
+    opt.SetFaceIndex(FaceRegionIndex::FromNr1(1));
+    opt.SetMetricWeight(mp.elsizeweight);
+    switch (op) {
+    case 's': opt.EdgeSwapping(0); break;
+    case 'S': opt.EdgeSwapping(1); break;
+    case 'm': opt.ImproveMesh(mp); break;
+    case 'c': opt.CombineImprove(); break;
+    }
+    mesh.Compress();
+    WriteFile(name + "." + opname.at(op) + ".vol", SaveString(mesh));
+  }
+  {
+    Mesh mesh;
+    MeshFace(name, mesh, maxh);
+    MeshingParameters mp;
+    mesh.GetGeometry()->OptimizeSurface(mesh, mp);
+    WriteFile(name + ".opt.vol", SaveString(mesh));
+  }
 }
 
 static std::vector<Point<3>> Rect(double x0, double y0, double x1, double y1, bool ccw = true) {

@@ -19,4 +19,35 @@ pub trait SurfaceGeometry {
     /// Projects `p` onto face `surfind` without a start value
     /// (`ProjectPoint`), returning its parameters.
     fn project_point(&self, surfind: i32, p: &mut Point3) -> PointGeomInfo;
+
+    /// Maximal angle between neighbouring element normals the surface
+    /// optimizer may create; 0 for no limit (`BentEdgeAngle`).
+    fn bent_edge_angle(&self, _mp: &crate::params::MeshingParameters) -> f64 {
+        0.0
+    }
+
+    /// The point at `secpoint` between `p1` and `p2` on face `surfi`
+    /// (`PointBetween`). The default is `GeometryFace::PointBetween`
+    /// without periodic alignment: interpolate point and parameters, then
+    /// project.
+    fn point_between(
+        &self,
+        p1: &Point3,
+        p2: &Point3,
+        secpoint: f64,
+        surfi: i32,
+        gi1: &PointGeomInfo,
+        gi2: &PointGeomInfo,
+    ) -> (Point3, PointGeomInfo) {
+        let mut newp = *p1 + secpoint * (*p2 - *p1);
+        let mut newgi = PointGeomInfo {
+            trignum: gi1.trignum,
+            u: gi1.u + secpoint * (gi2.u - gi1.u),
+            v: gi1.v + secpoint * (gi2.v - gi1.v),
+        };
+        if !self.project_point_gi(surfi, &mut newp, &mut newgi) {
+            newgi = self.project_point(surfi, &mut newp);
+        }
+        (newp, newgi)
+    }
 }
