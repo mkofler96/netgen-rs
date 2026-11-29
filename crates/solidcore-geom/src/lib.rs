@@ -1,0 +1,584 @@
+//! solidcore B-rep geometry for the netgen-rs mesher: implements netgen's
+//! geometry interface ([`GeometryVertex`], [`GeometryEdge`],
+//! [`GeometryFace`]) over solidcore's neutral B-rep record
+//! (`solidcore_record::brep::Brep`), which solidcore's STEP reader and its
+//! primitives produce, evaluated with `solidcore::eval`.
+//!
+//! This takes the place of netgen's OpenCascade geometry (`libsrc/occ`),
+//! which is not ported. Differences from it:
+//!
+//! - Faces are meshed by netgen's generic surface mesher (local tangent
+//!   planes, as in `NetgenGeometry::MeshFace`), not in the face's parameter
+//!   space like `OCCMeshFace`.
+//! - The mesh size comes from the generic `NetgenGeometry::Analyse`: edge
+//!   curvature through [`GeometryEdge::calc_step`], face curvature through
+//!   [`restrict_h_trig`] on a parameter grid of each face.
+//!
+//! Every face's normal is its surface's natural normal; which solid lies on
+//! which side comes from the shells' face orientations.
+
+use std::fmt;
+
+use netgen_gprim::{BBox, Point3, Vec3};
+use netgen_mesh::{EdgePointGeomInfo, Mesh, PointGeomInfo, Segment};
+use netgen_meshing::basegeom::{
+    restrict_h_trig, GeometryEdge, GeometryFace, GeometryVertex, NetgenGeometry, ShapeProperties,
+};
+use netgen_meshing::params::MeshingParameters;
+use solidcore::eval::{Curve2Eval, CurveEval, SurfaceEval};
+use solidcore_record::brep::{Brep, Loop, Shell};
+
+/// Why a record could not be turned into a geometry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GeometryError(pub String);
+
+impl fmt::Display for GeometryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for GeometryError {}
+
+fn err(msg: impl Into<String>) -> GeometryError {
+    GeometryError(msg.into())
+}
+
+fn to_ng(v: solidcore::Vec3) -> Point3 {
+    Point3::new(v.x, v.y, v.z)
+}
+
+fn to_ngv(v: solidcore::Vec3) -> Vec3 {
+    Vec3::new(v.x, v.y, v.z)
+}
+
+fn to_sc(p: &Point3) -> solidcore::Vec3 {
+    solidcore::Vec3::new(p[0], p[1], p[2])
+}
+
+struct ScVertex {
+    p: Point3,
+    props: ShapeProperties,
+}
+
+impl GeometryVertex for ScVertex {
+    fn point(&self) -> Point3 {
+        self.p
+    }
+    fn properties(&self) -> &ShapeProperties {
+        &self.props
+    }
+}
+
+/// An edge: the record edge's curve over its interval, reparametrized to
+/// `[0, 1]` like netgen's OCC edges.
+struct ScEdge {
+    v: [usize; 2],
+    curve: CurveEval,
+    t0: f64,
+    t1: f64,
+    length: f64,
+    props: ShapeProperties,
+}
+
+impl ScEdge {
+    fn param(&self, s: f64) -> f64 {
+        self.t0 + s * (self.t1 - self.t0)
+    }
+
+    fn deriv(&self, s: f64) -> Vec3 {
+        match self.curve.derivs(self.param(s)) {
+            Some((_, d)) => (self.t1 - self.t0) * to_ngv(d),
+            None => Vec3::splat(0.0),
+        }
+    }
+
+    /// Arc length by Gauss-Legendre quadrature (5 points on 32 pieces).
+    fn compute_length(&self) -> f64 {
+        const X: [f64; 5] = [0.0, -0.538_469_310_105_683_1, 0.538_469_310_105_683_1, -0.906_179_845_938_664, 0.906_179_845_938_664];
+        const W: [f64; 5] = [0.568_888_888_888_888_9, 0.478_628_670_499_366_5, 0.478_628_670_499_366_5, 0.236_926_885_056_189_1, 0.236_926_885_056_189_1];
+        const N: usize = 32;
+        let mut len = 0.0;
+        for i in 0..N {
+            let a = i as f64 / N as f64;
+            let h = 1.0 / N as f64;
+            for k in 0..5 {
+                let s = a + 0.5 * h * (1.0 + X[k]);
+                len += 0.5 * h * W[k] * self.deriv(s).length();
+            }
+        }
+        len
+    }
+}
+
+impl GeometryEdge for ScEdge {
+    fn start_vertex(&self) -> usize {
+        self.v[0]
+    }
+    fn end_vertex(&self) -> usize {
+        self.v[1]
+    }
+    fn length(&self) -> f64 {
+        self.length
+    }
+    fn center(&self) -> Point3 {
+        self.point(0.5)
+    }
+    fn point(&self, s: f64) -> Point3 {
+        self.curve.point(self.param(s)).map_or(Point3::default(), to_ng)
+    }
+    /// The parameter step whose arc keeps a chord-height ratio of `sag`:
+    /// arc length `sag / kappa`, so that the generic analysis restricts the
+    /// size to `1 / (kappa * curvaturesafety)` along curved edges.
+    fn calc_step(&self, s: f64, sag: f64) -> f64 {
+        let Some(jet) = self.curve.jet(self.param(s)) else { return 1.0 };
+        let kappa = to_ngv(jet.curvature).length();
+        let speed = self.deriv(s).length();
+        if kappa < 1e-10 || speed == 0.0 {
+            return 1.0;
+        }
+        (sag / kappa / speed).min(1.0)
+    }
+    /// Closest point: the best of 100 samples, refined by Newton steps (as
+    /// netgen's OCC edges do when OpenCascade's projection fails).
+    fn project_point(&self, p: &mut Point3, gi: Option<&mut EdgePointGeomInfo>) {
+        let target = *p;
+        let mut best = 0.0;
+        let mut bestd = f64::INFINITY;
+        const N: usize = 100;
+        for i in 0..=N {
+            let s = i as f64 / N as f64;
+            let d = (self.point(s) - target).length2();
+            if d < bestd {
+                bestd = d;
+                best = s;
+            }
+        }
+        for _ in 0..20 {
+            let c = self.point(best);
+            let d1 = self.deriv(best);
+            let h = 1e-6;
+            let d2 = (1.0 / (2.0 * h)) * (self.deriv((best + h).min(1.0)) - self.deriv((best - h).max(0.0)));
+            let r: Vec3 = c - target;
+            let f = r * d1;
+            let fp = d1 * d1 + r * d2;
+            if fp.abs() < 1e-30 {
+                break;
+            }
+            let snew = (best - f / fp).clamp(0.0, 1.0);
+            if (snew - best).abs() < 1e-12 {
+                best = snew;
+                break;
+            }
+            best = snew;
+        }
+        if let Some(gi) = gi {
+            gi.dist = best;
+        }
+        *p = self.point(best);
+    }
+    fn tangent(&self, s: f64) -> Vec3 {
+        self.deriv(s)
+    }
+    fn properties(&self) -> &ShapeProperties {
+        &self.props
+    }
+}
+
+/// One use of an edge in a face loop: the edge, whether the loop runs from
+/// its start to its end, and its curve in the face's parameters.
+struct EdgeUse {
+    edge: usize,
+    forward: bool,
+    pcurve: Option<Curve2Eval>,
+}
+
+/// A face: the record face's surface (its NURBS form for analytic
+/// surfaces) and its loops.
+struct ScFace {
+    nr: i32,
+    surface: SurfaceEval,
+    domain: [[f64; 2]; 2],
+    /// the surface's own parameter box (`None`: unbounded or periodic)
+    clamp: [Option<(f64, f64)>; 2],
+    period: [Option<f64>; 2],
+    uses: Vec<EdgeUse>,
+    edges: Vec<usize>,
+    edge_params: Vec<(f64, f64)>,
+    bbox: BBox<3>,
+    props: ShapeProperties,
+    domin: i32,
+    domout: i32,
+}
+
+impl ScFace {
+    /// Shifts `uv` by whole periods into the face's parameter box.
+    fn unwrap_uv(&self, mut uv: [f64; 2]) -> [f64; 2] {
+        for k in 0..2 {
+            if let Some(per) = self.period[k] {
+                let [lo, hi] = self.domain[k];
+                let mid = 0.5 * (lo + hi);
+                while uv[k] < mid - 0.5 * per {
+                    uv[k] += per;
+                }
+                while uv[k] > mid + 0.5 * per {
+                    uv[k] -= per;
+                }
+            }
+        }
+        uv
+    }
+
+    fn eval_point(&self, u: f64, v: f64) -> Point3 {
+        self.surface.point([u, v]).map_or(Point3::default(), to_ng)
+    }
+
+    /// The unit natural normal at (u, v); at a degenerate point the normal
+    /// a little way into the face's parameter box.
+    fn normal_uv(&self, u: f64, v: f64) -> Vec3 {
+        let n = |u: f64, v: f64| match self.surface.derivs(u, v) {
+            Some((_, su, sv)) => to_ngv(su.cross(sv)),
+            None => Vec3::splat(0.0),
+        };
+        let mut nv = n(u, v);
+        if nv.length() < 1e-12 {
+            let cu = 0.5 * (self.domain[0][0] + self.domain[0][1]);
+            let cv = 0.5 * (self.domain[1][0] + self.domain[1][1]);
+            nv = n(u + 1e-6 * (cu - u), v + 1e-6 * (cv - v));
+        }
+        nv.normalized()
+    }
+}
+
+/// `PROJECTION_TOLERANCE` of netgen's OCC geometry.
+const PROJECTION_TOLERANCE: f64 = 1e-10;
+
+impl GeometryFace for ScFace {
+    fn edges(&self) -> &[usize] {
+        &self.edges
+    }
+    fn center(&self) -> Point3 {
+        let u = 0.5 * (self.domain[0][0] + self.domain[0][1]);
+        let v = 0.5 * (self.domain[1][0] + self.domain[1][1]);
+        self.eval_point(u, v)
+    }
+    fn n_boundaries(&self) -> usize {
+        0
+    }
+    /// The mesh segments of the face's edge uses in loop order, with the
+    /// parameters of their end points from the use's pcurve.
+    fn boundary(&self, mesh: &Mesh) -> Vec<Segment> {
+        let mut segs = Vec::new();
+        for u in &self.uses {
+            let mut es: Vec<Segment> = mesh
+                .segments()
+                .iter()
+                .filter(|s| mesh.edge_descriptor(s.index()).is_some_and(|ed| ed.edgenr() == u.edge as i32 + 1))
+                .copied()
+                .collect();
+            let (t0, t1) = self.edge_params[u.edge];
+            for s in &mut es {
+                for j in 0..2 {
+                    let t = t0 + s.epgeominfo(j).dist * (t1 - t0);
+                    let uv = match &u.pcurve {
+                        Some(pc) => pc.eval(t),
+                        None => None,
+                    };
+                    let uv = match uv {
+                        Some(uv) => uv,
+                        None => {
+                            let mut p = *mesh.points()[s[j].idx().expect("point")].point();
+                            let gi = self.project(&mut p);
+                            [gi.u, gi.v]
+                        }
+                    };
+                    let gi = s.geominfo_mut(j);
+                    gi.trignum = self.nr + 1;
+                    gi.u = uv[0];
+                    gi.v = uv[1];
+                }
+            }
+            if !u.forward {
+                es.reverse();
+                for s in &mut es {
+                    let (a, b) = (s[0], s[1]);
+                    s[0] = b;
+                    s[1] = a;
+                    let (g0, g1) = (*s.epgeominfo(0), *s.epgeominfo(1));
+                    *s.epgeominfo_mut(0) = g1;
+                    *s.epgeominfo_mut(1) = g0;
+                }
+            }
+            segs.extend(es);
+        }
+        segs
+    }
+    fn project(&self, p: &mut Point3) -> PointGeomInfo {
+        let uv = self.surface.project(to_sc(p), None, f64::INFINITY).unwrap_or([
+            0.5 * (self.domain[0][0] + self.domain[0][1]),
+            0.5 * (self.domain[1][0] + self.domain[1][1]),
+        ]);
+        let uv = self.unwrap_uv(uv);
+        *p = self.eval_point(uv[0], uv[1]);
+        PointGeomInfo { trignum: self.nr + 1, u: uv[0], v: uv[1] }
+    }
+    /// Newton iteration on the surface's first derivatives from the given
+    /// parameters (`OCCFace::ProjectPointGI`).
+    fn project_point_gi(&self, p_: &mut Point3, gi: &mut PointGeomInfo) -> bool {
+        let (mut u, mut v) = (gi.u, gi.v);
+        let p = *p_;
+        let Some((mut x, mut du, mut dv)) = self.surface.derivs(u, v).map(|(a, b, c)| (to_ng(a), to_ngv(b), to_ngv(c)))
+        else {
+            return false;
+        };
+        if (p - x).length2() <= PROJECTION_TOLERANCE * PROJECTION_TOLERANCE {
+            return true;
+        }
+        let mut count = 0;
+        let mut out = false;
+        loop {
+            count += 1;
+            let n = du.cross(&dv);
+            let det = netgen_gprim::point::determinant(&n, &du, &dv);
+            if det < 1e-15 {
+                return false;
+            }
+            let r: Vec3 = p - x;
+            let lambda = netgen_gprim::point::determinant(&n, &r, &dv) / det;
+            let mu = netgen_gprim::point::determinant(&n, &du, &r) / det;
+            u += lambda;
+            v += mu;
+            let uc = self.clamp[0].map_or(u, |(lo, hi)| u.clamp(lo, hi));
+            let vc = self.clamp[1].map_or(v, |(lo, hi)| v.clamp(lo, hi));
+            if !u.is_finite() || !v.is_finite() {
+                return false;
+            }
+            if uc != u || vc != v {
+                if out {
+                    return false;
+                }
+                out = true;
+                u = uc;
+                v = vc;
+            } else {
+                out = false;
+            }
+            let xold = x;
+            match self.surface.derivs(u, v) {
+                Some((a, b, c)) => {
+                    x = to_ng(a);
+                    du = to_ngv(b);
+                    dv = to_ngv(c);
+                }
+                None => return false,
+            }
+            if (xold - x).length2() <= PROJECTION_TOLERANCE * PROJECTION_TOLERANCE || count >= 50 {
+                break;
+            }
+        }
+        if count == 50 {
+            return false;
+        }
+        *p_ = x;
+        gi.u = u;
+        gi.v = v;
+        gi.trignum = self.nr + 1;
+        true
+    }
+    fn point(&self, gi: &PointGeomInfo) -> Point3 {
+        self.eval_point(gi.u, gi.v)
+    }
+    fn bounding_box(&self) -> BBox<3> {
+        self.bbox
+    }
+    /// The larger absolute principal curvature, from the fundamental forms.
+    fn curvature(&self, gi: &PointGeomInfo) -> f64 {
+        let (Some((_, su, sv)), Some((suu, suv, svv))) = (self.surface.derivs(gi.u, gi.v), self.surface.second(gi.u, gi.v))
+        else {
+            return 0.0;
+        };
+        let (su, sv, suu, suv, svv) = (to_ngv(su), to_ngv(sv), to_ngv(suu), to_ngv(suv), to_ngv(svv));
+        let n = su.cross(&sv);
+        let nl = n.length();
+        if nl < 1e-12 {
+            return 0.0;
+        }
+        let n = (1.0 / nl) * n;
+        let (e, f, g) = (su * su, su * sv, sv * sv);
+        let (l, m, nn) = (suu * n, suv * n, svv * n);
+        let denom = e * g - f * f;
+        if denom <= 0.0 {
+            return 0.0;
+        }
+        let k = (l * nn - m * m) / denom;
+        let h = (e * nn - 2.0 * f * m + g * l) / (2.0 * denom);
+        let disc = (h * h - k).max(0.0).sqrt();
+        (h + disc).abs().max((h - disc).abs())
+    }
+    /// Curvature restriction on a 16 x 16 grid of the face's parameter box.
+    fn restrict_h(&self, mesh: &mut Mesh, mp: &MeshingParameters) {
+        const N: usize = 16;
+        let [[u0, u1], [v0, v1]] = self.domain;
+        let gi = |i: usize, j: usize| PointGeomInfo {
+            trignum: self.nr + 1,
+            u: u0 + (u1 - u0) * i as f64 / N as f64,
+            v: v0 + (v1 - v0) * j as f64 / N as f64,
+        };
+        for i in 0..N {
+            for j in 0..N {
+                let (a, b, c, d) = (gi(i, j), gi(i + 1, j), gi(i + 1, j + 1), gi(i, j + 1));
+                restrict_h_trig(self, mesh, &a, &b, &c, mp, 0, 0.0);
+                restrict_h_trig(self, mesh, &a, &c, &d, mp, 0, 0.0);
+            }
+        }
+    }
+    fn normal(&self, p: &Point3, gi: Option<&PointGeomInfo>) -> Vec3 {
+        match gi {
+            Some(gi) => self.normal_uv(gi.u, gi.v),
+            None => {
+                let mut q = *p;
+                let g = self.project(&mut q);
+                self.normal_uv(g.u, g.v)
+            }
+        }
+    }
+    fn properties(&self) -> &ShapeProperties {
+        &self.props
+    }
+    fn domin(&self) -> i32 {
+        self.domin
+    }
+    fn domout(&self) -> i32 {
+        self.domout
+    }
+}
+
+/// Builds the mesher's geometry from a solidcore B-rep record. Every
+/// bounded, non-void region becomes a solid (domain), in region order.
+pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError> {
+    let vertices: Vec<Box<dyn GeometryVertex>> = rec
+        .vertices
+        .iter()
+        .map(|v| {
+            Box::new(ScVertex { p: Point3::new(v.point[0], v.point[1], v.point[2]), props: ShapeProperties::default() })
+                as Box<dyn GeometryVertex>
+        })
+        .collect();
+
+    let mut edges: Vec<Box<dyn GeometryEdge>> = Vec::new();
+    let mut edge_params = Vec::new();
+    for (i, e) in rec.edges.iter().enumerate() {
+        let c = solidcore_convert::curve(e.parameters()).map_err(|x| err(format!("edge {i}: {x:?}")))?;
+        let curve = CurveEval::new(&c).map_err(|x| err(format!("edge {i}: {x}")))?;
+        let mut edge = ScEdge {
+            v: [e.vertices[0] as usize, e.vertices[1] as usize],
+            curve,
+            t0: e.interval[0],
+            t1: e.interval[1],
+            length: 0.0,
+            props: ShapeProperties::default(),
+        };
+        edge.length = edge.compute_length();
+        edge_params.push((e.interval[0], e.interval[1]));
+        edges.push(Box::new(edge));
+    }
+
+    // solids: the bounded material regions; a face's domin is the solid
+    // behind its natural normal, domout the one in front
+    let mut domin = vec![-1i32; rec.faces.len()];
+    let mut domout = vec![-1i32; rec.faces.len()];
+    let mut solids = Vec::new();
+    for (ri, region) in rec.regions.iter().enumerate() {
+        if ri == 0 || region.void {
+            continue;
+        }
+        let s = solids.len() as i32;
+        solids.push(ShapeProperties::default());
+        for &sh in &region.shells {
+            if let Some(Shell::Faces { faces, .. }) = rec.shells.get(sh as usize) {
+                for of in faces {
+                    let f = of.face as usize;
+                    if of.forward {
+                        domin[f] = s;
+                    } else {
+                        domout[f] = s;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut faces: Vec<Box<dyn GeometryFace>> = Vec::new();
+    for (fi, f) in rec.faces.iter().enumerate() {
+        let s = solidcore_convert::surface(f.parameters()).map_err(|x| err(format!("face {fi}: {x:?}")))?;
+        let surface = SurfaceEval::new(&s).map_err(|x| err(format!("face {fi}: {x}")))?;
+        let dom = surface.domain();
+        let clamp = [
+            if dom.period[0].is_some() { None } else { dom.range[0] },
+            if dom.period[1].is_some() { None } else { dom.range[1] },
+        ];
+        let mut uses = Vec::new();
+        let mut fedges = Vec::new();
+        let mut bbox = BBox::<3>::empty();
+        for l in &f.loops {
+            if let Loop::Edges { edges: oes } = l {
+                for oe in oes {
+                    let e = oe.edge as usize;
+                    let pc = solidcore_convert::curve2(&oe.pcurve);
+                    uses.push(EdgeUse { edge: e, forward: oe.forward, pcurve: pc.evaluator() });
+                    if !fedges.contains(&e) {
+                        fedges.push(e);
+                    }
+                    for k in 0..=8 {
+                        bbox.add(&edges[e].point(k as f64 / 8.0));
+                    }
+                }
+            }
+        }
+        let face = ScFace {
+            nr: fi as i32,
+            surface,
+            domain: f.domain,
+            clamp,
+            period: dom.period,
+            uses,
+            edges: fedges,
+            edge_params: edge_params.clone(),
+            bbox,
+            props: ShapeProperties::default(),
+            domin: domin[fi],
+            domout: domout[fi],
+        };
+        // the surface inside the parameter box, sampled
+        let mut bbox = face.bbox;
+        let [[u0, u1], [v0, v1]] = face.domain;
+        for i in 0..=8 {
+            for j in 0..=8 {
+                bbox.add(&face.eval_point(u0 + (u1 - u0) * i as f64 / 8.0, v0 + (v1 - v0) * j as f64 / 8.0));
+            }
+        }
+        faces.push(Box::new(ScFace { bbox, ..face }));
+    }
+
+    let mut bounding_box = BBox::<3>::empty();
+    for f in &faces {
+        let b = f.bounding_box();
+        bounding_box.add(b.pmin());
+        bounding_box.add(b.pmax());
+    }
+    Ok(NetgenGeometry { vertices, edges, faces, solids, bounding_box })
+}
+
+/// Reads the solids of a STEP file (`.step` / `.stp`) as geometries, one
+/// per solid, with solidcore's STEP reader; solids it cannot read are
+/// returned as errors.
+pub fn read_step(text: &str) -> Result<Vec<Result<NetgenGeometry, GeometryError>>, GeometryError> {
+    let ex = solidcore_record::step::p21::parse(text).map_err(|e| err(format!("STEP: {e:?}")))?;
+    let read = solidcore_step::topology::read_solids(&ex);
+    let mut out: Vec<Result<NetgenGeometry, GeometryError>> =
+        read.solids.iter().map(|s| geometry_from_record(&s.brep)).collect();
+    for f in &read.failures {
+        out.push(Err(err(format!("STEP solid #{}: {}", f.item, f.message))));
+    }
+    Ok(out)
+}
