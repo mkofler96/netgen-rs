@@ -243,6 +243,7 @@ fn test_box(x1: f64, y1: f64, z1: f64) -> NetgenGeometry {
         faces,
         solids: vec![ShapeProperties::default()],
         bounding_box: BBox::new(Point3::new(0.0, 0.0, 0.0), Point3::new(x1, y1, z1)),
+        face_meshing: Default::default(),
     }
 }
 

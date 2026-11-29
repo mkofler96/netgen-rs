@@ -19,6 +19,7 @@ use netgen_mesh::{
 };
 
 use crate::geometry::SurfaceGeometry;
+use crate::surfacechart::{ParametricSurface, ProjectType, SurfaceChart};
 use crate::improve2::optimize_surface;
 use crate::meshfunc::{mesh_volume, optimize_volume};
 use crate::meshing2::{Meshing2, Meshing2Result};
@@ -132,6 +133,17 @@ pub trait GeometryFace {
     /// Domain on the normal's side (0-based, -1 for none).
     fn domout(&self) -> i32;
 
+    /// The face as a parametrized surface, for meshing in its parameters
+    /// (OCC-style face meshing); `None` for the generic tangent-plane
+    /// meshing only.
+    fn parametric(&self) -> Option<&dyn ParametricSurface> {
+        None
+    }
+
+    /// Aligns the parameters of two points across a seam or pole
+    /// (`AlignGeomInfo`); nothing by default.
+    fn align_geom_info(&self, _gi1: &mut PointGeomInfo, _gi2: &mut PointGeomInfo) {}
+
     /// The point at `secpoint` between two face points (`PointBetween`).
     fn point_between(
         &self,
@@ -142,11 +154,10 @@ pub trait GeometryFace {
         gi2: &PointGeomInfo,
     ) -> (Point3, PointGeomInfo) {
         let mut newp = *p1 + secpoint * (*p2 - *p1);
-        let mut newgi = PointGeomInfo {
-            trignum: gi1.trignum,
-            u: gi1.u + secpoint * (gi2.u - gi1.u),
-            v: gi1.v + secpoint * (gi2.v - gi1.v),
-        };
+        let (mut g1, mut g2) = (*gi1, *gi2);
+        self.align_geom_info(&mut g1, &mut g2);
+        let mut newgi =
+            PointGeomInfo { trignum: gi1.trignum, u: g1.u + secpoint * (g2.u - g1.u), v: g1.v + secpoint * (g2.v - g1.v) };
         if !self.project_point_gi(&mut newp, &mut newgi) {
             newgi = self.project(&mut newp);
         }
@@ -304,6 +315,19 @@ pub fn divide_edge(edge: &dyn GeometryEdge, mp: &MeshingParameters, mesh: &Mesh)
     (points, params)
 }
 
+/// How faces are meshed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FaceMeshing {
+    /// `NetgenGeometry::MeshFace`: local tangent planes.
+    #[default]
+    Generic,
+    /// `OCCGeometry::MeshFace`: faces with a [`GeometryFace::parametric`]
+    /// surface in their parameters (in tangent planes if that fails), with
+    /// bent edges split; and `OCCGeometry::BentEdgeAngle` for the surface
+    /// optimizer.
+    Occ,
+}
+
 /// A geometry (`NetgenGeometry`).
 pub struct NetgenGeometry {
     /// Vertices.
@@ -316,9 +340,28 @@ pub struct NetgenGeometry {
     pub solids: Vec<ShapeProperties>,
     /// Bounding box.
     pub bounding_box: BBox<3>,
+    /// How faces are meshed.
+    pub face_meshing: FaceMeshing,
 }
 
 impl SurfaceGeometry for NetgenGeometry {
+    fn bent_edge_angle(&self, mp: &MeshingParameters) -> f64 {
+        match self.face_meshing {
+            FaceMeshing::Generic => 0.0,
+            FaceMeshing::Occ => {
+                if mp.curvaturesafety <= 0.0 {
+                    return 0.0;
+                }
+                let third = std::f64::consts::PI / 3.0;
+                let a = if 1.0 / mp.curvaturesafety > third { 1.0 / mp.curvaturesafety } else { third };
+                if a < 0.5 * std::f64::consts::PI {
+                    a
+                } else {
+                    0.5 * std::f64::consts::PI
+                }
+            }
+        }
+    }
     fn normal(&self, surfind: i32, p: &Point3, gi: Option<&PointGeomInfo>) -> Vec3 {
         match self.face(surfind) {
             Some(f) => f.normal(p, gi),
@@ -606,6 +649,371 @@ impl NetgenGeometry {
         res != Meshing2Result::Ok
     }
 
+    /// Meshes face `k` (0-based) in its parameters or tangent planes
+    /// (`OCCMeshFace`); returns whether that failed. A parameter-space mesh
+    /// with folded triangles fails too; with `delete_on_failure` the
+    /// elements of a failed attempt are removed again (with `Compress`).
+    ///
+    /// # Panics
+    ///
+    /// If the face has no [`GeometryFace::parametric`] surface.
+    pub fn mesh_face_occ(
+        &self,
+        mesh: &mut Mesh,
+        mp: &MeshingParameters,
+        k: usize,
+        glob2loc: &mut [i32],
+        projecttype: ProjectType,
+        delete_on_failure: bool,
+    ) -> bool {
+        let face = self.faces[k].as_ref();
+        let surf = face.parametric().expect("OCC face meshing needs a parametric face");
+        let oldnf = mesh.surface_elements().len();
+        let bb = &self.bounding_box;
+        let chart = SurfaceChart::new(surf, projecttype);
+        let mut meshing = Meshing2::with_chart(Box::new(chart), mp, &Box3d::from_points(bb.pmin(), bb.pmax()));
+        let segments = face.boundary(mesh);
+        let k1 = k as i32 + 1;
+        let segment_gi = |seg: &Segment, j: usize| PointGeomInfo { trignum: k1, u: seg.geominfo(j).u, v: seg.geominfo(j).v };
+
+        match projecttype {
+            ProjectType::PlaneSpace => {
+                let mut cntp = 0;
+                glob2loc.fill(0);
+                for seg in &segments {
+                    for j in 0..2 {
+                        let g = seg[j].idx().expect("invalid point");
+                        if glob2loc[g] == 0 {
+                            meshing.add_point(*mesh.points()[g].point(), seg[j], None, true);
+                            cntp += 1;
+                            glob2loc[g] = cntp;
+                        }
+                    }
+                }
+                for v in self.face_vertices(k) {
+                    if glob2loc[v] == 0 {
+                        let mut p = *mesh.points()[v].point();
+                        let gi = face.project(&mut p);
+                        let mut mgi = crate::adfront2::MultiPointGeomInfo::default();
+                        mgi.add(&gi);
+                        meshing.add_point(*mesh.points()[v].point(), PointIndex::from_usize(v), Some(&mgi), true);
+                        cntp += 1;
+                        glob2loc[v] = cntp;
+                    }
+                }
+                for seg in &segments {
+                    meshing.add_boundary_element(seg[0], seg[1], &segment_gi(seg, 0), &segment_gi(seg, 1));
+                }
+            }
+            ProjectType::ParameterSpace => {
+                glob2loc.fill(0);
+                let mut uv_box = BBox::<2>::empty();
+                for seg in &segments {
+                    for i in 0..2 {
+                        uv_box.add(&netgen_gprim::Point2::new(seg.geominfo(i).u, seg.geominfo(i).v));
+                    }
+                }
+                let mut uv_tree: BoxTree<2, i32> = BoxTree::new(uv_box.pmin(), uv_box.pmax());
+                let mut tol = 1e99;
+                for seg in &segments {
+                    let p1 = netgen_gprim::Point2::new(seg.geominfo(0).u, seg.geominfo(0).v);
+                    let p2 = netgen_gprim::Point2::new(seg.geominfo(1).u, seg.geominfo(1).v);
+                    tol = min2(tol, netgen_gprim::dist(&p1, &p2));
+                }
+                uv_tree.set_tolerance(0.9 * tol);
+                for seg in &segments {
+                    let gi = [segment_gi(seg, 0), segment_gi(seg, 1)];
+                    let mut locpnum = [crate::index::Front2PointIndex::INVALID; 2];
+                    for j in 0..2 {
+                        let uv = netgen_gprim::Point2::new(gi[j].u, gi[j].v);
+                        let mut found = false;
+                        for fp in uv_tree.get_intersecting(&uv, &uv) {
+                            let f = crate::index::Front2PointIndex::from_nr1(fp);
+                            if meshing.global_index(f) == seg[j] {
+                                locpnum[j] = f;
+                                found = true;
+                            }
+                        }
+                        if !found {
+                            let g = seg[j].idx().expect("invalid point");
+                            locpnum[j] = meshing.add_point(*mesh.points()[g].point(), seg[j], None, true);
+                            glob2loc[g] = locpnum[j].nr1();
+                            uv_tree.insert(&uv, &uv, locpnum[j].nr1());
+                        }
+                    }
+                    meshing.add_boundary_element_front(locpnum[0], locpnum[1], &gi[0], &gi[1]);
+                }
+                for v in self.face_vertices(k) {
+                    if glob2loc[v] == 0 {
+                        let mut p = *mesh.points()[v].point();
+                        let gi = face.project(&mut p);
+                        let mut mgi = crate::adfront2::MultiPointGeomInfo::default();
+                        mgi.add(&gi);
+                        let f = meshing.add_point(*mesh.points()[v].point(), PointIndex::from_usize(v), Some(&mgi), true);
+                        glob2loc[v] = f.nr1();
+                        let uv = netgen_gprim::Point2::new(gi.u, gi.v);
+                        uv_tree.insert(&uv, &uv, glob2loc[v]);
+                    }
+                }
+            }
+        }
+
+        let props = face.properties();
+        let maxh = min2(mp.maxh, props.maxh);
+        let noldsurfel = mesh.surface_elements().len();
+        let layer = props.layer.max(0) as usize;
+        let mp_without_overlap = MeshingParameters { checkoverlap: false, ..mp.clone() };
+        let res = meshing.generate_mesh(mesh, &mp_without_overlap, maxh, k1, layer);
+        let mut meshing_failed = res != Meshing2Result::Ok;
+
+        if !meshing_failed && projecttype == ProjectType::ParameterSpace {
+            let (mut npos, mut nneg) = (0, 0);
+            for sei in noldsurfel..mesh.surface_elements().len() {
+                let el = mesh.surface_elements()[sei];
+                if el.np() != 3 {
+                    continue;
+                }
+                let p = |i: usize| *mesh.points()[el[i].idx().expect("invalid point")].point();
+                let (p0, p1, p2) = (p(0), p(1), p(2));
+                let n = (p1 - p0).cross(&(p2 - p0));
+                let ns = face.normal(&netgen_gprim::point::center3(&p0, &p1, &p2), Some(&el.geominfo()[0]));
+                let c = n * ns / (n.length() * ns.length() + 1e-300);
+                if c > 0.5 {
+                    npos += 1;
+                }
+                if c < -0.5 {
+                    nneg += 1;
+                }
+            }
+            if npos > 0 && nneg > 0 {
+                meshing_failed = true;
+            }
+        }
+
+        if meshing_failed && delete_on_failure {
+            for sei in noldsurfel..mesh.surface_elements().len() {
+                mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).unwrap_or_else(|| unreachable!()).delete();
+            }
+            mesh.compress();
+        }
+        for sei in oldnf..mesh.surface_elements().len() {
+            let el = mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).unwrap_or_else(|| unreachable!());
+            el.set_index(FaceRegionIndex::from_nr1(k1));
+        }
+        if !meshing_failed {
+            self.split_bent_edges(mesh, mp, noldsurfel);
+        }
+        mesh.find_illegal_trigs();
+        meshing_failed
+    }
+
+    /// Splits the surface edges (of elements from `first` on) whose
+    /// normals turn by more than the bent edge angle at their midpoint on
+    /// the surface, unless the new triangles would overlap the mesh
+    /// (`SplitBentEdges`).
+    pub fn split_bent_edges(&self, mesh: &mut Mesh, mp: &MeshingParameters, first: usize) {
+        use std::collections::{BTreeMap, BTreeSet};
+        let maxturn = self.bent_edge_angle(mp);
+        if maxturn <= 0.0 || self.faces.is_empty() {
+            return;
+        }
+        let face_of = |el: &netgen_mesh::Element2d| -> Option<&dyn GeometryFace> {
+            let nr = el.index().nr0();
+            if nr < 0 || nr as usize >= self.faces.len() {
+                return None;
+            }
+            Some(self.faces[nr as usize].as_ref())
+        };
+        type Key = (i32, PointIndex, PointIndex);
+        let key = |f: i32, a: PointIndex, b: PointIndex| -> Key {
+            if a < b {
+                (f, a, b)
+            } else {
+                (f, b, a)
+            }
+        };
+        struct Mark {
+            mid: PointIndex,
+            gi: PointGeomInfo,
+            p: Point3,
+            layer: i32,
+        }
+        let mut straight: BTreeSet<Key> = BTreeSet::new();
+        let mut segedges: BTreeSet<(PointIndex, PointIndex)> = BTreeSet::new();
+        for seg in mesh.segments() {
+            segedges.insert(if seg[0] < seg[1] { (seg[0], seg[1]) } else { (seg[1], seg[0]) });
+        }
+        let pt = |m: &Mesh, pi: PointIndex| *m.points()[pi.idx().expect("invalid point")].point();
+        let mut nsplit = 0;
+        for _round in 0..8 {
+            let mut opposite: BTreeMap<Key, Vec<PointIndex>> = BTreeMap::new();
+            for sei in first..mesh.surface_elements().len() {
+                let el = &mesh.surface_elements()[sei];
+                if el.is_deleted() || el.typ() != netgen_mesh::ElementType::Trig || face_of(el).is_none() {
+                    continue;
+                }
+                for i in 0..3 {
+                    opposite.entry(key(el.index().nr0(), el[i], el[(i + 1) % 3])).or_default().push(el[(i + 2) % 3]);
+                }
+            }
+            let mut marked: BTreeMap<Key, Mark> = BTreeMap::new();
+            for sei in first..mesh.surface_elements().len() {
+                let el = mesh.surface_elements()[sei];
+                if el.is_deleted() || el.typ() != netgen_mesh::ElementType::Trig {
+                    continue;
+                }
+                let Some(gface) = face_of(&el) else { continue };
+                for i in 0..3 {
+                    let j = (i + 1) % 3;
+                    let e = key(el.index().nr0(), el[i], el[j]);
+                    if opposite.get(&e).map_or(0, Vec::len) != 2 || marked.contains_key(&e) || straight.contains(&e) {
+                        continue;
+                    }
+                    if segedges.contains(&(e.1, e.2)) {
+                        continue;
+                    }
+                    let (mut g1, mut g2) = (el.geominfo()[i], el.geominfo()[j]);
+                    gface.align_geom_info(&mut g1, &mut g2);
+                    let mut gm = g1;
+                    gm.u = 0.5 * (g1.u + g2.u);
+                    gm.v = 0.5 * (g1.v + g2.v);
+                    let pm = gface.point(&gm);
+                    let n1 = gface.normal(&pt(mesh, el[i]), Some(&g1)).normalized();
+                    let n2 = gface.normal(&pt(mesh, el[j]), Some(&g2)).normalized();
+                    let nm = gface.normal(&pm, Some(&gm)).normalized();
+                    let turn = netgen_gprim::math::acos((n1 * nm).clamp(-1.0, 1.0)) + netgen_gprim::math::acos((nm * n2).clamp(-1.0, 1.0));
+                    // straight also for a NaN turn, like upstream's !(turn >= maxturn)
+                    if turn.partial_cmp(&maxturn).is_none_or(|o| o == std::cmp::Ordering::Less) {
+                        straight.insert(e);
+                        continue;
+                    }
+                    gm.trignum = el.index().nr1();
+                    let layer = mesh.points()[el[i].idx().expect("invalid point")].layer();
+                    marked.insert(e, Mark { mid: PointIndex::INVALID, gi: gm, p: pm, layer });
+                }
+            }
+            if marked.is_empty() {
+                break;
+            }
+            let mut region = BBox::<3>::empty();
+            for (e, mk) in &marked {
+                region.add(&mk.p);
+                region.add(&pt(mesh, e.1));
+                region.add(&pt(mesh, e.2));
+                for &c in &opposite[e] {
+                    region.add(&pt(mesh, c));
+                }
+            }
+            region.increase(1e-3 * region.diam());
+            let mut setree: BoxTree<3, SurfaceElementIndex> = BoxTree::new(region.pmin(), region.pmax());
+            for (sei, el) in mesh.surface_elements().iter().enumerate() {
+                if el.is_deleted() || el.typ() != netgen_mesh::ElementType::Trig {
+                    continue;
+                }
+                let mut b = BBox::<3>::new(pt(mesh, el[0]), pt(mesh, el[1]));
+                b.add(&pt(mesh, el[2]));
+                if b.intersects(&region) {
+                    setree.insert(b.pmin(), b.pmax(), SurfaceElementIndex::from_usize(sei));
+                }
+            }
+            let keys: Vec<Key> = marked.keys().copied().collect();
+            for e in keys {
+                let mkp = marked[&e].p;
+                let mut overlap = false;
+                for &c in &opposite[&e] {
+                    for (a, b) in [(e.1, c), (e.2, c)] {
+                        let (pa, pb) = (pt(mesh, a), pt(mesh, b));
+                        let mut bx = BBox::<3>::new(mkp, pa);
+                        bx.add(&pb);
+                        setree.get_first_intersecting(bx.pmin(), bx.pmax(), |sej| {
+                            let el2 = &mesh.surface_elements()[sej.idx().expect("invalid element")];
+                            let q = [pt(mesh, el2[0]), pt(mesh, el2[1]), pt(mesh, el2[2])];
+                            overlap = overlap
+                                || netgen_gprim::geomtest3d::intersect_triangle_triangle([&mkp, &pa, &pb], [&q[0], &q[1], &q[2]]);
+                            overlap
+                        });
+                    }
+                }
+                if overlap {
+                    straight.insert(e);
+                    marked.remove(&e);
+                } else {
+                    let layer = marked[&e].layer;
+                    let mid = mesh.add_point_with(mkp, layer, PointType::Surface);
+                    marked.get_mut(&e).unwrap_or_else(|| unreachable!()).mid = mid;
+                }
+            }
+            if marked.is_empty() {
+                break;
+            }
+            let nse_before = mesh.surface_elements().len();
+            for sei in first..nse_before {
+                let el = mesh.surface_elements()[sei];
+                if el.is_deleted() || el.typ() != netgen_mesh::ElementType::Trig || face_of(&el).is_none() {
+                    continue;
+                }
+                let fnr = el.index().nr0();
+                let v = [el[0], el[1], el[2]];
+                let g = [el.geominfo()[0], el.geominfo()[1], el.geominfo()[2]];
+                let mut has = [false; 3];
+                let mut m = [PointIndex::INVALID; 3];
+                let mut gm = [PointGeomInfo::default(); 3];
+                let mut nm = 0;
+                for i in 0..3 {
+                    if let Some(mk) = marked.get(&key(fnr, v[i], v[(i + 1) % 3])) {
+                        has[i] = true;
+                        m[i] = mk.mid;
+                        gm[i] = mk.gi;
+                        nm += 1;
+                    }
+                }
+                if nm == 0 {
+                    continue;
+                }
+                let mut kids: Vec<([PointIndex; 3], [PointGeomInfo; 3])> = Vec::new();
+                let mut add = |a: PointIndex, ga: PointGeomInfo, b: PointIndex, gb: PointGeomInfo, c: PointIndex, gc: PointGeomInfo| {
+                    kids.push(([a, b, c], [ga, gb, gc]));
+                };
+                if nm == 3 {
+                    add(v[0], g[0], m[0], gm[0], m[2], gm[2]);
+                    add(v[1], g[1], m[1], gm[1], m[0], gm[0]);
+                    add(v[2], g[2], m[2], gm[2], m[1], gm[1]);
+                    add(m[0], gm[0], m[1], gm[1], m[2], gm[2]);
+                } else if nm == 1 {
+                    let i = if has[0] { 0 } else if has[1] { 1 } else { 2 };
+                    let (j, l) = ((i + 1) % 3, (i + 2) % 3);
+                    add(v[i], g[i], m[i], gm[i], v[l], g[l]);
+                    add(m[i], gm[i], v[j], g[j], v[l], g[l]);
+                } else {
+                    let i = if !has[0] { 1 } else if !has[1] { 2 } else { 0 };
+                    let (j, l) = ((i + 1) % 3, (i + 2) % 3);
+                    add(m[i], gm[i], v[j], g[j], m[j], gm[j]);
+                    add(v[i], g[i], m[i], gm[i], v[l], g[l]);
+                    add(m[i], gm[i], m[j], gm[j], v[l], g[l]);
+                }
+                {
+                    let r = mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).unwrap_or_else(|| unreachable!());
+                    for q in 0..3 {
+                        r[q] = kids[0].0[q];
+                        r.geominfo_mut()[q] = kids[0].1[q];
+                    }
+                }
+                for kid in &kids[1..] {
+                    let mut nel = netgen_mesh::Element2d::trig(kid.0);
+                    nel.set_index(el.index());
+                    for q in 0..3 {
+                        nel.geominfo_mut()[q] = kid.1[q];
+                    }
+                    mesh.add_surface_element(nel);
+                }
+            }
+            nsplit += marked.len();
+        }
+        if nsplit > 0 {
+            mesh.calc_surfaces_of_node();
+        }
+    }
+
     /// Meshes all faces and optimizes the surface mesh (`MeshSurface`).
     /// Returns the number of faces that failed.
     pub fn mesh_surface(&self, mesh: &mut Mesh, mp: &MeshingParameters) -> usize {
@@ -634,7 +1042,20 @@ impl NetgenGeometry {
             if glob2loc.len() < mesh.points().len() {
                 glob2loc.resize(mesh.points().len(), 0);
             }
-            if self.mesh_face(mesh, mp, k, &mut glob2loc) {
+            let failed = match (self.face_meshing, self.faces[k].parametric()) {
+                (FaceMeshing::Occ, Some(_)) => {
+                    let mut failed = self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::ParameterSpace, true);
+                    if failed {
+                        if glob2loc.len() < mesh.points().len() {
+                            glob2loc.resize(mesh.points().len(), 0);
+                        }
+                        failed = self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::PlaneSpace, false);
+                    }
+                    failed
+                }
+                _ => self.mesh_face(mesh, mp, k, &mut glob2loc),
+            };
+            if failed {
                 n_failed_faces += 1;
             }
         }

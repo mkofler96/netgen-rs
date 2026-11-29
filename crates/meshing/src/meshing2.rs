@@ -6,10 +6,11 @@
 //! fitting rule and maps the new points back onto the surface.
 //!
 //! The port is upstream's base class: the chart is the whole face and the
-//! local plane comes from the geometry's normals. Not ported yet: quad
-//! meshing (`mp.quad`, it needs `Element2d::CalcJacobianBadness`), the
-//! maximal area (`SetMaxArea`), and the overrides of derived classes
-//! (other charts, as for STL).
+//! local plane comes from the geometry's normals; derived classes' charts
+//! plug in through [`Meshing2Chart`]. Not ported yet: quad meshing
+//! (`mp.quad`, it needs `Element2d::CalcJacobianBadness`) and the other
+//! virtual functions of derived classes (`BelongsToActiveChart`,
+//! `GetChartBoundary`, ...).
 
 use netgen_gprim::geomtest3d::local_coordinates;
 use netgen_gprim::point::center2;
@@ -64,6 +65,85 @@ fn calc_element_badness(points: &[Point2], elem: &LocalElement) -> f64 {
     10.0 * (c * cir * cir / area - 1.0) + 1.0 / l12 + l12 + 1.0 / l13 + l13 + 1.0 / l23 + l23 - 6.0
 }
 
+/// The chart failed for the current base line: upstream's
+/// `SingularMatrixException` / `UVBoundsException`, which end the meshing of
+/// the face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChartError;
+
+/// The local 2D chart of surface meshing: the virtual transformation
+/// functions of `Meshing2` that derived classes override.
+pub trait Meshing2Chart {
+    /// Sets up the chart for the base line `p1 p2` (`DefineTransformation`).
+    fn define_transformation(
+        &mut self,
+        p1: Point3,
+        p2: Point3,
+        gi1: &PointGeomInfo,
+        gi2: &PointGeomInfo,
+    ) -> Result<(), ChartError>;
+    /// Chart coordinates in units of `h`, and the zone (-1: the surface
+    /// faces away) (`TransformToPlain`).
+    fn transform_to_plain(&self, locpoint: &Point3, geominfo: &MultiPointGeomInfo, h: f64) -> (Point2, i32);
+    /// The surface point of chart point `plainpoint`, updating `gi`
+    /// (`TransformFromPlain`).
+    fn transform_from_plain(&self, plainpoint: &Point2, gi: &mut PointGeomInfo, h: f64) -> Point3;
+}
+
+/// Upstream's base class chart: the plane tangent to the surface at the
+/// base line, with normals and projection from the geometry.
+pub struct TangentPlaneChart<'g> {
+    geo: &'g dyn SurfaceGeometry,
+    ex: Vec3,
+    ey: Vec3,
+    ez: Vec3,
+    p1: Point3,
+}
+
+impl<'g> TangentPlaneChart<'g> {
+    /// The chart for `geo`.
+    pub fn new(geo: &'g dyn SurfaceGeometry) -> Self {
+        Self { geo, ex: Vec3::splat(0.0), ey: Vec3::splat(0.0), ez: Vec3::splat(0.0), p1: Point3::default() }
+    }
+}
+
+impl Meshing2Chart for TangentPlaneChart<'_> {
+    fn define_transformation(
+        &mut self,
+        p1: Point3,
+        p2: Point3,
+        gi1: &PointGeomInfo,
+        gi2: &PointGeomInfo,
+    ) -> Result<(), ChartError> {
+        self.p1 = p1;
+        let n1 = self.geo.normal(gi1.trignum, &p1, Some(gi1));
+        let n2 = self.geo.normal(gi2.trignum, &p2, Some(gi2));
+        self.ez = 0.5 * (n1 + n2);
+        self.ez.normalize();
+        self.ex = (p2 - p1).normalized();
+        self.ez -= (self.ez * self.ex) * self.ex;
+        self.ez.normalize();
+        self.ey = self.ez.cross(&self.ex);
+        Ok(())
+    }
+
+    fn transform_to_plain(&self, locpoint: &Point3, geominfo: &MultiPointGeomInfo, h: f64) -> (Point2, i32) {
+        let gi = geominfo.0.first().copied().unwrap_or_default();
+        let n = self.geo.normal(gi.trignum, locpoint, Some(&gi));
+        let p1p: Vec3 = *locpoint - self.p1;
+        let pp = Point2::new((p1p * self.ex) / h, (p1p * self.ey) / h);
+        (pp, if n * self.ez < 0.0 { -1 } else { 0 })
+    }
+
+    fn transform_from_plain(&self, plainpoint: &Point2, gi: &mut PointGeomInfo, h: f64) -> Point3 {
+        let mut locpoint = self.p1 + (h * plainpoint[0]) * self.ex + (h * plainpoint[1]) * self.ey;
+        if !self.geo.project_point_gi(gi.trignum, &mut locpoint, gi) {
+            *gi = self.geo.project_point(gi.trignum, &mut locpoint);
+        }
+        locpoint
+    }
+}
+
 /// The surface mesher (`Meshing2`).
 pub struct Meshing2<'g> {
     adfront: AdFront2,
@@ -73,12 +153,8 @@ pub struct Meshing2<'g> {
     canuse: Vec<i32>,
     foundmap: Vec<i32>,
     boundingbox: Box3d,
-    ex: Vec3,
-    ey: Vec3,
-    ez: Vec3,
-    p1: Point3,
-    p2: Point3,
-    geo: &'g dyn SurfaceGeometry,
+    maxarea: f64,
+    chart: Box<dyn Meshing2Chart + 'g>,
 }
 
 impl<'g> Meshing2<'g> {
@@ -89,6 +165,15 @@ impl<'g> Meshing2<'g> {
     ///
     /// For `mp.quad`, which is not ported yet.
     pub fn new(geo: &'g dyn SurfaceGeometry, mp: &MeshingParameters, bbox: &Box3d) -> Self {
+        Self::with_chart(Box::new(TangentPlaneChart::new(geo)), mp, bbox)
+    }
+
+    /// A mesher with its own chart (a derived class upstream).
+    ///
+    /// # Panics
+    ///
+    /// For `mp.quad`, which is not ported yet.
+    pub fn with_chart(chart: Box<dyn Meshing2Chart + 'g>, mp: &MeshingParameters, bbox: &Box3d) -> Self {
         assert!(!mp.quad, "quad surface meshing is not ported yet");
         let rules = load_rules2(builtin::TRIARULES).expect("built-in triangle rules");
         Self {
@@ -99,13 +184,15 @@ impl<'g> Meshing2<'g> {
             canuse: Vec::new(),
             foundmap: Vec::new(),
             boundingbox: *bbox,
-            ex: Vec3::splat(0.0),
-            ey: Vec3::splat(0.0),
-            ez: Vec3::splat(0.0),
-            p1: Point3::default(),
-            p2: Point3::default(),
-            geo,
+            maxarea: -1.0,
+            chart,
         }
+    }
+
+    /// Gives up once the new elements cover more than `amaxarea`
+    /// (`SetMaxArea`); off for values <= 0.
+    pub fn set_max_area(&mut self, amaxarea: f64) {
+        self.maxarea = amaxarea;
     }
 
     /// The front.
@@ -142,42 +229,21 @@ impl<'g> Meshing2<'g> {
         self.adfront.add_line(f1, f2, gi1, gi2);
     }
 
+    /// Adds a boundary segment between front points (`AddBoundaryElement`
+    /// with front indices).
+    pub fn add_boundary_element_front(
+        &mut self,
+        f1: Front2PointIndex,
+        f2: Front2PointIndex,
+        gi1: &PointGeomInfo,
+        gi2: &PointGeomInfo,
+    ) {
+        self.adfront.add_line(f1, f2, gi1, gi2);
+    }
+
     /// How often each rule was used in the last run.
     pub fn rule_usage(&self) -> &[i32] {
         &self.ruleused
-    }
-
-    /// The plane tangent at the base line `p1 p2` (`DefineTransformation`).
-    fn define_transformation(&mut self, p1: Point3, p2: Point3, gi1: &PointGeomInfo, gi2: &PointGeomInfo) {
-        self.p1 = p1;
-        self.p2 = p2;
-        let n1 = self.geo.normal(gi1.trignum, &p1, Some(gi1));
-        let n2 = self.geo.normal(gi2.trignum, &p2, Some(gi2));
-        self.ez = 0.5 * (n1 + n2);
-        self.ez.normalize();
-        self.ex = (p2 - p1).normalized();
-        self.ez -= (self.ez * self.ex) * self.ex;
-        self.ez.normalize();
-        self.ey = self.ez.cross(&self.ex);
-    }
-
-    /// Plane coordinates in units of `h`, and the zone (-1 if the surface
-    /// faces away) (`TransformToPlain`).
-    fn transform_to_plain(&self, locpoint: &Point3, geominfo: &MultiPointGeomInfo, h: f64) -> (Point2, i32) {
-        let gi = geominfo.0.first().copied().unwrap_or_default();
-        let n = self.geo.normal(gi.trignum, locpoint, Some(&gi));
-        let p1p: Vec3 = *locpoint - self.p1;
-        let pp = Point2::new((p1p * self.ex) / h, (p1p * self.ey) / h);
-        (pp, if n * self.ez < 0.0 { -1 } else { 0 })
-    }
-
-    /// The surface point of a plane point (`TransformFromPlain`).
-    fn transform_from_plain(&self, plainpoint: &Point2, gi: &mut PointGeomInfo, h: f64) -> Point3 {
-        let mut locpoint = self.p1 + (h * plainpoint[0]) * self.ex + (h * plainpoint[1]) * self.ey;
-        if !self.geo.project_point_gi(gi.trignum, &mut locpoint, gi) {
-            *gi = self.geo.project_point(gi.trignum, &mut locpoint);
-        }
-        locpoint
     }
 
     /// Finds the best rule for the local environment (`ApplyRules`):
@@ -608,6 +674,9 @@ impl<'g> Meshing2<'g> {
         let mut locelements: Vec<LocalElement> = Vec::new();
         let mut dellines: Vec<i32> = Vec::new();
         let mut upgeominfo: Vec<PointGeomInfo> = Vec::new();
+        // the area meshed in this run (upstream starts from the mesh's
+        // surface area and compares the difference)
+        let mut meshedarea = 0.0;
 
         while !self.adfront.is_empty() {
             let mut loc = Locals::default();
@@ -652,11 +721,14 @@ impl<'g> Meshing2<'g> {
             let mut maxlegalline = 0;
             if found {
                 oldnp = loc.points.len();
-                self.define_transformation(p1, p2, &blgeominfo1, &blgeominfo2);
+                if self.chart.define_transformation(p1, p2, &blgeominfo1, &blgeominfo2).is_err() {
+                    // upstream's exception leaves GenerateMesh here
+                    return Meshing2Result::GiveUp;
+                }
                 plainpoints.clear();
                 plainzones.clear();
                 for i in 0..loc.points.len() {
-                    let (pp, zone) = self.transform_to_plain(&loc.points[i], &loc.geominfo[i], h);
+                    let (pp, zone) = self.chart.transform_to_plain(&loc.points[i], &loc.geominfo[i], h);
                     plainpoints.push(pp);
                     plainzones.push(zone);
                 }
@@ -750,7 +822,7 @@ impl<'g> Meshing2<'g> {
                 for i in oldnp..plainpoints.len() {
                     upgeominfo[i] = blgeominfo1;
                     let mut gi = upgeominfo[i];
-                    loc.points[i] = self.transform_from_plain(&plainpoints[i], &mut gi, h);
+                    loc.points[i] = self.chart.transform_from_plain(&plainpoints[i], &mut gi, h);
                     upgeominfo[i] = gi;
                 }
             }
@@ -909,6 +981,15 @@ impl<'g> Meshing2<'g> {
                     b.add_point(&pt(1));
                     b.add_point(&pt(2));
                     surfeltree.insert(&b.pmin(), &b.pmax(), sei);
+
+                    let mut trigarea = (pt(1) - pt(0)).cross(&(pt(2) - pt(0))).length() / 2.0;
+                    if mtri.np() == 4 {
+                        trigarea += (pt(2) - pt(0)).cross(&(pt(3) - pt(0))).length() / 2.0;
+                    }
+                    meshedarea += trigarea;
+                    if self.maxarea > 0.0 && meshedarea > self.maxarea {
+                        return Meshing2Result::GiveUp;
+                    }
 
                     for &gpi in mtri.pnums() {
                         let g = gpi.idx().expect("invalid point");

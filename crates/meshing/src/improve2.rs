@@ -6,9 +6,9 @@
 //! sequentially, which gives upstream's serial results.
 //!
 //! Not ported: `GenericImprove` (used instead of edge swapping when quads
-//! touch surface points), and quad smoothing. `Mesh::LegalTrig` is always
-//! true here (upstream marks illegal triangles only in boundary layer
-//! generation), so `SplitImprove` never splits.
+//! touch surface points), and quad smoothing. Illegal triangles are the
+//! duplicates `Mesh::find_illegal_trigs` marked (upstream's OCC face
+//! meshing calls it); without marks every triangle is legal.
 
 use netgen_gprim::geom3d::angle;
 use netgen_gprim::{dist2, Point3, Vec3};
@@ -262,8 +262,24 @@ impl<'a> MeshOptimize2d<'a> {
                     < calc_triangle_badness(&p(pi1), &p(pi2), &p(pi3), mw, loch)
                         + calc_triangle_badness(&p(pi2), &p(pi1), &p(pi4), mw, loch)
             };
-            // LegalTrig is always true: the legality comparison never
-            // changes the decision
+            let mut should = should;
+            let mut sw1 = self.mesh.surface_elements()[sidx(t1)];
+            sw1[0] = pi4;
+            sw1[1] = pi3;
+            sw1[2] = pi1;
+            let mut sw2 = sw1;
+            sw2[0] = pi3;
+            sw2[1] = pi4;
+            sw2[2] = pi2;
+            let lt = |el: &netgen_mesh::Element2d| i32::from(self.mesh.legal_trig(el));
+            let legal1 = lt(&el1) + lt(&el2);
+            let legal2 = lt(&sw1) + lt(&sw2);
+            if legal1 < legal2 {
+                should = true;
+            }
+            if legal2 < legal1 {
+                should = false;
+            }
             do_swap = should;
             if should && !check_only {
                 let e1 = self.mesh.surface_element_mut(t1).unwrap_or_else(|| unreachable!());
@@ -449,9 +465,12 @@ impl<'a> MeshOptimize2d<'a> {
         let mw = self.metricweight;
         let p = |m: &Mesh, pi: PointIndex| *m.points()[pidx(pi)].point();
         let mut bad1 = 0.0;
+        let mut illegal1 = 0;
+        let mut illegal2 = 0;
         for &sei in hasonepi.iter().chain(hasbothpi.iter()) {
             let el = &self.mesh.surface_elements()[sidx(sei)];
             bad1 += calc_triangle_badness_n(&p(self.mesh, el[0]), &p(self.mesh, el[1]), &p(self.mesh, el[2]), &nv, mw, loch);
+            illegal1 += 1 - i32::from(self.mesh.legal_trig(el));
         }
         let hb0 = &self.mesh.surface_elements()[sidx(hasbothpi[0])];
         let pos = hb0.pnums()[..3].iter().position(|&q| q == pi1).map_or(-1, |k| k as i32);
@@ -497,9 +516,14 @@ impl<'a> MeshOptimize2d<'a> {
                     }
                 }
             }
+            illegal2 += 1 - i32::from(self.mesh.legal_trig(&el));
         }
 
-        let should = bad2 < bad1 && bad2 < 1e4;
+        let mut should = illegal2 <= illegal1 && bad2 < bad1 && bad2 < 1e4;
+        if illegal2 < illegal1 {
+            should = true;
+            bad1 += 1e4;
+        }
         let d_badness = f64::from(u8::from(should)) * (bad2 - bad1);
         if check_only {
             return d_badness;
@@ -615,13 +639,91 @@ impl<'a> MeshOptimize2d<'a> {
         }
     }
 
-    /// Splits illegal triangles (`SplitImprove`). With no face set, runs on
-    /// every face and compresses. As `Mesh::LegalTrig` is always true here,
-    /// nothing is split.
+    /// Splits each illegal triangle and its neighbour across its longest
+    /// non-segment edge at the edge's midpoint (`SplitImprove`). With no
+    /// face set, runs on every face and compresses.
     pub fn split_improve(&mut self) {
         if !self.faceindex.is_valid() {
             self.mesh.calc_surfaces_of_node();
+            for fi in 0..self.mesh.nfd() {
+                self.faceindex = FaceRegionIndex::from_usize(fi);
+                self.split_improve();
+            }
+            self.faceindex = FaceRegionIndex::INVALID;
             self.mesh.compress();
+            return;
+        }
+        let faceindex = self.faceindex;
+        let elements = self.mesh.surface_elements_of_face(faceindex);
+        if elements.iter().any(|&e| self.mesh.surface_elements()[sidx(e)].np() != 3) {
+            return;
+        }
+        // the elements on each non-segment edge: first and last
+        let mut els_on_edge: std::collections::HashMap<[PointIndex; 2], (SurfaceElementIndex, SurfaceElementIndex)> =
+            std::collections::HashMap::new();
+        for &sei in &elements {
+            let sel = &self.mesh.surface_elements()[sidx(sei)];
+            for j in 0..3 {
+                let (pi1, pi2) = (sel[(j + 1) % 3], sel[(j + 2) % 3]);
+                if self.mesh.segment_between(pi1, pi2).is_some() {
+                    continue;
+                }
+                let k = if pi1 < pi2 { [pi1, pi2] } else { [pi2, pi1] };
+                els_on_edge.entry(k).and_modify(|e| e.1 = sei).or_insert((sei, sei));
+            }
+        }
+        let p = |m: &Mesh, pi: PointIndex| *m.points()[pidx(pi)].point();
+        for &sei in &elements {
+            let sel = self.mesh.surface_elements()[sidx(sei)];
+            if sel.is_deleted() || self.mesh.legal_trig(&sel) {
+                continue;
+            }
+            let mut edge = [PointIndex::INVALID; 2];
+            let mut edge_len = 0.0;
+            let (mut pi1, mut pi2, mut pi3) = (PointIndex::INVALID, PointIndex::INVALID, PointIndex::INVALID);
+            let (mut gi1, mut gi2, mut gi3) = (PointGeomInfo::default(), PointGeomInfo::default(), PointGeomInfo::default());
+            for j in 1..4 {
+                let (a, b) = (sel[(j - 1) % 3], sel[j % 3]);
+                if self.mesh.segment_between(a, b).is_some() {
+                    continue;
+                }
+                let len = (p(self.mesh, b) - p(self.mesh, a)).length();
+                if len > edge_len {
+                    edge = if a < b { [a, b] } else { [b, a] };
+                    edge_len = len;
+                    pi1 = a;
+                    pi2 = b;
+                    pi3 = sel[(j + 1) % 3];
+                    gi1 = sel.geominfo()[(j - 1) % 3];
+                    gi2 = sel.geominfo()[j % 3];
+                    gi3 = sel.geominfo()[(j + 1) % 3];
+                }
+            }
+            assert!(edge_len != 0.0, "Couldn't find edge to split, something is wrong");
+            let (e0, e1) = els_on_edge[&edge];
+            let other_i = if e0 == sei { e1 } else { e0 };
+            let other = self.mesh.surface_elements()[sidx(other_i)];
+            let mut pi4 = PointIndex::INVALID;
+            let mut gi4 = PointGeomInfo::default();
+            for j in 0..3 {
+                if other[j] != pi1 && other[j] != pi2 {
+                    pi4 = other[j];
+                    gi4 = other.geominfo()[j];
+                    break;
+                }
+            }
+            let (p5, gi5) = self.geo.point_between(&p(self.mesh, pi1), &p(self.mesh, pi2), 0.5, faceindex.nr1(), &gi1, &gi2);
+            let pi5 = self.mesh.add_point(p5);
+            for tri in [[(pi1, gi1), (pi5, gi5), (pi3, gi3)], [(pi5, gi5), (pi2, gi2), (pi3, gi3)], [(pi1, gi1), (pi4, gi4), (pi5, gi5)], [(pi4, gi4), (pi2, gi2), (pi5, gi5)]] {
+                let mut e = netgen_mesh::Element2d::trig([tri[0].0, tri[1].0, tri[2].0]);
+                e.set_index(faceindex);
+                for k in 0..3 {
+                    e.geominfo_mut()[k] = tri[k].1;
+                }
+                self.mesh.add_surface_element(e);
+            }
+            self.mesh.surface_element_mut(sei).unwrap_or_else(|| unreachable!()).delete();
+            self.mesh.surface_element_mut(other_i).unwrap_or_else(|| unreachable!()).delete();
         }
     }
 

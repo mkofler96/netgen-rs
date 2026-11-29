@@ -22,3 +22,4 @@ pub mod rule2;
 pub mod rule3;
 pub mod smoothing2;
 pub mod smoothing3;
+pub mod surfacechart;

@@ -7,7 +7,7 @@
 //! that builds on topology, search trees, local mesh size or curved elements
 //! comes with those modules.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use netgen_gprim::Point3;
 
@@ -73,6 +73,8 @@ pub struct Mesh {
     pub(crate) lockedpoints: Vec<PointIndex>,
     segmentht: HashMap<[PointIndex; 2], SegmentIndex>,
     surfelementht: HashMap<[PointIndex; 3], SurfaceElementIndex>,
+    /// sorted points of the triangles that occur twice
+    illegal_trigs: Option<HashSet<[PointIndex; 3]>>,
     pub(crate) topology_numbering: TopologyNumbering,
     /// mesh size trees; `lochfunc[layer - 1]` indexes into it, and layers
     /// may share a tree like upstream's `shared_ptr`s
@@ -123,6 +125,7 @@ impl Mesh {
             lockedpoints: Vec::new(),
             segmentht: HashMap::new(),
             surfelementht: HashMap::new(),
+            illegal_trigs: None,
             topology_numbering: TopologyNumbering::default(),
             lochtrees: Vec::new(),
             lochfunc: vec![None],
@@ -900,6 +903,37 @@ impl Mesh {
     /// one if there are several.
     pub fn segment_between(&self, p1: PointIndex, p2: PointIndex) -> Option<SegmentIndex> {
         self.segmentht.get(&sorted([p1, p2])).copied()
+    }
+
+    /// Marks every triangle whose points another live triangle shares as
+    /// illegal; returns the number of duplicates (`FindIllegalTrigs`). The
+    /// marks stay until the next call.
+    pub fn find_illegal_trigs(&mut self) -> usize {
+        let mut seen: HashMap<[PointIndex; 3], bool> = HashMap::new();
+        let mut cnt = 0;
+        for sel in &self.surfelements {
+            if sel.is_deleted() {
+                continue;
+            }
+            let k = sorted([sel[0], sel[1], sel[2]]);
+            if let Some(dup) = seen.get_mut(&k) {
+                *dup = true;
+                cnt += 1;
+            } else {
+                seen.insert(k, false);
+            }
+        }
+        self.illegal_trigs = Some(seen.into_iter().filter(|&(_, d)| d).map(|(k, _)| k).collect());
+        cnt
+    }
+
+    /// Is the triangle not marked by [`find_illegal_trigs`](Self::find_illegal_trigs)?
+    /// (`LegalTrig`)
+    pub fn legal_trig(&self, el: &Element2d) -> bool {
+        match &self.illegal_trigs {
+            Some(t) => !t.contains(&sorted([el[0], el[1], el[2]])),
+            None => true,
+        }
     }
 
     /// The surface element with these first three points (any order), from

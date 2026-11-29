@@ -7,9 +7,8 @@
 //! This takes the place of netgen's OpenCascade geometry (`libsrc/occ`),
 //! which is not ported. Differences from it:
 //!
-//! - Faces are meshed by netgen's generic surface mesher (local tangent
-//!   planes, as in `NetgenGeometry::MeshFace`), not in the face's parameter
-//!   space like `OCCMeshFace`.
+//! - Faces are meshed like `OCCMeshFace`: in their parameters, in tangent
+//!   planes if that fails, with bent edges split.
 //! - The mesh size comes from the generic `NetgenGeometry::Analyse`: edge
 //!   curvature through [`GeometryEdge::calc_step`], face curvature through
 //!   [`restrict_h_trig`] on a parameter grid of each face.
@@ -22,9 +21,10 @@ use std::fmt;
 use netgen_gprim::{BBox, Point3, Vec3};
 use netgen_mesh::{EdgePointGeomInfo, Mesh, PointGeomInfo, Segment};
 use netgen_meshing::basegeom::{
-    restrict_h_trig, GeometryEdge, GeometryFace, GeometryVertex, NetgenGeometry, ShapeProperties,
+    restrict_h_trig, FaceMeshing, GeometryEdge, GeometryFace, GeometryVertex, NetgenGeometry, ShapeProperties,
 };
 use netgen_meshing::params::MeshingParameters;
+use netgen_meshing::surfacechart::ParametricSurface;
 use solidcore::eval::{Curve2Eval, CurveEval, SurfaceEval};
 use solidcore_record::brep::{Brep, Loop, Shell};
 
@@ -250,6 +250,55 @@ impl ScFace {
     }
 }
 
+impl ParametricSurface for ScFace {
+    fn value(&self, u: f64, v: f64) -> Point3 {
+        self.eval_point(u, v)
+    }
+    fn d1(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+        match self.surface.derivs(u, v) {
+            Some((p, su, sv)) => (to_ng(p), to_ngv(su), to_ngv(sv)),
+            None => (self.eval_point(u, v), Vec3::splat(0.0), Vec3::splat(0.0)),
+        }
+    }
+    /// The unit natural normal; at a degenerate point the normal on the
+    /// way to the face's parameter centre (as `OCCSurface::GetNormalVector`
+    /// estimates it).
+    fn normal(&self, gi: &PointGeomInfo) -> Vec3 {
+        let n = |u: f64, v: f64| match self.surface.derivs(u, v) {
+            Some((_, su, sv)) => to_ngv(su.cross(sv)),
+            None => Vec3::splat(0.0),
+        };
+        let mut nv = n(gi.u, gi.v);
+        if nv.length() < 1e-12 {
+            let uc = 0.5 * (self.domain[0][0] + self.domain[0][1]);
+            let vc = 0.5 * (self.domain[1][0] + self.domain[1][1]);
+            let mut f = 1e-3;
+            while f <= 0.1 && nv.length() < 1e-12 {
+                nv = n(gi.u + f * (uc - gi.u), gi.v + f * (vc - gi.v));
+                f *= 4.0;
+            }
+        }
+        nv.normalized()
+    }
+    /// Newton from the given parameters, the global projection if that
+    /// fails (`OCCSurface::Project`, which leaves trignum 1).
+    fn project(&self, p: &mut Point3, gi: &mut PointGeomInfo) {
+        let mut q = *p;
+        let mut g = *gi;
+        if !GeometryFace::project_point_gi(self, &mut q, &mut g) {
+            q = *p;
+            g = GeometryFace::project(self, &mut q);
+        }
+        *p = q;
+        gi.u = g.u;
+        gi.v = g.v;
+        gi.trignum = 1;
+    }
+    fn uv_bounds(&self) -> [f64; 4] {
+        [self.domain[0][0], self.domain[0][1], self.domain[1][0], self.domain[1][1]]
+    }
+}
+
 /// `PROJECTION_TOLERANCE` of netgen's OCC geometry.
 const PROJECTION_TOLERANCE: f64 = 1e-10;
 
@@ -288,7 +337,7 @@ impl GeometryFace for ScFace {
                         Some(uv) => uv,
                         None => {
                             let mut p = *mesh.points()[s[j].idx().expect("point")].point();
-                            let gi = self.project(&mut p);
+                            let gi = GeometryFace::project(self, &mut p);
                             [gi.u, gi.v]
                         }
                     };
@@ -437,13 +486,56 @@ impl GeometryFace for ScFace {
             Some(gi) => self.normal_uv(gi.u, gi.v),
             None => {
                 let mut q = *p;
-                let g = self.project(&mut q);
+                let g = GeometryFace::project(self, &mut q);
                 self.normal_uv(g.u, g.v)
             }
         }
     }
     fn properties(&self) -> &ShapeProperties {
         &self.props
+    }
+    fn parametric(&self) -> Option<&dyn ParametricSurface> {
+        Some(self)
+    }
+    /// `OCCFace::AlignGeomInfo`: at a pole take the other point's
+    /// parameter, across a seam shift by the period.
+    fn align_geom_info(&self, gi1: &mut PointGeomInfo, gi2: &mut PointGeomInfo) {
+        let singular = |gi: &PointGeomInfo| -> (bool, bool) {
+            match self.surface.derivs(gi.u, gi.v) {
+                Some((_, du, dv)) => {
+                    let (dum, dvm) = (du.length(), dv.length());
+                    (dum < 1e-8 * dvm, dvm < 1e-8 * dum)
+                }
+                None => (false, false),
+            }
+        };
+        let (su1, sv1) = singular(gi1);
+        let (su2, sv2) = singular(gi2);
+        if su1 && !su2 {
+            gi1.u = gi2.u;
+        }
+        if su2 && !su1 {
+            gi2.u = gi1.u;
+        }
+        if sv1 && !sv2 {
+            gi1.v = gi2.v;
+        }
+        if sv2 && !sv1 {
+            gi2.v = gi1.v;
+        }
+        let periodic = |a: &mut f64, b: &mut f64, period: f64, pmax: f64| {
+            if period == 0.0 || (*a - *b).abs() <= 0.5 * period {
+                return;
+            }
+            let (lo, hi) = if *a < *b { (a, b) } else { (b, a) };
+            if *lo + period <= pmax + 1e-8 * period {
+                *lo += period;
+            } else {
+                *hi -= period;
+            }
+        };
+        periodic(&mut gi1.u, &mut gi2.u, self.period[0].unwrap_or(0.0), self.domain[0][1]);
+        periodic(&mut gi1.v, &mut gi2.v, self.period[1].unwrap_or(0.0), self.domain[1][1]);
     }
     fn domin(&self) -> i32 {
         self.domin
@@ -566,7 +658,7 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
         bounding_box.add(b.pmin());
         bounding_box.add(b.pmax());
     }
-    Ok(NetgenGeometry { vertices, edges, faces, solids, bounding_box })
+    Ok(NetgenGeometry { vertices, edges, faces, solids, bounding_box, face_meshing: FaceMeshing::Occ })
 }
 
 /// Reads the solids of a STEP file (`.step` / `.stp`) as geometries, one
