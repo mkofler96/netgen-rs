@@ -1,0 +1,21 @@
+diff --git a/rules/cmath/src.cpp b/rules/cmath/src.cpp
+index 2ba84e8..508db78 100644
+--- a/rules/cmath/src.cpp
++++ b/rules/cmath/src.cpp
+@@ -12,3 +12,5 @@ long long f3(long long x) { return std::abs(x); }
+ double f4(double x) { return std::log2(x); }
+ 
+ double f5(int x) { return std::log2(x); }
++
++double f6(double x) { return std::sqrt(x); }
+diff --git a/rules/cmath/tgt_unsafe.rs b/rules/cmath/tgt_unsafe.rs
+index ab125dc..a44a415 100644
+--- a/rules/cmath/tgt_unsafe.rs
++++ b/rules/cmath/tgt_unsafe.rs
+@@ -16,3 +16,6 @@ fn f4(a0: f64) -> f64 {
+ fn f5(a0: i32) -> f64 {
+     (a0 as f64).log2()
+ }
++fn f6(a0: f64) -> f64 {
++    a0.sqrt()
++}

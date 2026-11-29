@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Build the C++ golden generators against a netgen checkout and regenerate the
+# golden files.
+#
+# Usage:
+#   NETGEN_SRC=/path/to/netgen NETGEN_BUILD=/path/to/netgen/build goldens/build.sh
+#
+# NETGEN_BUILD must be a configured *and built* netgen (libnglib, libngcore).
+# A minimal build that works:
+#   cmake -GNinja -DUSE_SUPERBUILD=OFF -DUSE_GUI=OFF -DUSE_PYTHON=OFF \
+#         -DUSE_OCC=OFF -DUSE_NATIVE_ARCH=OFF ..  && ninja
+#
+# Compiler flags must match netgen's own (-O2 -ffp-contract=off), otherwise the
+# C++ side may fuse multiply-adds and the goldens stop being reproducible.
+set -euo pipefail
+
+: "${NETGEN_SRC:?set NETGEN_SRC to the netgen source checkout}"
+: "${NETGEN_BUILD:?set NETGEN_BUILD to a built netgen build directory}"
+CXX="${CXX:-c++}"
+
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(dirname "$here")"
+out="$here/build"
+mkdir -p "$out"
+
+flags=(
+  -std=gnu++17 -O2 -ffp-contract=off -DNDEBUG -DHAVE_DLFCN_H
+  -I"$NETGEN_BUILD" -I"$NETGEN_SRC" -I"$NETGEN_SRC/include"
+  -I"$NETGEN_SRC/libsrc" -I"$NETGEN_SRC/libsrc/include"
+)
+libs=(
+  -L"$NETGEN_BUILD" -lnglib -L"$NETGEN_BUILD/libsrc/core" -lngcore
+  -Wl,-rpath,"$NETGEN_BUILD" -Wl,-rpath,"$NETGEN_BUILD/libsrc/core"
+)
+
+# gprim sources compiled in directly: several functions the harness calls are
+# not exported from libnglib (netgen builds with -fvisibility=hidden).
+gprim_src=(geom2d.cpp geom3d.cpp geomfuncs.cpp geomtest3d.cpp transform3d.cpp)
+srcs=("$here/cpp/gprim_golden.cpp")
+for f in "${gprim_src[@]}"; do srcs+=("$NETGEN_SRC/libsrc/gprim/$f"); done
+
+echo "building gprim_golden with $CXX"
+"$CXX" "${flags[@]}" "${srcs[@]}" "${libs[@]}" -o "$out/gprim_golden"
+
+dest="$repo/crates/gprim/tests/data/gprim.golden"
+"$out/gprim_golden" > "$dest"
+echo "wrote $dest ($(wc -l < "$dest") records, netgen $(git -C "$NETGEN_SRC" rev-parse --short HEAD 2>/dev/null || echo unknown))"

@@ -1,0 +1,10 @@
+[package]
+name = "netgen-gprim"
+description = "Geometric primitives of netgen (port of libsrc/gprim)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

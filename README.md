@@ -1,0 +1,77 @@
+# netgen-rs
+
+An experimental port of [netgen](https://github.com/NGSolve/netgen), the
+automatic tetrahedral mesh generator, to safe Rust. The long-term plan replaces
+OpenCascade with [solidcore](https://github.com/tangency-labs/solidcore) as the
+geometry kernel. See [docs/cpp2rust-evaluation.md](docs/cpp2rust-evaluation.md)
+for why this is a hand port and for the overall plan.
+
+Ported from netgen `472a203` (2026-11-28).
+
+## Status
+
+| Crate | Upstream | State |
+|---|---|---|
+| [`netgen-gprim`](crates/gprim) | `libsrc/gprim` (+ ngcore's `simd_math.hpp`) | Points, vectors, matrices, boxes, transforms, intersection tests, `Point3dTree`, `BoxTree`. Bit-identical to C++ on 7,506 golden cases. Splines, legacy 2D classes, `Box3d` and `DelaunayTree` are deferred (see the crate docs). |
+
+## Building and testing
+
+```bash
+cargo test
+```
+
+```bash
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Golden tests
+
+Each crate is checked **bit for bit** against the C++ netgen. The generators in
+[goldens/cpp](goldens/cpp) are built against a netgen checkout, run the C++ code
+on pseudo-random and degenerate inputs, and write inputs plus expected outputs to
+`crates/*/tests/data/*.golden`. The Rust tests replay them.
+
+To regenerate (only needed when changing the generators or the upstream pin),
+first build netgen without GUI/Python/OCC:
+
+```bash
+cmake -GNinja -DUSE_SUPERBUILD=OFF -DUSE_GUI=OFF -DUSE_PYTHON=OFF -DUSE_OCC=OFF -DUSE_NATIVE_ARCH=OFF .. && ninja
+```
+
+then run the generator script:
+
+```bash
+NETGEN_SRC=/path/to/netgen NETGEN_BUILD=/path/to/netgen/build goldens/build.sh
+```
+
+## Porting rules
+
+These keep the port bit-identical to upstream, which is what lets us compare
+whole meshes later.
+
+1. **Same arithmetic, same order.** Sum loops from index 0 starting at `0.0`,
+   keep upstream's parenthesization, and copy constants digit for digit. netgen
+   builds with `-ffp-contract=off` and Rust never fuses multiply-adds on its
+   own, so the results agree exactly.
+2. **Use ngcore's math, not libm.** netgen's `mydefs.hpp` has
+   `using ngcore::math::{sin, cos, atan2, acos, cbrt}`, so all of netgen uses
+   ngcore's Cephes-style polynomials. Use `netgen_gprim::math`, never
+   `f64::sin` and friends. (`sqrt` is the IEEE hardware operation on both sides.)
+   A bonus: results are then the same on every platform.
+3. **`min2`/`max2`, not `f64::min`/`max`.** They differ for `-0.0` and NaN.
+   The same goes for `if a < b { b = a }` patterns: keep them explicit.
+4. **Keep quirks, document them.** Where upstream has odd behaviour (e.g.
+   `Vec::Normalize` adds `1e-40`, `MinDistLL2` returns overwritten parameters,
+   `Transformation(c, axes, angle)` uses an unnormalized frame vector), port it
+   as is and say so in the doc comment. Fixes come later, deliberately, with
+   the goldens re-blessed.
+5. **Keep iteration order.** Search trees must return elements in upstream's
+   order (mesh generation depends on it). That's why `BoxTree` reimplements
+   ngcore's `QuickSortI` instead of using `sort_by`.
+6. **Idiomatic where it's free.** Arenas with indices instead of pointers,
+   `Option` instead of error codes plus out-parameters, `HashMap` instead of
+   closed hash tables, no `unsafe` (`unsafe_code = "forbid"`).
+
+## License
+
+LGPL-2.1, like netgen (see [LICENSE](LICENSE)).

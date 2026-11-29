@@ -1,0 +1,24 @@
+[workspace]
+resolver = "2"
+members = ["crates/gprim"]
+
+[workspace.package]
+edition = "2021"
+license = "LGPL-2.1-only"
+version = "0.1.0"
+rust-version = "1.85"
+repository = "https://github.com/NGSolve/netgen"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+# Ported numerics compare doubles exactly, just like upstream.
+float_cmp = "allow"
+many_single_char_names = "allow"
+too_many_arguments = "allow"
+needless_range_loop = "allow"
+# Upstream constants are copied digit for digit.
+excessive_precision = "allow"
+unreadable_literal = "allow"
