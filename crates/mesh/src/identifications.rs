@@ -113,6 +113,14 @@ impl Identifications {
         self.maxidentnr = 0;
     }
 
+    /// Removes all pairs, keeping the largest number, types and names
+    /// (the `DeleteData` calls of `DeleteInnerPointIdentifications`).
+    pub fn delete_data(&mut self) {
+        self.identifiedpoints.clear();
+        self.identifiedpoints_nr.clear();
+        self.idpoints_table.clear();
+    }
+
     /// Identifies `pi1` with `pi2` under number `identnr` (`Add`).
     ///
     /// # Panics

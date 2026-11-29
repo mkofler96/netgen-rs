@@ -12,12 +12,15 @@
 // OptimizeVolume with the default parameters, each from a freshly loaded mesh
 // with CalcLocalH(0.3); only for results without open faces, since there
 // SwapImprove can meet unclosed edge rings and read points[INVALID]
-// (undefined behaviour upstream). Linked against netgen's object files, since most of
+// (undefined behaviour upstream). Every surface mesh also goes through
+// MeshVolume and OptimizeVolume (RunVolume), as do two-domain meshes
+// (<name>.md.vol). Linked against netgen's object files, since most of
 // the mesher is not exported from libnglib.
 
 #include <mystdlib.h>
 #include <meshing.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -218,6 +221,137 @@ static void RunOpt(const std::string &name, const std::string &src) {
   std::printf("%s.%s optimized: %d points, %d tets\n", name.c_str(), src.c_str(), int(mesh.GetNP()), int(mesh.GetNE()));
 }
 
+// MeshVolume on <base>.vol: <base>.vol3d.vol and the result code in
+// <base>.vol3d.txt, then OptimizeVolume (serial) in <base>.vol3dopt.vol.
+// Without Delaunay (advancing front only) the outputs are named
+// <base>.nodel.*.
+static void RunVolume(const std::string &base, bool delaunay = true) {
+  Mesh mesh;
+  {
+    std::ifstream f(outdir + "/" + base + ".vol");
+    mesh.Load(f);
+  }
+  const std::string out = delaunay ? base : base + ".nodel";
+  MeshingParameters mp;
+  mp.delaunay = delaunay;
+  int res = MeshVolume(mp, mesh);
+  WriteFile(out + ".vol3d.vol", SaveString(mesh));
+  WriteFile(out + ".vol3d.txt", std::to_string(res) + "\n");
+  mp.parallel_meshing = false;
+  OptimizeVolume(mp, mesh);
+  WriteFile(out + ".vol3dopt.vol", SaveString(mesh));
+  std::printf("%s volume: result %d, %d points, %d tets\n", out.c_str(), res, int(mesh.GetNP()), int(mesh.GetNE()));
+}
+
+// Two boxes [0,1]^3 and [1,2]x[0,1]^2 with n subdivisions per unit, sharing
+// the face x = 1: face descriptor 1 is box 1's outside, 2 the shared face
+// (domain 1 inside, 2 outside), 3 box 2's outside. Saved as <name>.md.vol.
+static void RunTwoBoxes(const std::string &name, int n, double jitter) {
+  std::vector<Point<3>> pts;
+  std::map<std::array<long, 3>, int> index;
+  auto pt = [&](int i, int j, int k) {
+    std::array<long, 3> key{i, j, k};
+    auto it = index.find(key);
+    if (it != index.end()) return it->second;
+    Point<3> p(double(i) / n, double(j) / n, double(k) / n);
+    if (jitter > 0) {
+      if (i % n) p(0) += jitter / n * rnd();
+      if (j % n) p(1) += jitter / n * rnd();
+      if (k % n) p(2) += jitter / n * rnd();
+    }
+    pts.push_back(p);
+    index[key] = int(pts.size()) - 1;
+    return int(pts.size()) - 1;
+  };
+  std::vector<std::pair<std::array<int, 3>, int>> trigs;
+  for (int box = 0; box < 2; box++)
+    for (int f = 0; f < 6; f++) {
+      int axis = f / 2;
+      bool high = f % 2;
+      if (box == 1 && axis == 0 && !high) continue; // shared face, from box 0
+      int fd = box == 0 ? ((axis == 0 && high) ? 2 : 1) : 3;
+      for (int u = 0; u < n; u++)
+        for (int v = 0; v < n; v++) {
+          auto P = [&](int du, int dv) {
+            int c3[3];
+            int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+            c3[axis] = high ? n : 0;
+            c3[a1] = u + du;
+            c3[a2] = v + dv;
+            c3[0] += box * n;
+            return pt(c3[0], c3[1], c3[2]);
+          };
+          int p00 = P(0, 0), p10 = P(1, 0), p11 = P(1, 1), p01 = P(0, 1);
+          std::array<int, 3> t1, t2;
+          if ((u + v) % 2 == 0) {
+            t1 = {p00, p10, p11};
+            t2 = {p00, p11, p01};
+          } else {
+            t1 = {p00, p10, p01};
+            t2 = {p10, p11, p01};
+          }
+          if (!high) {
+            std::swap(t1[1], t1[2]);
+            std::swap(t2[1], t2[2]);
+          }
+          trigs.push_back({t1, fd});
+          trigs.push_back({t2, fd});
+        }
+    }
+  Mesh m;
+  for (auto &p : pts) m.AddPoint(p);
+  m.AddFaceDescriptor(FaceRegion(1, 1, 0, 0));
+  m.AddFaceDescriptor(FaceRegion(2, 1, 2, 0));
+  m.AddFaceDescriptor(FaceRegion(3, 2, 0, 0));
+  for (auto &[t, fd] : trigs) {
+    Element2d el(PointIndex::FromNr0(t[0]), PointIndex::FromNr0(t[1]), PointIndex::FromNr0(t[2]));
+    el.SetIndex(FaceRegionIndex::FromNr1(fd));
+    m.AddSurfaceElement(el);
+  }
+  WriteFile(name + ".md.vol", SaveString(m));
+  RunVolume(name + ".md");
+}
+
+// The box surface of BoxSurface(1, 1, 1, n, 0) with quads instead of
+// triangle pairs on the faces with axis in `quad_axes`; saved as
+// <name>.quads.vol and run through MeshVolume (CloseOpenQuads). Upstream
+// gives up on these ("mesh has still open quads") without adding elements.
+static void RunQuadBox(const std::string &name, int n, std::vector<int> quad_axes) {
+  SurfMesh tri = BoxSurface(1, 1, 1, n, 0);
+  Mesh m;
+  for (auto &p : tri.pts) m.AddPoint(p);
+  m.AddFaceDescriptor(FaceRegion(1, 1, 0, 0));
+  // BoxSurface emits two triangles per grid cell, face by face
+  for (size_t t = 0; t < tri.trigs.size(); t += 2) {
+    int axis = int(t / (2 * n * n)) / 2;
+    auto &t1 = tri.trigs[t], &t2 = tri.trigs[t + 1];
+    bool quad = std::find(quad_axes.begin(), quad_axes.end(), axis) != quad_axes.end();
+    if (!quad) {
+      for (auto *tt : {&t1, &t2}) {
+        Element2d el(PointIndex::FromNr0((*tt)[0]), PointIndex::FromNr0((*tt)[1]), PointIndex::FromNr0((*tt)[2]));
+        el.SetIndex(FaceRegionIndex::FromNr1(1));
+        m.AddSurfaceElement(el);
+      }
+      continue;
+    }
+    // the cell's corners in the orientation of t1: a = t1's own corner,
+    // b = t2's; t1 = (a, x, y) gives the quad (a, x, b, y)
+    auto in = [](const std::array<int, 3> &t, int p) { return t[0] == p || t[1] == p || t[2] == p; };
+    int ia = 0;
+    while (in(t2, t1[ia])) ia++;
+    int b = 0;
+    for (int p : t2)
+      if (!in(t1, p)) b = p;
+    std::array<int, 4> q = {t1[ia], t1[(ia + 1) % 3], b, t1[(ia + 2) % 3]};
+    Element2d el(QUAD);
+    for (int k = 0; k < 4; k++) el[k] = PointIndex::FromNr0(q[k]);
+    el.SetIndex(FaceRegionIndex::FromNr1(1));
+    m.AddSurfaceElement(el);
+  }
+  WriteFile(name + ".quads.vol", SaveString(m));
+  RunVolume(name + ".quads");
+}
+
 static void RunCase(const std::string &name, const SurfMesh &s) {
   // surface mesh, saved and reloaded so both sides start from the file
   {
@@ -252,6 +386,8 @@ static void RunCase(const std::string &name, const SurfMesh &s) {
   int del_open = RunDelaunay(name);
   if (res == 0) RunOpt(name, "out");
   if (del_open == 0) RunOpt(name, "del.out");
+  RunVolume(name);
+  RunVolume(name, false);
 }
 
 int main(int argc, char **argv) {
@@ -272,5 +408,9 @@ int main(int argc, char **argv) {
   RunCase("sphere1", Icosphere(1, 1, 0));
   RunCase("sphere2", Icosphere(2, 2, 0));
   RunCase("sphere2_jitter", Icosphere(1, 2, 0.03));
+  RunTwoBoxes("twoboxes2", 2, 0);
+  RunTwoBoxes("twoboxes4_jitter", 4, 0.2);
+  RunQuadBox("cube2", 2, {2});
+  RunQuadBox("cube3", 3, {0, 1, 2});
   return 0;
 }

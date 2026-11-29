@@ -335,7 +335,25 @@ impl Mesh {
         }
     }
 
+    /// Appends a surface element to the element array without any
+    /// bookkeeping: no point types, no face descriptor list
+    /// (`SurfaceElements().Append`, as `DivideMesh` does).
+    pub fn push_surface_element_raw(&mut self, el: Element2d) {
+        self.surfelements.push(el);
+    }
+
     // ---- volume elements ----
+
+    /// Appends a volume element unchanged, flags included
+    /// (`VolumeElements().Append`, as `DivideMesh` does).
+    pub fn push_volume_element_raw(&mut self, el: Element) {
+        self.volelements.push(el);
+    }
+
+    /// Removes all volume elements (`VolumeElements().DeleteAll()`).
+    pub fn clear_volume_elements(&mut self) {
+        self.volelements.clear();
+    }
 
     /// The volume elements (`VolumeElements`).
     pub fn volume_elements(&self) -> &[Element] {
@@ -429,6 +447,12 @@ impl Mesh {
         let i = FaceRegionIndex::from_usize(self.face_regions.len());
         self.face_regions.push(fd);
         i
+    }
+
+    /// Removes all face descriptors (`ClearFaceDescriptors` /
+    /// `FreeFaceDescriptors`). The surface elements keep their indices.
+    pub fn clear_face_descriptors(&mut self) {
+        self.face_regions.clear();
     }
 
     /// Number of face descriptors (`GetNFD`).
@@ -765,6 +789,23 @@ impl Mesh {
     /// Identified points, mutable.
     pub fn identifications_mut(&mut self) -> &mut Identifications {
         &mut self.ident
+    }
+
+    /// Drops the identifications between two inner points, keeping the
+    /// others in table order (`Identifications::DeleteInnerPointIdentifications`).
+    pub fn delete_inner_point_identifications(&mut self) {
+        let entries: Vec<([PointIndex; 2], i32)> = self
+            .ident
+            .pair_numbers()
+            .filter(|(p, _)| {
+                let t = |pi: PointIndex| self.points[pi.idx().expect("invalid point")].typ();
+                t(p[0]) != PointType::Inner || t(p[1]) != PointType::Inner
+            })
+            .collect();
+        self.ident.delete_data();
+        for (p, nr) in entries {
+            self.ident.add(p[0], p[1], nr);
+        }
     }
 
     // ---- derived data ----
