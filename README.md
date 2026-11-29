@@ -13,8 +13,8 @@ Ported from netgen `472a203` (2026-11-28).
 | Crate | Upstream | State |
 |---|---|---|
 | [`netgen-gprim`](crates/gprim) | `libsrc/gprim` (+ ngcore's `simd_math.hpp`) | Points, vectors, matrices, boxes, transforms, intersection tests, `Point3dTree`, `BoxTree`. Bit-identical to C++ on 7,506 golden cases. Splines, legacy 2D classes, `Box3d` and `DelaunayTree` are deferred (see the crate docs). |
-| [`netgen-mesh`](crates/mesh) | `libsrc/meshing`: `meshtype`, `localh`, the data side of `meshclass` (+ ngcore's `ClosedHashTable`) | Typed indices, element types, points, volume/surface elements, segments, regions, identifications, the `Mesh` container with region names and point classification, `.vol` read/write, the `LocalH` mesh-size octree and the `Mesh` functions filling it (`CalcLocalH*`, `RestrictLocalH*`, mesh-size files). Identical to C++ on 45 `.vol` cases and 304 mesh-size cases (whole trees, bit for bit). Topology, search trees, curved elements and archives come later (see the crate docs). |
-| [`netgen-meshing`](crates/meshing) | `libsrc/meshing`: `meshing3`, `adfront3`, `ruler3`/`parser3`, `delaunay`, `improve3`, `smoothing3`, `meshfunc`, `findip` (+ `libsrc/linalg`'s BFGS) | Volume meshing of a closed surface mesh: the tet, prism, pyramid and hex rules, advancing front (`Meshing3`), Delaunay with block filling, the volume optimizer (combine, split, swap, smoothing), and the drivers `MeshVolume` (several domains included) and `OptimizeVolume`. Identical to C++ on 9 surfaces, 112 single optimization steps and 22 `MeshVolume` + `OptimizeVolume` runs (whole `.vol` files, byte for byte). 2D meshing, the geometry interface and `ImproveMeshJacobian` come later. |
+| [`netgen-mesh`](crates/mesh) | `libsrc/meshing`: `meshtype`, `localh`, the data side of `meshclass` (+ ngcore's `ClosedHashTable`) | Typed indices, element types, points, volume/surface elements, segments, regions, identifications, the `Mesh` container with region names and point classification, `.vol` read/write, the `LocalH` mesh-size octree and the `Mesh` functions filling it (`CalcLocalH*`, `RestrictLocalH*`, mesh-size files). Identical to C++ on 45 `.vol` cases and 304 mesh-size cases (whole trees, bit for bit). The edge and face numbering of `MeshTopology` is ported (the `.vol` topology section); its element tables, search trees, curved elements and archives come later (see the crate docs). |
+| [`netgen-meshing`](crates/meshing) | `libsrc/meshing`: `meshing2`/`meshing3`, `adfront2`/`adfront3`, `ruler2`/`ruler3`, `parser2`/`parser3`, `delaunay`, `improve2`/`improve3`, `smoothing2`/`smoothing3`, `meshfunc`, `basegeom`, `findip` (+ `libsrc/linalg`'s BFGS) | The whole meshing pipeline for a geometry: the geometry interface (`GeometryVertex`/`Edge`/`Face` traits), mesh size analysis, edge division, surface meshing by advancing front with the triangle rules, surface optimization (edge swapping, collapsing, smoothing), volume meshing (Delaunay and advancing front with the tet, prism, pyramid and hex rules, several domains), and volume optimization. Identical to C++ byte for byte on 9 planar 2D cases with every optimization step, 9 closed surfaces with 112 single 3D optimization steps and 22 `MeshVolume` + `OptimizeVolume` runs, and 4 box geometries meshed end to end through `GenerateMesh`. Not ported yet: identifications (periodic geometry), quad meshing, boundary layers, `ImproveMeshJacobian`, curved elements. |
 
 ## Building and testing
 
@@ -48,6 +48,11 @@ on pseudo-random and degenerate inputs, and write inputs plus expected outputs t
   threaded `OptimizeVolume` varies from run to run, so the goldens run it
   serially; meshes with open faces are not optimized, since upstream's
   `SwapImprove` then reads out of bounds.
+- `mesh2/`: planar polygons meshed by `Meshing2` with a plane geometry, each
+  surface optimization step and `OptimizeSurface`.
+- `geom/`: a box geometry (a fixture implementing netgen's geometry
+  interface on both sides) meshed by `NetgenGeometry::GenerateMesh` up to the
+  edges, the optimized surface and the optimized volume.
 
 To regenerate (only needed when changing the generators or the upstream pin),
 first build netgen without GUI/Python/OCC:
