@@ -517,6 +517,23 @@ impl Mesh {
         true
     }
 
+    /// Evaluates (and caches in the elements) the legality of every volume
+    /// element of domain `domain` (all for 0); returns the number of illegal
+    /// ones (`MarkIllegalElements`).
+    pub fn mark_illegal_elements(&mut self, domain: i32) -> usize {
+        if self.boundaryedges.is_none() {
+            self.build_boundary_edges(true);
+        }
+        let mut cnt = 0;
+        for i in 0..self.volume_elements().len() {
+            let idx = self.volume_elements()[i].index().nr1();
+            if (domain == 0 || idx == domain) && !self.legal_tet_at(crate::index::ElementIndex::from_usize(i)) {
+                cnt += 1;
+            }
+        }
+        cnt
+    }
+
     /// For every point the (live) volume elements containing it, in element
     /// order; with `free_points`, only for those points; with `domain`
     /// non-zero, only elements of that domain (`CreatePoint2ElementTable`).

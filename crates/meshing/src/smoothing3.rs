@@ -1,0 +1,416 @@
+//! Volume mesh smoothing (`Mesh::ImproveMesh` and its point function in
+//! `smoothing3.cpp`, `CalcTetBadnessGrad` from `meshtool.cpp`, ngcore's
+//! `ComputeColoring`).
+//!
+//! Inner points are moved one at a time to minimize the summed badness of
+//! their tets (BFGS). Points are processed colour by colour: points of one
+//! colour share no tet, so upstream moves them in parallel, and the port's
+//! sequential order within a colour gives the same result.
+
+use netgen_gprim::math::cbrt;
+use netgen_gprim::point::determinant;
+use netgen_gprim::{Point3, Vec3};
+use netgen_mesh::{Element2d, ElementIndex, Mesh, MeshPoint, PointIndex, PointType};
+
+use crate::findip::find_inner_point;
+use crate::improve3::OptimizeGoal;
+use crate::meshtool::calc_tet_badness;
+use crate::opti::{bfgs, MinFunction, OptiParameters};
+use crate::params::MeshingParameters;
+
+/// Badness of a tet and its gradient with respect to vertex `pi` (1..4)
+/// (`CalcTetBadnessGrad`).
+pub fn calc_tet_badness_grad(
+    p1: &Point3,
+    p2: &Point3,
+    p3: &Point3,
+    p4: &Point3,
+    h: f64,
+    pi: usize,
+    grad: &mut Vec3,
+    mp: &MeshingParameters,
+) -> f64 {
+    let (mut pp1, mut pp2, mut pp3, mut pp4) = (p1, p2, p3, p4);
+    match pi {
+        2 => {
+            std::mem::swap(&mut pp1, &mut pp2);
+            std::mem::swap(&mut pp3, &mut pp4);
+        }
+        3 => {
+            std::mem::swap(&mut pp1, &mut pp3);
+            std::mem::swap(&mut pp2, &mut pp4);
+        }
+        4 => {
+            std::mem::swap(&mut pp1, &mut pp4);
+            std::mem::swap(&mut pp3, &mut pp2);
+        }
+        _ => {}
+    }
+    let v1: Vec3 = *pp2 - *pp1;
+    let v2: Vec3 = *pp3 - *pp1;
+    let v3: Vec3 = *pp4 - *pp1;
+    let v4: Vec3 = *pp3 - *pp2;
+    let v5: Vec3 = *pp4 - *pp2;
+    let v6: Vec3 = *pp4 - *pp3;
+
+    let vol = determinant(&v1, &v2, &v3) * (-0.166666666666666);
+    let mut gradvol = v5.cross(&v4);
+    gradvol *= -1.0 / 6.0;
+
+    let ll1 = v1.length2();
+    let ll2 = v2.length2();
+    let ll3 = v3.length2();
+    let ll4 = v4.length2();
+    let ll5 = v5.length2();
+    let ll6 = v6.length2();
+    let ll = ll1 + ll2 + ll3 + ll4 + ll5 + ll6;
+    let l = ll.sqrt();
+    let lll = l * ll;
+
+    if vol <= 1e-24 * lll {
+        *grad = Vec3::splat(0.0);
+        return 1e24;
+    }
+
+    let mut gradll1: Vec3 = *pp1 - *pp2;
+    let mut gradll2: Vec3 = *pp1 - *pp3;
+    let mut gradll3: Vec3 = *pp1 - *pp4;
+    gradll1 *= 2.0;
+    gradll2 *= 2.0;
+    gradll3 *= 2.0;
+    let mut gradll = gradll1;
+    gradll += gradll2;
+    gradll += gradll3;
+
+    let mut err = 0.0080187537 * lll / vol;
+    gradll *= 0.0080187537 * 1.5 * l / vol;
+    let mut graderr = gradll;
+    gradvol *= -0.0080187537 * lll / (vol * vol);
+    graderr += gradvol;
+
+    if h > 0.0 {
+        err += ll / (h * h) + h * h * (1.0 / ll1 + 1.0 / ll2 + 1.0 / ll3 + 1.0 / ll4 + 1.0 / ll5 + 1.0 / ll6) - 12.0;
+        graderr += (1.0 / (h * h) - h * h / (ll1 * ll1)) * gradll1;
+        graderr += (1.0 / (h * h) - h * h / (ll2 * ll2)) * gradll2;
+        graderr += (1.0 / (h * h) - h * h / (ll3 * ll3)) * gradll3;
+    }
+
+    let mut teterrpow = mp.opterrpow;
+    if teterrpow < 1.0 {
+        teterrpow = 1.0;
+    }
+    if teterrpow == 1.0 {
+        *grad = graderr;
+        err
+    } else if teterrpow == 2.0 {
+        *grad = (2.0 * err) * graderr;
+        err * err
+    } else {
+        let errpow = err.powf(teterrpow);
+        *grad = (teterrpow * errpow / err) * graderr;
+        errpow
+    }
+}
+
+/// Greedy colouring of `n` items so that items sharing a dof get different
+/// colours, 32 colours per sweep (ngcore's `ComputeColoring`). Returns the
+/// colours and their number.
+pub fn compute_coloring(n: usize, ndofs: usize, dofs: impl Fn(usize) -> Vec<usize>) -> (Vec<i32>, usize) {
+    let mut colors = vec![-1; n];
+    let mut mask = vec![0u32; ndofs];
+    let mut colored = 0;
+    let mut current_color = 0;
+    let mut maxcolor = 0;
+    while colored < n {
+        mask.fill(0);
+        for i in 0..n {
+            if colors[i] > -1 {
+                continue;
+            }
+            let d = dofs(i);
+            let mut check = 0u32;
+            for &dof in &d {
+                check |= mask[dof];
+            }
+            if check != 0xFFFF_FFFF {
+                let mut checkbit = 1u32;
+                let mut color = current_color;
+                while check & checkbit != 0 {
+                    color += 1;
+                    checkbit = checkbit.wrapping_mul(2);
+                }
+                colors[i] = color;
+                maxcolor = maxcolor.max(color);
+                colored += 1;
+                for &dof in &d {
+                    mask[dof] |= checkbit;
+                }
+            }
+        }
+        current_color += 32;
+    }
+    (colors, maxcolor as usize + 1)
+}
+
+/// The badness of the tets around one point, as a function of its position
+/// (`PointFunction`).
+struct PointFunction<'a> {
+    mesh: &'a Mesh,
+    elementsonpoint: &'a [Vec<ElementIndex>],
+    mp: &'a MeshingParameters,
+    actpind: PointIndex,
+    h: f64,
+}
+
+impl PointFunction<'_> {
+    fn el_points(&self, ei: ElementIndex, pp: &Point3) -> [Point3; 4] {
+        let el = &self.mesh.volume_elements()[ei.idx().expect("invalid element")];
+        std::array::from_fn(|k| if el[k] == self.actpind { *pp } else { *self.mesh.points()[el[k].idx().expect("invalid point")].point() })
+    }
+
+    fn value(&self, pp: &Point3) -> f64 {
+        let mut badness = 0.0;
+        for &ei in &self.elementsonpoint[self.actpind.idx().expect("invalid point")] {
+            let p = self.el_points(ei, pp);
+            badness += calc_tet_badness(&p[0], &p[1], &p[2], &p[3], -1.0, self.mp);
+        }
+        badness
+    }
+
+    fn value_grad(&self, pp: &Point3, grad: &mut Vec3) -> f64 {
+        let mut f = 0.0;
+        let mut vgrad = Vec3::splat(0.0);
+        for &ei in &self.elementsonpoint[self.actpind.idx().expect("invalid point")] {
+            let el = &self.mesh.volume_elements()[ei.idx().expect("invalid element")];
+            let p = self.el_points(ei, pp);
+            for k in 0..4 {
+                if el[k] == self.actpind {
+                    let mut vgradi = Vec3::splat(0.0);
+                    f += calc_tet_badness_grad(&p[0], &p[1], &p[2], &p[3], -1.0, k + 1, &mut vgradi, self.mp);
+                    vgrad += vgradi;
+                }
+            }
+        }
+        *grad = vgrad;
+        f
+    }
+
+    /// The faces opposite the point, inward, for `FindInnerPoint`
+    /// (`MovePointToInner`).
+    fn inner_point(&self) -> (bool, Point3) {
+        let mut faces: Vec<[Point3; 3]> = Vec::new();
+        for &ei in &self.elementsonpoint[self.actpind.idx().expect("invalid point")] {
+            let el = &self.mesh.volume_elements()[ei.idx().expect("invalid element")];
+            for k in 1..=4 {
+                if el[k - 1] == self.actpind {
+                    let mut face = Element2d::default();
+                    el.get_face(k, &mut face);
+                    let pt = |pi: PointIndex| *self.mesh.points()[pi.idx().expect("invalid point")].point();
+                    faces.push([pt(face[0]), pt(face[2]), pt(face[1])]);
+                }
+            }
+        }
+        find_inner_point(&faces)
+    }
+}
+
+/// [`PointFunction`] in offset coordinates around the start point
+/// (`Opti3FreeMinFunction`).
+struct Opti3FreeMinFunction<'a, 'b> {
+    pf: &'b PointFunction<'a>,
+    sp1: Point3,
+}
+
+impl MinFunction for Opti3FreeMinFunction<'_, '_> {
+    fn func(&self, x: &[f64]) -> f64 {
+        let pp = Point3::new(self.sp1[0] + x[0], self.sp1[1] + x[1], self.sp1[2] + x[2]);
+        self.pf.value(&pp)
+    }
+    fn func_grad(&self, x: &[f64], g: &mut [f64]) -> f64 {
+        let pp = Point3::new(self.sp1[0] + x[0], self.sp1[1] + x[1], self.sp1[2] + x[2]);
+        let mut vgrad = Vec3::splat(0.0);
+        let val = self.pf.value_grad(&pp, &mut vgrad);
+        for j in 0..3 {
+            g[j] = vgrad[j];
+        }
+        val
+    }
+    fn func_deriv(&self, x: &[f64], dir: &[f64], deriv: &mut f64) -> f64 {
+        let pp = Point3::new(self.sp1[0] + x[0], self.sp1[1] + x[1], self.sp1[2] + x[2]);
+        let vdir = Vec3::new(dir[0], dir[1], dir[2]);
+        let mut vgrad = Vec3::splat(0.0);
+        let f = self.pf.value_grad(&pp, &mut vgrad);
+        *deriv = vdir * vgrad;
+        f
+    }
+    fn grad_stopping(&self, x: &[f64]) -> f64 {
+        let f = self.func(x);
+        1e-3 * f / self.pf.h
+    }
+}
+
+/// Smooths the inner points of the tet mesh (`Mesh::ImproveMesh`): each
+/// inner point not adjacent to a non-tet moves to minimize the summed badness
+/// of its tets, starting from an inner point of its star if its current
+/// position makes a tet inverted.
+pub fn improve_mesh(mesh: &mut Mesh, mp: &MeshingParameters, _goal: OptimizeGoal) {
+    mesh.build_boundary_edges(false);
+    let np = mesh.points().len();
+    let ne = mesh.volume_elements().len();
+
+    // points of non-tets are not moved
+    let mut non_tet_points = vec![false; np];
+    for el in mesh.volume_elements() {
+        if el.np() != 4 {
+            for &pi in el.pnums() {
+                non_tet_points[pi.idx().expect("invalid point")] = true;
+            }
+        }
+    }
+    let mut elementsonpoint: Vec<Vec<ElementIndex>> = vec![Vec::new(); np];
+    for (ei, el) in mesh.volume_elements().iter().enumerate() {
+        let dom = mp.only3d_domain_nr;
+        if el.np() != 4 || (dom != 0 && dom != el.index().nr1()) {
+            continue;
+        }
+        for &pi in el.pnums() {
+            if !non_tet_points[pi.idx().expect("invalid point")] {
+                elementsonpoint[pi.idx().expect("invalid point")].push(ElementIndex::from_usize(ei));
+            }
+        }
+    }
+    for row in &mut elementsonpoint {
+        row.sort();
+    }
+
+    let (colors, ncolors) =
+        compute_coloring(np, ne, |i| elementsonpoint[i].iter().map(|ei| ei.idx().unwrap_or_else(|| unreachable!())).collect());
+    let mut color_table: Vec<Vec<PointIndex>> = vec![Vec::new(); ncolors];
+    for (i, &c) in colors.iter().enumerate() {
+        color_table[c as usize].push(PointIndex::from_usize(i));
+    }
+
+    let pointh: Vec<f64> = if mesh.has_local_h(1) {
+        mesh.points().iter().map(|p| mesh.get_h(*p.point(), p.layer().max(0) as usize)).collect()
+    } else {
+        let mut ph = vec![0.0; np];
+        for el in mesh.volume_elements() {
+            let h = cbrt(el.volume(mesh.points()));
+            for &pi in el.pnums() {
+                let k = pi.idx().expect("invalid point");
+                if h > ph[k] {
+                    ph[k] = h;
+                }
+            }
+        }
+        ph
+    };
+
+    let par = OptiParameters { maxit_linsearch: 20, maxit_bfgs: 20, ..OptiParameters::default() };
+    for row in &color_table {
+        for &pi in row {
+            let k = pi.idx().expect("invalid point");
+            if mesh.points()[k].typ() != PointType::Inner {
+                continue;
+            }
+            let lh = pointh[k];
+            let par = OptiParameters { typx: lh, ..par };
+
+            // Upstream's point function assigns `points[pi] = Point<3>(...)`
+            // on every evaluation, which goes through MeshPoint's converting
+            // constructor: the point ends up in layer 1, not singular.
+            let reset = |mesh: &mut Mesh, c: Point3| mesh.points_mut()[k] = MeshPoint::new(c, 1, PointType::Inner);
+            let start = *mesh.points()[k].point();
+            reset(mesh, start);
+
+            let (pok, sp1) = {
+                let pf = PointFunction { mesh, elementsonpoint: &elementsonpoint, mp, actpind: pi, h: lh };
+                let freeminf = Opti3FreeMinFunction { pf: &pf, sp1: start };
+                if freeminf.func(&[0.0; 3]) < 1e10 {
+                    (true, start)
+                } else {
+                    let (hi, hp) = pf.inner_point();
+                    (hi, if hi { hp } else { start })
+                }
+            };
+            if sp1 != start {
+                reset(mesh, sp1);
+            }
+            if pok {
+                let mut x = [0.0; 3];
+                {
+                    let pf = PointFunction { mesh, elementsonpoint: &elementsonpoint, mp, actpind: pi, h: lh };
+                    let freeminf = Opti3FreeMinFunction { pf: &pf, sp1 };
+                    bfgs(&mut x, &freeminf, &par, 1e-8);
+                }
+                reset(mesh, Point3::new(sp1[0] + x[0], sp1[1] + x[1], sp1[2] + x[2]));
+            }
+        }
+    }
+}
+
+/// The summed badness of the tets spanned by a point and a group of faces
+/// (`PointFunction1`), with numeric derivatives of step `1e-6 h`.
+pub(crate) struct PointFunction1<'a> {
+    pub(crate) points: &'a [MeshPoint],
+    pub(crate) faces: &'a [[PointIndex; 3]],
+    pub(crate) mp: &'a MeshingParameters,
+    pub(crate) h: f64,
+}
+
+impl PointFunction1<'_> {
+    fn pt(&self, pi: PointIndex) -> &Point3 {
+        self.points[pi.idx().expect("invalid point")].point()
+    }
+}
+
+impl MinFunction for PointFunction1<'_> {
+    fn func(&self, vp: &[f64]) -> f64 {
+        let pp = Point3::new(vp[0], vp[1], vp[2]);
+        let mut badness = 0.0;
+        for el in self.faces {
+            badness += calc_tet_badness(self.pt(el[0]), self.pt(el[2]), self.pt(el[1]), &pp, 0.0, self.mp);
+        }
+        badness
+    }
+
+    fn func_deriv(&self, x: &[f64], dir: &[f64], deriv: &mut f64) -> f64 {
+        let eps = 1e-6;
+        let mut sum = 0.0;
+        for d in dir {
+            sum += d * d;
+        }
+        let dirlen = f64::sqrt(sum);
+        if dirlen < 1e-14 {
+            *deriv = 0.0;
+            return self.func(x);
+        }
+        let s = eps * self.h / dirlen;
+        let hx: [f64; 3] = std::array::from_fn(|i| 1.0 * x[i] + s * dir[i]);
+        let fr = self.func(&hx);
+        let s = -eps * self.h / dirlen;
+        let hx: [f64; 3] = std::array::from_fn(|i| 1.0 * x[i] + s * dir[i]);
+        let fl = self.func(&hx);
+        *deriv = (fr - fl) / (2.0 * eps * self.h) * dirlen;
+        self.func(x)
+    }
+
+    fn func_grad(&self, x: &[f64], g: &mut [f64]) -> f64 {
+        let eps = 1e-6;
+        let mut hx = [x[0], x[1], x[2]];
+        for i in 0..3 {
+            hx[i] = x[i] + eps * self.h;
+            let fr = self.func(&hx);
+            hx[i] = x[i] - eps * self.h;
+            let fl = self.func(&hx);
+            hx[i] = x[i];
+            g[i] = (fr - fl) / (2.0 * eps * self.h);
+        }
+        self.func(x)
+    }
+
+    fn grad_stopping(&self, x: &[f64]) -> f64 {
+        let f = self.func(x);
+        1e-8 * f * f
+    }
+}

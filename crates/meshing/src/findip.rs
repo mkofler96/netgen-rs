@@ -5,9 +5,6 @@
 use netgen_gprim::mat::Inverse;
 use netgen_gprim::{dist, Mat3, Point3, Vec3};
 
-use crate::index::LocalPointIndex;
-use crate::mini::MiniElement2d;
-
 /// `Minimize`: the best vertex of the active set `act` (5 constraints) when
 /// dropping one of them; updates `x`, `f` and the kept constraints `sol`.
 fn minimize(a: &[Vec3], c: &[f64], act: &[usize; 5], x: &mut Vec3, f: &mut f64, sol: &mut [usize; 4]) {
@@ -50,11 +47,12 @@ fn minimize(a: &[Vec3], c: &[f64], act: &[usize; 5], x: &mut Vec3, f: &mut f64, 
     }
 }
 
-/// A point inside the closed group of triangles `faces` over `points`, if
-/// one is found clearly inside (`FindInnerPoint`). The point is returned
-/// even when the test fails, like upstream's output parameter.
-pub fn find_inner_point(points: &[Point3], faces: &[MiniElement2d<LocalPointIndex>]) -> (bool, Point3) {
-    let pt = |li: LocalPointIndex| points[li.idx().expect("invalid local point")];
+/// A point inside the closed group of triangles `faces` (corner
+/// coordinates), if one is found clearly inside (`FindInnerPoint`). The
+/// point is returned even when the test fails, like upstream's output
+/// parameter.
+pub fn find_inner_point(faces: &[[Point3; 3]]) -> (bool, Point3) {
+    let pt = |p: Point3| p;
     let nf = faces.len();
     let mut a = vec![Vec3::splat(0.0); nf + 4];
     let mut c = vec![0.0; nf + 4];

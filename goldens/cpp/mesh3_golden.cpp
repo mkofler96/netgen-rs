@@ -5,8 +5,15 @@
 // like one tet-meshing pass of MeshDomain, CalcLocalH(0.3) and Meshing3 with
 // the tet rules (giveuptol 25, sloppy 5) mesh it. <case>.out.vol is the result
 // and <case>.txt the return code. <case>.del.out.vol is the mesh after
-// Delaunay meshing as in MeshDomain. Linked against netgen's object files,
-// since most of the mesher is not exported from libnglib.
+// Delaunay meshing as in MeshDomain. For both results, <case>.<src>.<op>.vol
+// is the mesh after one volume optimization step (combine = CombineImprove
+// with OPT_REST, split = SplitImprove, split2 = SplitImprove2,
+// swap = SwapImprove, swap2 = SwapImprove2, smooth = ImproveMesh) and <case>.<src>.optvol.vol after
+// OptimizeVolume with the default parameters, each from a freshly loaded mesh
+// with CalcLocalH(0.3); only for results without open faces, since there
+// SwapImprove can meet unclosed edge rings and read points[INVALID]
+// (undefined behaviour upstream). Linked against netgen's object files, since most of
+// the mesher is not exported from libnglib.
 
 #include <mystdlib.h>
 #include <meshing.hpp>
@@ -150,7 +157,7 @@ static std::string SaveString(const Mesh &m) {
 
 // Delaunay as in MeshDomain: open elements of domain 1, Meshing3::Delaunay,
 // domain index on the new tets, open elements again.
-static void RunDelaunay(const std::string &name) {
+static int RunDelaunay(const std::string &name) {
   Mesh mesh;
   {
     std::ifstream f(outdir + "/" + name + ".vol");
@@ -172,6 +179,43 @@ static void RunDelaunay(const std::string &name) {
   WriteFile(name + ".del.txt", std::to_string(mesh.GetNOpenElements()) + "\n");
   std::printf("%s delaunay: %d points, %d tets, %d open\n", name.c_str(), int(mesh.GetNP()), int(mesh.GetNE()),
               int(mesh.GetNOpenElements()));
+  return mesh.GetNOpenElements();
+}
+
+static void LoadForOpt(Mesh &mesh, const std::string &file) {
+  std::ifstream f(outdir + "/" + file);
+  mesh.Load(f);
+  mesh.CalcLocalH(0.3);
+  mesh.CalcSurfacesOfNode();
+}
+
+static void RunOpt(const std::string &name, const std::string &src) {
+  const std::string file = name + "." + src + ".vol";
+  MeshingParameters mp;
+  const std::map<char, std::string> opname = {{'c', "combine"}, {'d', "split"}, {'D', "split2"},
+                                              {'s', "swap"},    {'t', "swap2"}, {'m', "smooth"}};
+  for (char op : std::string("cdDstm")) {
+    Mesh mesh;
+    LoadForOpt(mesh, file);
+    MeshOptimize3d opt(mesh, mp, op == 'c' ? OPT_REST : OPT_QUALITY);
+    switch (op) {
+    case 'c': opt.CombineImprove(); break;
+    case 'd': opt.SplitImprove(); break;
+    case 'D': opt.SplitImprove2(); break;
+    case 's': opt.SwapImprove(); break;
+    case 't': opt.SwapImprove2(); break;
+    case 'm': opt.ImproveMesh(); break;
+    }
+    WriteFile(name + "." + src + "." + opname.at(op) + ".vol", SaveString(mesh));
+  }
+  Mesh mesh;
+  LoadForOpt(mesh, file);
+  // OptimizeVolume runs on mp.nthreads threads by default, and the result
+  // then varies from run to run (a race upstream); serial is reproducible.
+  mp.parallel_meshing = false;
+  OptimizeVolume(mp, mesh);
+  WriteFile(name + "." + src + ".optvol.vol", SaveString(mesh));
+  std::printf("%s.%s optimized: %d points, %d tets\n", name.c_str(), src.c_str(), int(mesh.GetNP()), int(mesh.GetNE()));
 }
 
 static void RunCase(const std::string &name, const SurfMesh &s) {
@@ -205,7 +249,9 @@ static void RunCase(const std::string &name, const SurfMesh &s) {
   WriteFile(name + ".out.vol", SaveString(mesh));
   WriteFile(name + ".txt", std::to_string(res) + "\n");
   std::printf("%s: %d points, %d tets, result %d\n", name.c_str(), int(mesh.GetNP()), int(mesh.GetNE()), res);
-  RunDelaunay(name);
+  int del_open = RunDelaunay(name);
+  if (res == 0) RunOpt(name, "out");
+  if (del_open == 0) RunOpt(name, "del.out");
 }
 
 int main(int argc, char **argv) {

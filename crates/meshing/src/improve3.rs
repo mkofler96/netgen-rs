@@ -8,12 +8,20 @@
 //! element order here, while upstream's parallel sum depends on the thread
 //! split; upstream only uses the count of bad elements.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
-use netgen_mesh::{Element, Element2d, ElementIndex, ElementType, Mesh, PointIndex, VolumeRegionIndex};
+use netgen_gprim::geomtest3d::min_dist_ll2;
+use netgen_gprim::point::center2;
+use netgen_gprim::Point3;
+use netgen_mesh::{
+    Element, Element2d, ElementIndex, ElementType, Mesh, MeshPoint, PointIndex, PointType, VolumeRegionIndex,
+};
 
-use crate::meshtool::{calc_bad, wrong_orientation};
+use crate::findip::find_inner_point;
+use crate::meshtool::{calc_bad, calc_tet_badness, wrong_orientation, wrong_orientation_pts};
+use crate::opti::{bfgs, MinFunction, OptiParameters};
 use crate::params::MeshingParameters;
+use crate::smoothing3::PointFunction1;
 
 /// What the optimizer aims for (`OPTIMIZEGOAL`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -48,12 +56,130 @@ fn eidx(ei: ElementIndex) -> usize {
     ei.idx().expect("invalid element")
 }
 
+#[inline]
+fn pidx(pi: PointIndex) -> usize {
+    pi.idx().expect("invalid point")
+}
+
+const TETEDGES: [[usize; 2]; 6] = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
+
+/// Badness of tet `elem` with the points `pi1` and `pi2` moved to `pnew`;
+/// 0 for other element types (`CalcBadReplacePoints`).
+fn calc_bad_replace_points(
+    points: &[MeshPoint],
+    mp: &MeshingParameters,
+    elem: &Element,
+    h: f64,
+    pi1: PointIndex,
+    pi2: PointIndex,
+    pnew: &Point3,
+) -> f64 {
+    if elem.typ() != ElementType::Tet {
+        return 0.0;
+    }
+    let p: [Point3; 4] =
+        std::array::from_fn(|i| if elem[i] == pi1 || elem[i] == pi2 { *pnew } else { *points[pidx(elem[i])].point() });
+    calc_tet_badness(&p[0], &p[1], &p[2], &p[3], h, mp)
+}
+
+/// Splits `old` by cutting its edge `pi0 pi1` at `pinew`: a tet into two
+/// tets, a pyramid into a pyramid and two tets (`SplitElement`).
+fn split_element(mut old: Element, pi0: PointIndex, pi1: PointIndex, pinew: PointIndex) -> Vec<Element> {
+    let mut new_elements = Vec::new();
+    let np = old.np();
+    old.touch();
+    if np == 4 {
+        let mut newel0 = old;
+        let mut newel1 = old;
+        for i in 0..4 {
+            if newel0[i] == pi0 {
+                newel0[i] = pinew;
+            }
+            if newel1[i] == pi1 {
+                newel1[i] = pinew;
+            }
+        }
+        new_elements.push(newel0);
+        new_elements.push(newel1);
+    } else if np == 5 {
+        let mut new_pyramid = old;
+        new_pyramid[4] = pinew;
+        new_elements.push(new_pyramid);
+
+        let pibase = if pi0 == old[4] { pi1 } else { pi0 };
+        let pitop = if pi0 == old[4] { pi0 } else { pi1 };
+        let mut new_tet0 = old;
+        let mut new_tet1 = old;
+        new_tet0.set_typ(ElementType::Tet).unwrap_or_else(|_| unreachable!());
+        new_tet1.set_typ(ElementType::Tet).unwrap_or_else(|_| unreachable!());
+        let mut pibase_index = 0;
+        for i in 0..4 {
+            if old[i] == pibase {
+                pibase_index = i;
+            }
+        }
+        new_tet0[0] = old[(pibase_index + 1) % 4];
+        new_tet0[1] = old[(pibase_index + 2) % 4];
+        new_tet0[2] = pinew;
+        new_tet0[3] = pitop;
+        new_elements.push(new_tet0);
+        new_tet1[0] = old[(pibase_index + 2) % 4];
+        new_tet1[1] = old[(pibase_index + 3) % 4];
+        new_tet1[2] = pinew;
+        new_tet1[3] = pitop;
+        new_elements.push(new_tet1);
+    }
+    new_elements
+}
+
+/// Summed badness of the elements [`split_element`] would create, with the
+/// new point at `pnew` (`SplitElementBadness`). Quirk kept from upstream: for
+/// a pyramid the remaining pyramid counts 0.
+fn split_element_badness(
+    points: &[MeshPoint],
+    mp: &MeshingParameters,
+    old: &Element,
+    pi0: PointIndex,
+    pi1: PointIndex,
+    pnew: &Point3,
+) -> f64 {
+    let mut badness = 0.0;
+    let np = old.np();
+    let dummy = PointIndex::INVALID;
+    let pt = |pi: PointIndex| *points[pidx(pi)].point();
+    if np == 4 {
+        badness += calc_bad_replace_points(points, mp, old, 0.0, pi0, dummy, pnew);
+        badness += calc_bad_replace_points(points, mp, old, 0.0, pi1, dummy, pnew);
+    } else if np == 5 {
+        let pibase = if pi0 == old[4] { pi1 } else { pi0 };
+        let pitop = if pi0 == old[4] { pi0 } else { pi1 };
+        badness += calc_bad_replace_points(points, mp, old, 0.0, pitop, dummy, pnew);
+        let mut pibase_index = 0;
+        for i in 0..4 {
+            if old[i] == pibase {
+                pibase_index = i;
+            }
+        }
+        let p0 = pt(old[(pibase_index + 1) % 4]);
+        let p1 = pt(old[(pibase_index + 2) % 4]);
+        badness += calc_tet_badness(&p0, &p1, pnew, &pt(pitop), 0.0, mp);
+        let p0 = pt(old[(pibase_index + 2) % 4]);
+        let p1 = pt(old[(pibase_index + 3) % 4]);
+        badness += calc_tet_badness(&p0, &p1, pnew, &pt(pitop), 0.0, mp);
+    }
+    badness
+}
+
+/// Sorts improvement candidates by gain, ties by candidate.
+fn sort_candidates<T: Ord>(c: &mut [(f64, T)]) {
+    c.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or_else(|| unreachable!()).then(a.1.cmp(&b.1)));
+}
+
 /// The edges of the free elements, each once: per point (in point order)
 /// the sorted edges starting there (`BuildEdgeList` with `AppendEdges`).
 /// Fixed elements contribute nothing; non-tets contribute the edges of their
 /// first four points, like upstream.
 pub fn build_edge_list(mesh: &Mesh, elementsonnode: &[Vec<ElementIndex>]) -> Vec<(PointIndex, PointIndex)> {
-    const TETEDGES: [[usize; 2]; 6] = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
     let mut edges = Vec::new();
     let mut local: Vec<(PointIndex, PointIndex)> = Vec::new();
     for (p, row) in elementsonnode.iter().enumerate() {
@@ -172,6 +298,17 @@ impl<'a> MeshOptimize3d<'a> {
             }
         }
         (total, maxbad, bad_elements)
+    }
+
+    fn set_badness(&mut self, ei: ElementIndex, bad: f32) {
+        self.ensure_badness_size();
+        self.badness[eidx(ei)] = bad;
+    }
+
+    fn invalidate_badness(&mut self, ei: ElementIndex) {
+        if let Some(b) = self.badness.get_mut(eidx(ei)) {
+            *b = f32::NAN;
+        }
     }
 
     fn has_bad_element(&mut self, els: &[ElementIndex]) -> bool {
@@ -488,6 +625,14 @@ impl<'a> MeshOptimize3d<'a> {
                 }
             }
 
+            // The ring of tets around the edge is not closed (only possible
+            // next to open faces): upstream then reads `points[INVALID]` out
+            // of bounds, which is undefined behaviour; the port leaves the
+            // edge alone.
+            if suroundpts.iter().any(|p| !p.is_valid()) {
+                return 0.0;
+            }
+
             let mut bad1 = 0.0;
             for k in 0..nsuround {
                 let el = el_of(pi1, pi2, suroundpts[k], suroundpts[(k + 1) % nsuround]);
@@ -601,7 +746,7 @@ impl<'a> MeshOptimize3d<'a> {
                 candidates.push((d, i));
             }
         }
-        candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or_else(|| unreachable!()).then(a.1.cmp(&b.1)));
+        sort_candidates(&mut candidates);
         for &(_, i) in &candidates {
             let (pi0, pi1) = edges[i];
             self.swap_improve_edge(working_elements, &elementsonnode, &faces, pi0, pi1, false);
@@ -634,5 +779,664 @@ impl<'a> MeshOptimize3d<'a> {
             self.mesh.delete_boundary_edges();
         }
         self.compress_mesh();
+    }
+
+    /// Tries to collapse the edge `pi0 pi1` (the larger index must be an
+    /// inner point): moves it into the other point, or both to their center
+    /// if both are inner. Returns the change of the mean badness of the
+    /// affected tets (`CombineImproveEdge`).
+    pub fn combine_improve_edge(
+        &mut self,
+        elements_of_point: &[Vec<ElementIndex>],
+        pi0: PointIndex,
+        pi1: PointIndex,
+        is_point_removed: &mut [bool],
+        check_only: bool,
+    ) -> f64 {
+        let (mut pi0, mut pi1) = (pi0, pi1);
+        if pi1 < pi0 {
+            std::mem::swap(&mut pi0, &mut pi1);
+        }
+        if is_point_removed[pidx(pi0)] || is_point_removed[pidx(pi1)] {
+            return 0.0;
+        }
+        let p0 = self.mesh.points()[pidx(pi0)];
+        let p1 = self.mesh.points()[pidx(pi1)];
+        if p1.typ() != PointType::Inner {
+            return 0.0;
+        }
+
+        let mut has_one_point: Vec<ElementIndex> = Vec::new();
+        let mut has_both_points: Vec<ElementIndex> = Vec::new();
+        for &ei in &elements_of_point[pidx(pi0)] {
+            let elem = &self.mesh.volume_elements()[eidx(ei)];
+            if elem.is_deleted() || elem.typ() != ElementType::Tet {
+                return 0.0;
+            }
+            if elem.pnums()[..4].contains(&pi1) {
+                if !has_both_points.contains(&ei) {
+                    has_both_points.push(ei);
+                }
+            } else if !has_one_point.contains(&ei) {
+                has_one_point.push(ei);
+            }
+        }
+        for &ei in &elements_of_point[pidx(pi1)] {
+            let elem = &self.mesh.volume_elements()[eidx(ei)];
+            if elem.is_deleted() || elem.typ() != ElementType::Tet {
+                return 0.0;
+            }
+            if !elem.pnums()[..4].contains(&pi0) && !has_one_point.contains(&ei) {
+                has_one_point.push(ei);
+            }
+        }
+
+        let mut badness_old = 0.0;
+        for i in 0..has_one_point.len() {
+            badness_old += f64::from(self.get_badness(has_one_point[i]));
+        }
+        for i in 0..has_both_points.len() {
+            badness_old += f64::from(self.get_badness(has_both_points[i]));
+        }
+
+        if self.goal == OptimizeGoal::Conform && p0.typ() <= PointType::Edge {
+            let mut edges_before = BTreeSet::new();
+            let mut edges_after = BTreeSet::new();
+            for &ei in &has_one_point {
+                let el = self.mesh.volume_elements()[eidx(ei)];
+                for e in TETEDGES {
+                    let (e0, e1) = (el[e[0]], el[e[1]]);
+                    if e0 == pi0 || e1 == pi0 {
+                        edges_before.insert(if e0 == pi0 { e1 } else { e0 });
+                    }
+                    if e0 == pi1 || e1 == pi1 {
+                        edges_after.insert(if e0 == pi1 { e1 } else { e0 });
+                    }
+                }
+            }
+            for new_edge in edges_after {
+                if !edges_before.contains(&new_edge)
+                    && self.mesh.points()[pidx(new_edge)].typ() <= PointType::Edge
+                    && self.mesh.boundary_edge(new_edge, pi0)
+                {
+                    badness_old += self.legal_penalty();
+                }
+            }
+        }
+
+        let mut pnew = p0;
+        if p0.typ() == PointType::Inner {
+            // assigning a Point<3> to a MeshPoint goes through its converting
+            // constructor
+            pnew = MeshPoint::new(center2(p0.point(), p1.point()), 1, PointType::Inner);
+        }
+
+        let mut one_point_badness = Vec::with_capacity(has_one_point.len());
+        let mut badness_new = 0.0;
+        for &ei in &has_one_point {
+            let elem = &self.mesh.volume_elements()[eidx(ei)];
+            let badness = calc_bad_replace_points(self.mesh.points(), self.mp, elem, 0.0, pi0, pi1, pnew.point());
+            badness_new += badness;
+            one_point_badness.push(badness);
+        }
+
+        if p0.typ() != PointType::Inner {
+            for &ei in &has_one_point {
+                let mut elem = self.mesh.volume_elements()[eidx(ei)];
+                for l in 0..4 {
+                    if elem[l] == pi1 {
+                        elem[l] = pi0;
+                        break;
+                    }
+                }
+                elem.touch();
+                if !self.mesh.legal_tet(&mut elem) {
+                    badness_new += self.legal_penalty();
+                }
+            }
+        }
+
+        let d_badness = badness_new / has_one_point.len() as f64
+            - badness_old / (has_one_point.len() + has_both_points.len()) as f64;
+
+        if d_badness < 0.0 && !check_only {
+            is_point_removed[pidx(pi1)] = true;
+            self.mesh.points_mut()[pidx(pi0)] = pnew;
+            for &ei in &elements_of_point[pidx(pi1)] {
+                let elem = self.mesh.volume_element_mut(ei).unwrap_or_else(|| unreachable!());
+                if elem.is_deleted() {
+                    continue;
+                }
+                for l in 0..elem.np() {
+                    if elem[l] == pi1 {
+                        elem[l] = pi0;
+                    }
+                }
+                elem.touch();
+                self.invalidate_badness(ei);
+                self.mesh.legal_tet_at(ei);
+            }
+            for i in 0..has_one_point.len() {
+                self.set_badness(has_one_point[i], one_point_badness[i] as f32);
+            }
+            for &ei in &has_both_points {
+                let el = self.mesh.volume_element_mut(ei).unwrap_or_else(|| unreachable!());
+                el.touch();
+                el.delete();
+            }
+        }
+        d_badness
+    }
+
+    /// Edge collapsing over the whole mesh (`CombineImprove`); ends with
+    /// `Compress` and `MarkIllegalElements`.
+    pub fn combine_improve(&mut self) {
+        self.mesh.build_boundary_edges(false);
+        let np = self.mesh.points().len();
+        let mut is_point_removed = vec![false; np];
+        self.update_badness();
+        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        let edges = build_edge_list(self.mesh, &elementsonnode);
+
+        let mut candidates: Vec<(f64, usize)> = Vec::new();
+        for (i, &(p0, p1)) in edges.iter().enumerate() {
+            let d = self.combine_improve_edge(&elementsonnode, p0, p1, &mut is_point_removed, true);
+            if d < 0.0 {
+                candidates.push((d, i));
+            }
+        }
+        sort_candidates(&mut candidates);
+        for &(_, i) in &candidates {
+            let (p0, p1) = edges[i];
+            self.combine_improve_edge(&elementsonnode, p0, p1, &mut is_point_removed, false);
+        }
+        self.compress_mesh();
+        self.mesh.mark_illegal_elements(0);
+    }
+
+    /// Tries to split the edge `pi1 pi2` at an optimized new point; the
+    /// placeholder point `ptmp` stands for the new point in the legality
+    /// checks (`SplitImproveEdge`).
+    #[allow(clippy::too_many_arguments)]
+    fn split_improve_edge(
+        &mut self,
+        elementsonnode: &[Vec<ElementIndex>],
+        locfaces: &mut Vec<[PointIndex; 3]>,
+        badmax: f64,
+        pi1: PointIndex,
+        pi2: PointIndex,
+        ptmp: PointIndex,
+        check_only: bool,
+    ) -> f64 {
+        if self.mesh.boundary_edge(pi1, pi2) {
+            return 0.0;
+        }
+        let mut hasbothpoints: Vec<ElementIndex> = Vec::new();
+        for &ei in &elementsonnode[pidx(pi1)] {
+            let el = &self.mesh.volume_elements()[eidx(ei)];
+            if el.is_deleted() {
+                return 0.0;
+            }
+            let has1 = el.pnums().contains(&pi1);
+            let has2 = el.pnums().contains(&pi2);
+            if el.typ() != ElementType::Tet {
+                if has1 && has2 {
+                    return 0.0;
+                }
+                continue;
+            }
+            if has1 && has2 && !hasbothpoints.contains(&ei) {
+                hasbothpoints.push(ei);
+            }
+        }
+        let dom = self.mp.only3d_domain_nr;
+        if dom != 0 {
+            for &ei in &hasbothpoints {
+                if dom != self.mesh.volume_elements()[eidx(ei)].index().nr1() {
+                    return 0.0;
+                }
+            }
+        }
+        if !self.needs_optimization(&hasbothpoints) {
+            return 0.0;
+        }
+
+        let mut bad1 = 0.0;
+        let mut bad1_max: f64 = 0.0;
+        for i in 0..hasbothpoints.len() {
+            let bad = f64::from(self.get_badness(hasbothpoints[i]));
+            bad1 += bad;
+            bad1_max = if bad1_max < bad { bad } else { bad1_max };
+        }
+        if bad1_max < 100.0 {
+            return 0.0;
+        }
+
+        let p1 = *self.mesh.points()[pidx(pi1)].point();
+        let p2 = *self.mesh.points()[pidx(pi2)].point();
+
+        locfaces.clear();
+        for &ei in &hasbothpoints {
+            let el = &self.mesh.volume_elements()[eidx(ei)];
+            for l in 0..4 {
+                if el[l] == pi1 || el[l] == pi2 {
+                    let mut face = Element2d::default();
+                    el.get_face(l + 1, &mut face);
+                    locfaces.push([face[0], face[1], face[2]]);
+                }
+            }
+        }
+
+        let par = OptiParameters { maxit_linsearch: 50, maxit_bfgs: 20, ..OptiParameters::default() };
+        let mut pnew = center2(&p1, &p2);
+        let mut px = [pnew[0], pnew[1], pnew[2]];
+        let bad2 = {
+            let pf = PointFunction1 { points: self.mesh.points(), faces: locfaces, mp: self.mp, h: -1.0 };
+            if bad1_max > 0.1 * badmax {
+                let mut pok = pf.func(&px) < 1e10;
+                if !pok {
+                    let pt = |pi: PointIndex| *self.mesh.points()[pidx(pi)].point();
+                    let faces: Vec<[Point3; 3]> = locfaces.iter().map(|f| [pt(f[0]), pt(f[1]), pt(f[2])]).collect();
+                    // the point is set even if the search fails
+                    (pok, pnew) = find_inner_point(&faces);
+                }
+                if pok {
+                    px = [pnew[0], pnew[1], pnew[2]];
+                    bfgs(&mut px, &pf, &par, 1e-8);
+                    pnew = Point3::new(px[0], px[1], px[2]);
+                }
+            }
+            pf.func(&px)
+        };
+
+        for &ei in &hasbothpoints {
+            let oldel = self.mesh.volume_elements()[eidx(ei)];
+            let mut newel1 = oldel;
+            let mut newel2 = oldel;
+            newel1.touch();
+            newel2.touch();
+            let mut pel1 = [Point3::default(); 4];
+            let mut pel2 = [Point3::default(); 4];
+            for l in 0..4 {
+                pel1[l] = *self.mesh.points()[pidx(oldel[l])].point();
+                pel2[l] = pel1[l];
+                if newel1[l] == pi2 {
+                    newel1[l] = ptmp;
+                    pel1[l] = pnew;
+                }
+                if newel2[l] == pi1 {
+                    newel2[l] = ptmp;
+                    pel2[l] = pnew;
+                }
+            }
+            if !self.mesh.legal_tet(&mut newel1) || !self.mesh.legal_tet(&mut newel2) {
+                return 0.0;
+            }
+            if wrong_orientation_pts(&pel1) || wrong_orientation_pts(&pel2) {
+                return 0.0;
+            }
+        }
+
+        if bad2 >= 1e24 {
+            return 0.0;
+        }
+        let d_badness = bad2 - bad1;
+        if check_only {
+            return d_badness;
+        }
+        if d_badness < 0.0 {
+            let pinew = self.mesh.add_point(pnew);
+            for &ei in &hasbothpoints {
+                let oldel = self.mesh.volume_elements()[eidx(ei)];
+                let mut newel1 = oldel;
+                let mut newel2 = oldel;
+                newel1.touch();
+                newel2.touch();
+                for l in 0..4 {
+                    if newel1[l] == pi2 {
+                        newel1[l] = pinew;
+                    }
+                    if newel2[l] == pi1 {
+                        newel2[l] = pinew;
+                    }
+                }
+                let o = self.mesh.volume_element_mut(ei).unwrap_or_else(|| unreachable!());
+                o.touch();
+                o.delete();
+                self.mesh.add_volume_element(newel1);
+                self.mesh.add_volume_element(newel2);
+            }
+        }
+        d_badness
+    }
+
+    /// Edge splitting over the whole mesh (`SplitImprove`); ends with
+    /// `Compress` (which drops the placeholder point again).
+    pub fn split_improve(&mut self) {
+        let badmax = 0.0;
+        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        self.mesh.build_boundary_edges(false);
+        self.update_badness();
+        let edges = build_edge_list(self.mesh, &elementsonnode);
+        let ptmp = self.mesh.add_point(Point3::new(0.0, 0.0, 0.0));
+
+        let mut locfaces = Vec::new();
+        let mut candidates: Vec<(f64, usize)> = Vec::new();
+        for (i, &(p0, p1)) in edges.iter().enumerate() {
+            let d = self.split_improve_edge(&elementsonnode, &mut locfaces, badmax, p0, p1, ptmp, true);
+            if d < 0.0 {
+                candidates.push((d, i));
+            }
+        }
+        sort_candidates(&mut candidates);
+        for &(_, i) in &candidates {
+            let (p0, p1) = edges[i];
+            self.split_improve_edge(&elementsonnode, &mut locfaces, badmax, p0, p1, ptmp, false);
+        }
+        self.compress_mesh();
+        if self.goal == OptimizeGoal::Quality {
+            for i in 0..self.mesh.volume_elements().len() {
+                self.mesh.legal_tet_at(ElementIndex::from_usize(i));
+            }
+        }
+    }
+
+    /// Tries the 2 -> 3 swap of tet `eli1` and its neighbour across face
+    /// `face` (`SwapImprove2`).
+    fn swap_improve2_face(
+        &mut self,
+        eli1: ElementIndex,
+        face: usize,
+        elementsonnode: &[Vec<ElementIndex>],
+        belementsonnode: &[Vec<usize>],
+        conform_segments: bool,
+        check_only: bool,
+    ) -> f64 {
+        let mut d_badness = 0.0;
+        let elem = self.mesh.volume_elements()[eidx(eli1)];
+        if elem.is_deleted() {
+            return 0.0;
+        }
+        let mattyp = elem.index().nr1();
+        let (pi1, pi2, pi3, pi4) = match face {
+            0 => (elem[0], elem[1], elem[2], elem[3]),
+            1 => (elem[0], elem[3], elem[1], elem[2]),
+            2 => (elem[0], elem[2], elem[3], elem[1]),
+            _ => (elem[1], elem[3], elem[2], elem[0]),
+        };
+
+        if !conform_segments {
+            for &sei in &belementsonnode[pidx(pi1)] {
+                let bel = &self.mesh.surface_elements()[sei];
+                if (0..3).all(|l| bel[l] == pi1 || bel[l] == pi2 || bel[l] == pi3) {
+                    return 0.0;
+                }
+            }
+        }
+
+        for pi in [pi1, pi2, pi3, pi4] {
+            for &ei in &elementsonnode[pidx(pi)] {
+                if self.mesh.volume_elements()[eidx(ei)].is_deleted() {
+                    return 0.0;
+                }
+            }
+        }
+
+        let el_of = |a: PointIndex, b: PointIndex, c: PointIndex, d: PointIndex| -> Element {
+            let mut el = Element::tet([a, b, c, d]);
+            el.set_index(VolumeRegionIndex::from_nr1(mattyp));
+            el
+        };
+        let row = &elementsonnode[pidx(pi1)];
+        for &eli2 in row {
+            if eli1 == eli2 {
+                continue;
+            }
+            let elem2 = self.mesh.volume_elements()[eidx(eli2)];
+            if elem2.typ() != ElementType::Tet {
+                continue;
+            }
+            if !self.needs_optimization(&[eli1, eli2]) {
+                continue;
+            }
+            let mut comnodes = 0;
+            let mut pi5 = PointIndex::INVALID;
+            for l in 0..4 {
+                if elem2[l] == pi1 || elem2[l] == pi2 || elem2[l] == pi3 {
+                    comnodes += 1;
+                } else {
+                    pi5 = elem2[l];
+                }
+            }
+            if comnodes != 3 {
+                continue;
+            }
+            // float + float, like upstream
+            let mut bad1 = f64::from(self.get_badness(eli1) + self.get_badness(eli2));
+            if !self.mesh.legal_tet_at(eli1) || !self.mesh.legal_tet_at(eli2) {
+                bad1 += self.legal_penalty();
+            }
+            if self.mesh.boundary_edge(pi4, pi5) {
+                bad1 += self.legal_penalty();
+            }
+            let mut el31 = el_of(pi1, pi2, pi5, pi4);
+            let mut el32 = el_of(pi2, pi3, pi5, pi4);
+            let mut el33 = el_of(pi3, pi1, pi5, pi4);
+            let pts = self.mesh.points();
+            let mut bad2 = calc_bad(pts, &el31, 0.0, self.mp) + calc_bad(pts, &el32, 0.0, self.mp) + calc_bad(pts, &el33, 0.0, self.mp);
+            el31.touch();
+            el32.touch();
+            el33.touch();
+            if !self.mesh.legal_tet(&mut el31) || !self.mesh.legal_tet(&mut el32) || !self.mesh.legal_tet(&mut el33) {
+                bad2 += self.legal_penalty();
+            }
+            d_badness = bad2 - bad1;
+            if (bad2 < 1e6 || bad2 < 10.0 * bad1) && self.mesh.boundary_edge(pi4, pi5) {
+                d_badness = -1e4;
+            }
+            if check_only {
+                return d_badness;
+            }
+            if d_badness < 0.0 {
+                self.mesh.volume_element_mut(eli1).unwrap_or_else(|| unreachable!()).delete();
+                self.mesh.volume_element_mut(eli2).unwrap_or_else(|| unreachable!()).delete();
+                self.mesh.add_volume_element(el31);
+                self.mesh.add_volume_element(el32);
+                self.mesh.add_volume_element(el33);
+            }
+            return d_badness;
+        }
+        d_badness
+    }
+
+    /// 2 -> 3 face swapping over the whole mesh (`SwapImprove2`); ends with
+    /// `Compress`.
+    pub fn swap_improve2(&mut self, conform_segments: bool) {
+        if !conform_segments && self.goal == OptimizeGoal::Conform {
+            return;
+        }
+        self.mesh.build_boundary_edges(false);
+        let np = self.mesh.points().len();
+        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        let mut belementsonnode: Vec<Vec<usize>> = vec![Vec::new(); np];
+        for (sei, sel) in self.mesh.surface_elements().iter().enumerate() {
+            for j in 0..3 {
+                belementsonnode[pidx(sel[j])].push(sei);
+            }
+        }
+        self.update_badness();
+
+        let mut candidates: Vec<(f64, (ElementIndex, usize))> = Vec::new();
+        for i in 0..self.mesh.volume_elements().len() {
+            let eli1 = ElementIndex::from_usize(i);
+            let el = &self.mesh.volume_elements()[i];
+            if el.flags.fixed || el.typ() != ElementType::Tet {
+                continue;
+            }
+            let idx = el.index().nr1();
+            if self.goal == OptimizeGoal::Legal && self.mesh.legal_tet_at(eli1) {
+                continue;
+            }
+            let dom = self.mp.only3d_domain_nr;
+            if dom != 0 && dom != idx {
+                continue;
+            }
+            for j in 0..4 {
+                let d = self.swap_improve2_face(eli1, j, &elementsonnode, &belementsonnode, conform_segments, true);
+                if d < 0.0 {
+                    candidates.push((d, (eli1, j)));
+                }
+            }
+        }
+        sort_candidates(&mut candidates);
+        for &(_, (eli, j)) in &candidates {
+            if self.mesh.volume_elements()[eidx(eli)].is_deleted() {
+                continue;
+            }
+            self.swap_improve2_face(eli, j, &elementsonnode, &belementsonnode, conform_segments, false);
+        }
+        self.compress_mesh();
+    }
+
+    /// Removes a very flat tet whose two opposite edges nearly cross by
+    /// splitting both edges at a common new point (`SplitImprove2Element`).
+    fn split_improve2_element(
+        &mut self,
+        ei: ElementIndex,
+        elements_of_point: &[Vec<ElementIndex>],
+        check_only: bool,
+    ) -> f64 {
+        let el = self.mesh.volume_elements()[eidx(ei)];
+        if el.typ() != ElementType::Tet {
+            return 0.0;
+        }
+        if self.get_badness(ei) < 100.0 {
+            return 0.0;
+        }
+        let pt = |m: &Mesh, pi: PointIndex| *m.points()[pidx(pi)].point();
+
+        let mut minedge: i32 = -1;
+        let mut mindist = 1e99;
+        let mut minlam0 = 0.0;
+        let mut minlam1 = 0.0;
+        for i in 0..3 {
+            let pi0 = el[TETEDGES[i][0]];
+            let pi1 = el[TETEDGES[i][1]];
+            let pi2 = el[TETEDGES[5 - i][0]];
+            let pi3 = el[TETEDGES[5 - i][1]];
+            let (dist, lam0, lam1) =
+                min_dist_ll2(&pt(self.mesh, pi0), &pt(self.mesh, pi1), &pt(self.mesh, pi2), &pt(self.mesh, pi3));
+            if dist < mindist {
+                mindist = dist;
+                minedge = i as i32;
+                minlam0 = lam0;
+                minlam1 = lam1;
+            }
+        }
+        if minedge == -1 {
+            return 0.0;
+        }
+        let me = minedge as usize;
+        let pi0 = el[TETEDGES[me][0]];
+        let pi1 = el[TETEDGES[me][1]];
+        let pi2 = el[TETEDGES[5 - me][0]];
+        let pi3 = el[TETEDGES[5 - me][1]];
+        if self.mesh.boundary_edge(pi0, pi1) || self.mesh.boundary_edge(pi2, pi3) {
+            return 0.0;
+        }
+
+        // Quirk kept from upstream: the parameters of edge `minedge` are
+        // applied to the edges 0-1 and 2-3 of the element.
+        let p: [Point3; 4] = std::array::from_fn(|i| pt(self.mesh, el[i]));
+        let center = center2(&(p[0] + (p[1] - p[0]) * minlam0), &(p[2] + (p[3] - p[2]) * minlam1));
+
+        let mut has_both_points0: Vec<ElementIndex> = Vec::new();
+        let mut has_both_points1: Vec<ElementIndex> = Vec::new();
+        for (row, other, list) in [(pi0, pi1, &mut has_both_points0), (pi2, pi3, &mut has_both_points1)] {
+            for &e in &elements_of_point[pidx(row)] {
+                let elem = &self.mesh.volume_elements()[eidx(e)];
+                if elem.is_deleted() {
+                    return 0.0;
+                }
+                if e == ei {
+                    continue;
+                }
+                if elem.typ() != ElementType::Tet {
+                    return 0.0;
+                }
+                if (elem.pnums()[..4].contains(&other) || (elem.np() == 5 && elem[4] == other)) && !list.contains(&e) {
+                    list.push(e);
+                }
+            }
+        }
+
+        let mut badness_before = f64::from(self.get_badness(ei));
+        let mut badness_after = 0.0;
+        for (list, a, b) in [(&has_both_points0, pi0, pi1), (&has_both_points1, pi2, pi3)] {
+            for &e in list {
+                let elem = self.mesh.volume_elements()[eidx(e)];
+                if elem.typ() != ElementType::Tet {
+                    return 0.0;
+                }
+                badness_before += f64::from(self.get_badness(e));
+                badness_after += split_element_badness(self.mesh.points(), self.mp, &elem, a, b, &center);
+            }
+        }
+        if check_only {
+            return badness_after - badness_before;
+        }
+        if badness_after < badness_before {
+            let pinew = self.mesh.add_point(center);
+            let o = self.mesh.volume_element_mut(ei).unwrap_or_else(|| unreachable!());
+            o.touch();
+            o.delete();
+            for (list, a, b) in [(&has_both_points0, pi0, pi1), (&has_both_points1, pi2, pi3)] {
+                for &e in list {
+                    let old = self.mesh.volume_elements()[eidx(e)];
+                    for nel in split_element(old, a, b, pinew) {
+                        self.mesh.add_volume_element(nel);
+                    }
+                    self.mesh.volume_element_mut(e).unwrap_or_else(|| unreachable!()).delete();
+                }
+            }
+        }
+        badness_after - badness_before
+    }
+
+    /// Splits very flat tets over the whole mesh (`SplitImprove2`); ends
+    /// with `Compress` if anything changed.
+    pub fn split_improve2(&mut self) {
+        let ne = self.mesh.volume_elements().len();
+        let elements_of_point = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        self.update_badness();
+        self.mesh.build_boundary_edges(false);
+
+        let mut candidates: Vec<(f64, ElementIndex)> = Vec::new();
+        for i in 0..ne {
+            let ei = ElementIndex::from_usize(i);
+            let dom = self.mp.only3d_domain_nr;
+            if dom != 0 && dom != self.mesh.volume_elements()[i].index().nr1() {
+                continue;
+            }
+            let d = self.split_improve2_element(ei, &elements_of_point, true);
+            if d < 0.0 {
+                candidates.push((d, ei));
+            }
+        }
+        sort_candidates(&mut candidates);
+        let mut cnt = 0;
+        for &(_, ei) in &candidates {
+            if self.split_improve2_element(ei, &elements_of_point, false) < 0.0 {
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            self.compress_mesh();
+        }
+    }
+
+    /// Smooths the inner points (`ImproveMesh`).
+    pub fn improve_mesh(&mut self) {
+        crate::smoothing3::improve_mesh(self.mesh, self.mp, self.goal);
     }
 }

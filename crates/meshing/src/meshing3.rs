@@ -301,7 +301,9 @@ impl Meshing3 {
                 let onlytri = groupfaces.iter().all(|f| f.np() == 3);
                 let mut star = false;
                 if onlytri && groupfaces.len() as i32 <= 20 + 2 * stat.qualclass {
-                    let (found_ip, p) = find_inner_point(&grouppoints, &groupfaces);
+                    let tris: Vec<[Point3; 3]> =
+                        groupfaces.iter().map(|f| std::array::from_fn(|j| grouppoints[li(f[j])])).collect();
+                    let (found_ip, p) = find_inner_point(&tris);
                     inp = p;
                     star = found_ip && !self.adfront.point_inside_group(&grouppindex, &groupfaces);
                 }

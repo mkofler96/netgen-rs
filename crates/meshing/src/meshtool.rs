@@ -66,3 +66,12 @@ pub fn wrong_orientation(points: &[MeshPoint], el: &Element) -> bool {
     let v3: Vec3 = pt(points, el, 3) - p1;
     v1.cross(&v2) * v3 > 0.0
 }
+
+/// [`wrong_orientation`] for four points (`WrongOrientation(p1, p2, p3, p4)`
+/// of `improve3.cpp`).
+pub fn wrong_orientation_pts(p: &[Point3; 4]) -> bool {
+    let v1: Vec3 = p[1] - p[0];
+    let v2: Vec3 = p[2] - p[0];
+    let v3: Vec3 = p[3] - p[0];
+    v1.cross(&v2) * v3 > 0.0
+}
