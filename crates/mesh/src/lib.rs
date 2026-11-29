@@ -36,6 +36,7 @@ pub mod index;
 pub mod localh;
 pub mod mesh;
 mod mesh_size;
+mod open_elements;
 pub mod region;
 pub mod vol;
 
@@ -48,7 +49,7 @@ pub use index::{
     EdgeRegionIndex, ElementIndex, FaceRegionIndex, PointElementIndex, PointIndex, SegmentIndex, SurfaceElementIndex,
     VertexRegionIndex, VolumeRegionIndex,
 };
-pub use localh::LocalH;
+pub use localh::{Front3Inside, LocalH};
 pub use mesh::{GeomType, Mesh, TopologyNumbering};
 pub use mesh_size::RestrictH;
 pub use region::{EdgeRegion, FaceRegion, VertexRegion, VolumeRegion};

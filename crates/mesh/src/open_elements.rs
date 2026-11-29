@@ -1,0 +1,544 @@
+//! Open elements and related bookkeeping of [`Mesh`] (`meshclass.cpp`):
+//! the boundary faces of a domain not yet covered by volume elements
+//! (`FindOpenElements`), boundary edges, `FreeOpenElementsEnvironment` and
+//! `Compress`.
+
+use std::collections::HashMap;
+
+use crate::element::{Element2d, ElementType, PointType};
+use crate::hashtable::ClosedHashTable;
+use crate::index::{FaceRegionIndex, PointIndex};
+use crate::mesh::Mesh;
+
+fn sorted2(a: PointIndex, b: PointIndex) -> [PointIndex; 2] {
+    if a < b {
+        [a, b]
+    } else {
+        [b, a]
+    }
+}
+
+/// Domain number of a face and its fourth point (`tval` in
+/// `FindOpenElements`); domain 0 marks a face covered from both sides.
+#[derive(Clone, Copy, Debug)]
+struct TVal {
+    index: i32,
+    p4: PointIndex,
+}
+
+impl Default for TVal {
+    fn default() -> Self {
+        Self { index: 0, p4: PointIndex::INVALID }
+    }
+}
+
+#[inline]
+fn pidx(pi: PointIndex) -> usize {
+    pi.idx().expect("invalid point")
+}
+
+impl Mesh {
+    /// Number of open elements (`GetNOpenElements`).
+    pub fn n_open_elements(&self) -> usize {
+        self.openelements.len()
+    }
+
+    /// Open element `i`, 1-based (`OpenElement`).
+    pub fn open_element(&self, i: usize) -> &Element2d {
+        &self.openelements[i - 1]
+    }
+
+    /// The open elements (`OpenElements`).
+    pub fn open_elements(&self) -> &[Element2d] {
+        &self.openelements
+    }
+
+    /// The open elements, mutable.
+    pub fn open_elements_mut(&mut self) -> &mut Vec<Element2d> {
+        &mut self.openelements
+    }
+
+    /// Are there open quadrilaterals? (`HasOpenQuads`)
+    pub fn has_open_quads(&self) -> bool {
+        self.openelements.iter().any(|el| el.np() == 4)
+    }
+
+    /// Finds the faces of domain `dom` (all domains for 0) not covered by
+    /// volume elements of that domain, oriented towards the uncovered side
+    /// (`FindOpenElements`). Their points become fixed points; boundary
+    /// edges are rebuilt.
+    ///
+    /// The faces are collected point by point through a hash table walk,
+    /// like upstream, which fixes their order.
+    pub fn find_open_elements(&mut self, dom: i32) {
+        let np = self.points().len();
+
+        let mut elsonpoint: Vec<Vec<usize>> = vec![Vec::new(); np];
+        for (ei, el) in self.volume_elements().iter().enumerate() {
+            if el.is_deleted() {
+                continue;
+            }
+            if dom == 0 || dom == el.index().nr1() {
+                if el.np() == 4 {
+                    let mut i4 = [el[0], el[1], el[2], el[3]];
+                    i4.sort();
+                    elsonpoint[pidx(i4[0])].push(ei);
+                    elsonpoint[pidx(i4[1])].push(ei);
+                } else {
+                    for &pi in el.pnums() {
+                        elsonpoint[pidx(pi)].push(ei);
+                    }
+                }
+            }
+        }
+        for row in &mut elsonpoint {
+            row.sort();
+        }
+
+        let hasface: Vec<bool> = self
+            .face_descriptors()
+            .iter()
+            .map(|fd| {
+                let (din, dout) = (fd.domain_in(), fd.domain_out());
+                (dom == 0 && (din != 0 || dout != 0)) || (dom != 0 && (din == dom || dout == dom))
+            })
+            .collect();
+
+        let mut selsonpoint: Vec<Vec<usize>> = vec![Vec::new(); np];
+        for (sii, hel) in self.surface_elements().iter().enumerate() {
+            if hasface[hel.index().idx().expect("surface element without face descriptor")] {
+                let mut mini = 0;
+                for j in 1..hel.np() {
+                    if hel[j] < hel[mini] {
+                        mini = j;
+                    }
+                }
+                selsonpoint[pidx(hel[mini])].push(sii);
+            }
+        }
+
+        let mut openelements = Vec::new();
+        for (p, (sels, els)) in selsonpoint.iter().zip(&elsonpoint).enumerate() {
+            if sels.len() + els.len() == 0 {
+                continue;
+            }
+            let pi = PointIndex::from_usize(p);
+            let mut faceht = ClosedHashTable::<[PointIndex; 3], TVal>::new(4 * sels.len() + 8 * els.len() + 16);
+
+            for &sei in sels {
+                let mut hel = self.surface_elements()[sei];
+                if hel.typ() == ElementType::Trig6 {
+                    hel.set_typ(ElementType::Trig).unwrap_or_else(|_| unreachable!());
+                }
+                let fd = self.face_descriptor(hel.index()).unwrap_or_else(|| unreachable!());
+                let (din, dout) = (fd.domain_in(), fd.domain_out());
+                let p4 = |h: &Element2d| if h.np() == 3 { PointIndex::INVALID } else { h[3] };
+                if din != 0 && (dom == 0 || dom == din) {
+                    hel.normalize_numbering();
+                    if hel[0] == pi {
+                        faceht.set([hel[0], hel[1], hel[2]], TVal { index: din, p4: p4(&hel) });
+                    }
+                }
+                if dout != 0 && (dom == 0 || dom == dout) {
+                    hel.invert();
+                    hel.normalize_numbering();
+                    if hel[0] == pi {
+                        faceht.set([hel[0], hel[1], hel[2]], TVal { index: dout, p4: p4(&hel) });
+                    }
+                }
+            }
+
+            for &ei in els {
+                let el = self.volume_elements()[ei];
+                if el.is_deleted() {
+                    continue;
+                }
+                if dom == 0 || el.index().nr1() == dom {
+                    for j in 1..=el.nfaces() {
+                        let mut hel = Element2d::new(ElementType::Trig).unwrap_or_else(|_| unreachable!());
+                        el.get_face(j, &mut hel);
+                        hel.invert();
+                        hel.normalize_numbering();
+                        if hel[0] == pi {
+                            let i3 = [hel[0], hel[1], hel[2]];
+                            if let Some(mut i2) = faceht.get(&i3) {
+                                if i2.index == el.index().nr1() {
+                                    i2.index = 0;
+                                    faceht.set(i3, i2);
+                                }
+                                // upstream reports a third element on the
+                                // face when i2.index == 0
+                            } else {
+                                hel.invert();
+                                hel.normalize_numbering();
+                                let p4 = if hel.np() == 3 { PointIndex::INVALID } else { hel[3] };
+                                faceht.set([hel[0], hel[1], hel[2]], TVal { index: el.index().nr1(), p4 });
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (i3, i2) in faceht.iter() {
+                if i2.index != 0 {
+                    let typ = if i2.p4.is_valid() { ElementType::Quad } else { ElementType::Trig };
+                    let mut tri = Element2d::new(typ).unwrap_or_else(|_| unreachable!());
+                    tri[0] = i3[0];
+                    tri[1] = i3[1];
+                    tri[2] = i3[2];
+                    tri[3] = i2.p4;
+                    tri.set_index(FaceRegionIndex::from_nr1(i2.index));
+                    openelements.push(tri);
+                }
+            }
+        }
+        self.openelements = openelements;
+
+        self.build_boundary_edges(true);
+
+        let npoints = self.points().len();
+        let mut fixed = Vec::new();
+        for sel in &self.openelements {
+            let be = self.boundaryedges.as_mut().unwrap_or_else(|| unreachable!());
+            for j in 1..=sel.np() {
+                let a = sel[(j - 1) % sel.np()];
+                let b = sel[j % sel.np()];
+                be.insert(sorted2(a, b), 1);
+            }
+            for j in 0..3 {
+                let pi = sel[j];
+                if pi.nr0() < npoints as i32 {
+                    fixed.push(pi);
+                }
+            }
+        }
+        for pi in fixed {
+            self.points_mut()[pidx(pi)].set_typ(PointType::Fixed);
+        }
+    }
+
+    /// Builds the table of boundary edges: edges of surface elements and open
+    /// elements (value 1) and segments (value 2) (`BuildBoundaryEdges`).
+    /// Points of open elements become fixed points. Without `rebuild` an
+    /// existing table is kept.
+    pub fn build_boundary_edges(&mut self, rebuild: bool) {
+        if !rebuild && self.boundaryedges.is_some() {
+            return;
+        }
+        let mut be = HashMap::new();
+        for sel in self.surface_elements() {
+            if sel.is_deleted() {
+                continue;
+            }
+            if sel.np() <= 4 {
+                for j in 0..sel.np() {
+                    be.insert(sorted2(sel[j % sel.np()], sel[(j + 1) % sel.np()]), 1);
+                }
+            } else if sel.typ() == ElementType::Trig6 {
+                for j in 0..3 {
+                    be.insert(sorted2(sel[j], sel[(j + 1) % 3]), 1);
+                }
+            }
+        }
+        let mut fixed = Vec::new();
+        for sel in &self.openelements {
+            for j in 0..sel.np() {
+                be.insert(sorted2(sel[j % sel.np()], sel[(j + 1) % sel.np()]), 1);
+                fixed.push(sel[j]);
+            }
+        }
+        for seg in self.segments() {
+            be.insert(sorted2(seg[0], seg[1]), 2);
+        }
+        for pi in fixed {
+            self.points_mut()[pidx(pi)].set_typ(PointType::Fixed);
+        }
+        self.boundaryedges = Some(be);
+    }
+
+    /// Is the edge a boundary edge? Builds the table if needed
+    /// (`BoundaryEdge`).
+    pub fn boundary_edge(&mut self, pi1: PointIndex, pi2: PointIndex) -> bool {
+        if self.boundaryedges.is_none() {
+            self.build_boundary_edges(true);
+        }
+        self.boundaryedges.as_ref().unwrap_or_else(|| unreachable!()).contains_key(&sorted2(pi1, pi2))
+    }
+
+    /// Is the edge a boundary edge? `false` if the table was not built.
+    pub fn boundary_edge_built(&self, pi1: PointIndex, pi2: PointIndex) -> Option<bool> {
+        self.boundaryedges.as_ref().map(|be| be.contains_key(&sorted2(pi1, pi2)))
+    }
+
+    /// Drops the boundary edge table (`DeleteBoundaryEdges`).
+    pub fn delete_boundary_edges(&mut self) {
+        self.boundaryedges = None;
+    }
+
+    /// Fixes the volume elements farther than `layers` elements from the
+    /// open elements (and their points), so optimization only touches the
+    /// environment of the front (`FreeOpenElementsEnvironment`).
+    pub fn free_open_elements_environment(&mut self, layers: i32) {
+        const LARGE: i32 = 9999;
+        let np = self.points().len();
+        let mut dist = vec![LARGE; np];
+        for face in &self.openelements {
+            for &pi in face.pnums() {
+                dist[pidx(pi)] = 1;
+            }
+        }
+        for _ in 1..=layers {
+            for el in self.volume_elements() {
+                if !el[0].is_valid() || el.is_deleted() {
+                    continue;
+                }
+                let elmin = el.pnums().iter().fold(LARGE, |m, &pi| if dist[pidx(pi)] < m { dist[pidx(pi)] } else { m });
+                if elmin < LARGE {
+                    for &pi in el.pnums() {
+                        if dist[pidx(pi)] > elmin + 1 {
+                            dist[pidx(pi)] = elmin + 1;
+                        }
+                    }
+                }
+            }
+        }
+        for ei in 0..self.volume_elements().len() {
+            let el = self.volume_elements()[ei];
+            if !el[0].is_valid() || el.is_deleted() {
+                continue;
+            }
+            let elmin = el.pnums().iter().fold(LARGE, |m, &pi| if dist[pidx(pi)] < m { dist[pidx(pi)] } else { m });
+            let e =
+                self.volume_element_mut(crate::index::ElementIndex::from_usize(ei)).unwrap_or_else(|| unreachable!());
+            e.flags.fixed = elmin > layers;
+        }
+        for (p, d) in dist.iter().enumerate() {
+            if *d > layers + 1 {
+                self.points_mut()[p].set_typ(PointType::Fixed);
+            }
+        }
+    }
+
+    /// Removes deleted elements and segments (moving the last element into
+    /// each hole, like upstream) and unused points, renumbering everything
+    /// (`Compress`). Open elements, locked points, point elements and
+    /// identifications are renumbered too; the per-face lists and point
+    /// classification are rebuilt.
+    pub fn compress(&mut self) {
+        let mut i = 0;
+        while i < self.volelements.len() {
+            let el = &self.volelements[i];
+            if !el[0].is_valid() || el.is_deleted() {
+                self.volelements.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        let mut i = 0;
+        while i < self.surfelements.len() {
+            if self.surfelements[i].is_deleted() {
+                self.surfelements.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        let mut i = 0;
+        while i < self.segments.len() {
+            let s = &self.segments[i];
+            if !s[0].is_valid() || !s.index().is_valid() {
+                self.segments.swap_remove(i);
+            } else {
+                i += 1;
+            }
+        }
+
+        let np = self.points.len();
+        let mut pused = vec![false; np];
+        for el in &self.volelements {
+            for &pi in el.pnums() {
+                pused[pidx(pi)] = true;
+            }
+        }
+        for el in &self.surfelements {
+            for &pi in el.pnums() {
+                pused[pidx(pi)] = true;
+            }
+        }
+        for seg in &self.segments {
+            for &pi in seg.pnums() {
+                pused[pidx(pi)] = true;
+            }
+        }
+        for pe in &self.pointelements {
+            pused[pidx(pe.pnum)] = true;
+        }
+        for el in &self.openelements {
+            for &pi in el.pnums() {
+                pused[pidx(pi)] = true;
+            }
+        }
+        for &pi in &self.lockedpoints {
+            pused[pidx(pi)] = true;
+        }
+
+        let mut op2np = vec![PointIndex::INVALID; np];
+        let mut hpoints = Vec::new();
+        for p in 0..np {
+            if pused[p] {
+                op2np[p] = PointIndex::from_usize(hpoints.len());
+                hpoints.push(self.points[p]);
+            }
+        }
+        self.points = hpoints;
+        let map = |pi: &mut PointIndex| *pi = op2np[pidx(*pi)];
+        for el in &mut self.volelements {
+            el.pnums_mut().iter_mut().for_each(map);
+        }
+        for el in &mut self.surfelements {
+            el.pnums_mut().iter_mut().for_each(map);
+        }
+        for seg in &mut self.segments {
+            for j in 0..seg.np() {
+                map(&mut seg[j]);
+            }
+        }
+        for pe in &mut self.pointelements {
+            map(&mut pe.pnum);
+        }
+        for el in &mut self.openelements {
+            el.pnums_mut().iter_mut().for_each(map);
+        }
+        for pi in &mut self.lockedpoints {
+            map(pi);
+        }
+        self.ident.map_points(&op2np);
+        self.rebuild_surface_element_lists();
+        self.calc_surfaces_of_node();
+        // upstream also clears the topology's edges and faces here
+    }
+}
+
+/// `pi3map` / `pi4map` of `LegalTet2`: for an edge `(i, j)` of a tet, the
+/// other two vertices.
+const PI3MAP: [[i32; 4]; 4] = [[-1, 2, 1, 1], [2, -1, 0, 0], [1, 0, -1, 0], [1, 0, 0, -1]];
+const PI4MAP: [[i32; 4]; 4] = [[-1, 3, 3, 2], [3, -1, 3, 2], [3, 3, -1, 1], [2, 2, 1, -1]];
+/// `gftetfacesa`: local vertices of the faces of a tet.
+const TETFACES: [[usize; 3]; 4] = [[1, 2, 3], [2, 0, 3], [0, 1, 3], [1, 0, 2]];
+
+impl Mesh {
+    /// Is the tet legal, i.e. not touching the boundary in a way that cannot
+    /// be meshed around (two boundary faces without a segment between them,
+    /// three boundary edges at a surface point, ...)? Uses and sets the
+    /// element's legality cache (`LegalTet` / `LegalTet2`). Non-tets are
+    /// legal.
+    pub fn legal_tet(&mut self, el: &mut crate::element::Element) -> bool {
+        if let Some(illegal) = el.illegal() {
+            return !illegal;
+        }
+        let legal = self.legal_tet2(el);
+        el.set_illegal(!legal);
+        legal
+    }
+
+    /// [`legal_tet`](Self::legal_tet) for volume element `ei`, caching the
+    /// result in the mesh.
+    pub fn legal_tet_at(&mut self, ei: crate::index::ElementIndex) -> bool {
+        let mut el = *self.volume_element(ei).expect("no such element");
+        let legal = self.legal_tet(&mut el);
+        *self.volume_element_mut(ei).unwrap_or_else(|| unreachable!()) = el;
+        legal
+    }
+
+    fn legal_tet2(&mut self, el: &crate::element::Element) -> bool {
+        if self.boundaryedges.is_none() {
+            self.build_boundary_edges(true);
+        }
+        if el.typ() != ElementType::Tet {
+            return true;
+        }
+        let pointtype: [PointType; 4] = std::array::from_fn(|i| self.points()[pidx(el[i])].typ());
+        let mut cnti = 0;
+        for t in pointtype {
+            if t == PointType::Inner {
+                cnti += 1;
+                if cnti >= 2 {
+                    return true;
+                }
+            }
+        }
+        let bface: [bool; 4] = std::array::from_fn(|i| {
+            self.surface_element_with([el[TETFACES[i][0]], el[TETFACES[i][1]], el[TETFACES[i][2]]]).is_some()
+        });
+        let be = self.boundaryedges.as_ref().unwrap_or_else(|| unreachable!());
+        let mut bedge = [[false; 4]; 4];
+        let mut segedge = [[false; 4]; 4];
+        for i in 0..4 {
+            for j in 0..i {
+                let (b, s) = match be.get(&sorted2(el[i], el[j])) {
+                    Some(&v) => (true, v == 2),
+                    None => (false, false),
+                };
+                segedge[j][i] = s;
+                segedge[i][j] = s;
+                bedge[j][i] = b;
+                bedge[i][j] = b;
+            }
+        }
+        for i in 0..3 {
+            for j in i + 1..4 {
+                if bface[i] && bface[j] && !segedge[PI3MAP[i][j] as usize][PI4MAP[i][j] as usize] {
+                    return false;
+                }
+            }
+        }
+        for i in 0..4 {
+            if pointtype[i] == PointType::Surface && (0..4).all(|j| j == i || bedge[i][j]) {
+                return false;
+            }
+        }
+        for fnr in 0..4 {
+            if !bface[fnr] {
+                for i in 0..4 {
+                    if i != fnr {
+                        let pi1 = PI3MAP[i][fnr] as usize;
+                        let pi2 = PI4MAP[i][fnr] as usize;
+                        if pointtype[i] == PointType::Surface && bedge[i][pi1] && bedge[i][pi2] {
+                            return false;
+                        }
+                        if pointtype[i] == PointType::Edge
+                            && ((bedge[i][pi1] && segedge[i][pi2]) || (bedge[i][pi2] && segedge[i][pi1]))
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// For every point the (live) volume elements containing it, in element
+    /// order; with `free_points`, only for those points; with `domain`
+    /// non-zero, only elements of that domain (`CreatePoint2ElementTable`).
+    pub fn point_to_element_table(
+        &self,
+        free_points: Option<&[bool]>,
+        domain: i32,
+    ) -> Vec<Vec<crate::index::ElementIndex>> {
+        let mut table = vec![Vec::new(); self.points().len()];
+        for (ei, el) in self.volume_elements().iter().enumerate() {
+            if el.is_deleted() || (domain != 0 && el.index().nr1() != domain) {
+                continue;
+            }
+            for &pi in el.pnums() {
+                if free_points.is_none_or(|f| f[pidx(pi)]) {
+                    table[pidx(pi)].push(crate::index::ElementIndex::from_usize(ei));
+                }
+            }
+        }
+        for row in &mut table {
+            row.sort();
+        }
+        table
+    }
+}

@@ -17,10 +17,21 @@
 //!
 //! ## Not ported (yet)
 //!
-//! `FindInnerBoxes`, which needs the advancing fronts (`AdFront2/3`); it comes
-//! with them. `DoArchive`.
+//! The 2D `FindInnerBoxes` (it comes with `AdFront2`), `DoArchive`.
 
-use netgen_gprim::{max2, min2, BBox, Point3};
+use netgen_gprim::{max2, min2, BBox, Box3d, Point3, Vec3};
+
+/// What [`LocalH::find_inner_boxes`] needs of a closed 3D front
+/// (implemented by the volume mesher's advancing front).
+pub trait Front3Inside {
+    /// Number of faces; faces are numbered from 1.
+    fn n_faces(&self) -> i32;
+    /// Bounding box of face `i`.
+    fn face_box(&self, i: i32) -> Box3d;
+    /// Are the points on the same side of the front, counting crossings of
+    /// the faces `testfaces` (all faces, via a search tree, for `None`)?
+    fn same_side(&self, p1: &Point3, p2: &Point3, testfaces: Option<&[i32]>) -> bool;
+}
 
 /// Index of a box in a [`LocalH`] tree.
 pub type BoxId = u32;
@@ -384,6 +395,88 @@ impl LocalH {
                 Some(c) => id = c,
                 None => return id,
             }
+        }
+    }
+
+    /// Marks the boxes inside the closed front `front` (`FindInnerBoxes`
+    /// for `AdFront3`): the root's centre is classified by a ray to its
+    /// corner, children inherit from parents not cutting the boundary and are
+    /// classified by the faces between their centre and the parent's
+    /// otherwise.
+    pub fn find_inner_boxes(&mut self, front: &impl Front3Inside) {
+        let nf = front.n_faces();
+        for b in &mut self.boxes {
+            b.flags.isinner = false;
+        }
+        let root = self.root;
+        let rpmid = self.b(root).pmid();
+        let rh2 = f64::from(self.b(root).h2);
+        let rx2 = rpmid + Vec3::splat(rh2);
+        let pinner = !front.same_side(&rpmid, &rx2, None);
+        let r = self.b_mut(root);
+        r.flags.isinner = false;
+        r.flags.pinner = pinner;
+
+        let mut faceinds: Vec<i32> = (1..=nf).collect();
+        let faceboxes: Vec<Box3d> = (1..=nf).map(|i| front.face_box(i)).collect();
+        for c in self.b(root).childs.into_iter().flatten() {
+            self.find_inner_boxes_rec2(c, front, &faceboxes, &mut faceinds, nf as usize);
+        }
+    }
+
+    fn find_inner_boxes_rec2(
+        &mut self,
+        id: BoxId,
+        front: &impl Front3Inside,
+        faceboxes: &[Box3d],
+        faceinds: &mut [i32],
+        nfinbox: usize,
+    ) {
+        let b = self.b(id);
+        let father = self.b(b.father.unwrap_or_else(|| unreachable!()));
+        let c = b.pmid();
+        let v = Vec3::splat(f64::from(b.h2));
+        let boxc = Box3d::from_points(&(c - v), &(c + v));
+        let fc = father.pmid();
+        let boxcfc = Box3d::from_points(&c, &fc);
+
+        let mut faceused = Vec::new();
+        let mut faceused2 = Vec::new();
+        let mut facenotused = Vec::new();
+        for &fi in &faceinds[..nfinbox] {
+            let facebox = &faceboxes[(fi - 1) as usize];
+            if boxc.intersects(facebox) {
+                faceused.push(fi);
+            } else {
+                facenotused.push(fi);
+            }
+            if boxcfc.intersects(facebox) {
+                faceused2.push(fi);
+            }
+        }
+        faceinds[..faceused.len()].copy_from_slice(&faceused);
+        faceinds[faceused.len()..faceused.len() + facenotused.len()].copy_from_slice(&facenotused);
+
+        let ff = father.flags;
+        let (isinner, pinner) = if !ff.cutboundary {
+            (ff.isinner, ff.pinner)
+        } else {
+            let pinner = if ff.isinner {
+                true
+            } else if front.same_side(&c, &fc, Some(&faceused2)) {
+                ff.pinner
+            } else {
+                !ff.pinner
+            };
+            (if b.flags.cutboundary { false } else { pinner }, pinner)
+        };
+        let bm = self.b_mut(id);
+        bm.flags.isinner = isinner;
+        bm.flags.pinner = pinner;
+
+        let nf = faceused.len();
+        for c in self.b(id).childs.into_iter().flatten() {
+            self.find_inner_boxes_rec2(c, front, faceboxes, faceinds, nf);
         }
     }
 

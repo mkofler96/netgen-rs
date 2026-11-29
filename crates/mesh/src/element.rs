@@ -825,6 +825,39 @@ impl Element {
         }
     }
 
+    /// Face `i` (1-based, outward by upstream's convention) as a surface
+    /// element (`GetFace`). Tets, `Tet10`, pyramids, prisms, `Hex7` and
+    /// hexes; for other types `face` is left as it is, like upstream.
+    pub fn get_face(&self, i: usize, face: &mut Element2d) {
+        const TET: [[usize; 4]; 4] = [[3, 2, 3, 4], [3, 3, 1, 4], [3, 1, 2, 4], [3, 2, 1, 3]];
+        const TET10: [[usize; 7]; 4] =
+            [[3, 2, 3, 4, 10, 9, 8], [3, 3, 1, 4, 7, 10, 6], [3, 1, 2, 4, 9, 7, 5], [3, 2, 1, 3, 6, 8, 5]];
+        const PYRAMID: [[usize; 5]; 5] =
+            [[4, 1, 4, 3, 2], [3, 1, 2, 5, 0], [3, 2, 3, 5, 0], [3, 3, 4, 5, 0], [3, 4, 1, 5, 0]];
+        const PRISM: [[usize; 5]; 5] =
+            [[3, 1, 3, 2, 0], [3, 4, 5, 6, 0], [4, 1, 2, 5, 4], [4, 2, 3, 6, 5], [4, 3, 1, 4, 6]];
+        const HEX7: [[usize; 5]; 6] =
+            [[4, 4, 3, 2, 1], [4, 3, 7, 6, 2], [3, 7, 5, 6, 0], [4, 7, 4, 1, 5], [4, 1, 2, 6, 5], [3, 3, 4, 7, 0]];
+        const HEX: [[usize; 5]; 6] =
+            [[4, 4, 3, 2, 1], [4, 3, 7, 6, 2], [4, 7, 8, 5, 6], [4, 8, 4, 1, 5], [4, 1, 2, 6, 5], [4, 3, 4, 8, 7]];
+        let set = |face: &mut Element2d, t: ElementType, idx: &[usize]| {
+            face.set_typ(t).unwrap_or_else(|_| unreachable!());
+            for j in 0..t.np() {
+                face[j] = self.pnums[idx[j] - 1];
+            }
+        };
+        use ElementType as T;
+        match self.np() {
+            4 => set(face, T::Trig, &TET[i - 1][1..]),
+            10 => set(face, T::Trig6, &TET10[i - 1][1..]),
+            5 => set(face, if i == 1 { T::Quad } else { T::Trig }, &PYRAMID[i - 1][1..]),
+            6 => set(face, if i >= 3 { T::Quad } else { T::Trig }, &PRISM[i - 1][1..]),
+            7 => set(face, if i == 3 || i == 6 { T::Trig } else { T::Quad }, &HEX7[i - 1][1..]),
+            8 => set(face, T::Quad, &HEX[i - 1][1..]),
+            _ => {}
+        }
+    }
+
     /// Volume of the tet spanned by the first four points (`Volume`), whatever
     /// the element type, with upstream's sign convention.
     pub fn volume(&self, points: &[MeshPoint]) -> f64 {

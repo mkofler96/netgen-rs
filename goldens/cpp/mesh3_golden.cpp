@@ -4,8 +4,9 @@
 // For each case: a closed surface mesh is built and saved as <case>.vol; then,
 // like one tet-meshing pass of MeshDomain, CalcLocalH(0.3) and Meshing3 with
 // the tet rules (giveuptol 25, sloppy 5) mesh it. <case>.out.vol is the result
-// and <case>.txt the return code. Compiled with netgen's meshing3.cpp and its
-// dependencies, which are not exported from libnglib.
+// and <case>.txt the return code. <case>.del.out.vol is the mesh after
+// Delaunay meshing as in MeshDomain. Linked against netgen's object files,
+// since most of the mesher is not exported from libnglib.
 
 #include <mystdlib.h>
 #include <meshing.hpp>
@@ -20,20 +21,6 @@
 
 namespace netgen {
 extern const char *tetrules[];
-
-// not exported from libnglib; same body as in meshclass.cpp
-double Mesh::GetMinH(const netgen::Point<3> &pmin, const netgen::Point<3> &pmax, int layer) {
-  const auto &lh = GetLocalH(layer);
-  double hmin = hglob;
-  if (lh) {
-    double hl = lh->GetMinH(pmin, pmax);
-    if (hl < hmin) hmin = hl;
-  }
-  return hmin;
-}
-
-// localh.cpp's 2D FindInnerBoxes refers to it; volume meshing never calls it
-bool AdFront2::SameSide(const Point<2> &, const Point<2> &, const FlatArray<int> *) const { std::abort(); }
 } // namespace netgen
 
 using namespace netgen;
@@ -161,6 +148,32 @@ static std::string SaveString(const Mesh &m) {
   return os.str();
 }
 
+// Delaunay as in MeshDomain: open elements of domain 1, Meshing3::Delaunay,
+// domain index on the new tets, open elements again.
+static void RunDelaunay(const std::string &name) {
+  Mesh mesh;
+  {
+    std::ifstream f(outdir + "/" + name + ".vol");
+    mesh.Load(f);
+  }
+  mesh.CalcLocalH(0.3);
+  MeshingParameters mp;
+  mesh.CalcSurfacesOfNode();
+  mesh.FindOpenElements(1);
+  Meshing3 meshing(tetrules);
+  for (PointIndex pi : mesh.Points().Range()) meshing.AddPoint(mesh[pi], pi);
+  for (int i = 1; i <= mesh.GetNOpenElements(); i++) meshing.AddBoundaryElement(mesh.OpenElement(i));
+  int oldne = mesh.GetNE();
+  meshing.Delaunay(mesh, 1, mp);
+  for (ElementIndex ei : mesh.VolumeElements().Range().Modify(oldne, 0))
+    mesh.VolumeElement(ei).SetIndex(VolumeRegionIndex::FromNr1(1));
+  mesh.FindOpenElements(1);
+  WriteFile(name + ".del.out.vol", SaveString(mesh));
+  WriteFile(name + ".del.txt", std::to_string(mesh.GetNOpenElements()) + "\n");
+  std::printf("%s delaunay: %d points, %d tets, %d open\n", name.c_str(), int(mesh.GetNP()), int(mesh.GetNE()),
+              int(mesh.GetNOpenElements()));
+}
+
 static void RunCase(const std::string &name, const SurfMesh &s) {
   // surface mesh, saved and reloaded so both sides start from the file
   {
@@ -192,6 +205,7 @@ static void RunCase(const std::string &name, const SurfMesh &s) {
   WriteFile(name + ".out.vol", SaveString(mesh));
   WriteFile(name + ".txt", std::to_string(res) + "\n");
   std::printf("%s: %d points, %d tets, result %d\n", name.c_str(), int(mesh.GetNP()), int(mesh.GetNE()), res);
+  RunDelaunay(name);
 }
 
 int main(int argc, char **argv) {

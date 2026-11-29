@@ -59,18 +59,18 @@ pub struct Mesh {
     dimension: i32,
     /// The geometry the mesh was made from.
     pub geomtype: GeomType,
-    points: Vec<MeshPoint>,
-    segments: Vec<Segment>,
-    surfelements: Vec<Element2d>,
-    volelements: Vec<Element>,
+    pub(crate) points: Vec<MeshPoint>,
+    pub(crate) segments: Vec<Segment>,
+    pub(crate) surfelements: Vec<Element2d>,
+    pub(crate) volelements: Vec<Element>,
     /// Point elements, e.g. geometry vertices.
     pub pointelements: Vec<Element0d>,
     volume_regions: Vec<VolumeRegion>,
     face_regions: Vec<FaceRegion>,
     edge_regions: Vec<EdgeRegion>,
     vertex_regions: Vec<VertexRegion>,
-    ident: Identifications,
-    lockedpoints: Vec<PointIndex>,
+    pub(crate) ident: Identifications,
+    pub(crate) lockedpoints: Vec<PointIndex>,
     segmentht: HashMap<[PointIndex; 2], SegmentIndex>,
     surfelementht: HashMap<[PointIndex; 3], SurfaceElementIndex>,
     pub(crate) topology_numbering: Option<TopologyNumbering>,
@@ -81,6 +81,8 @@ pub struct Mesh {
     pub(crate) hglob: f64,
     pub(crate) hmin: f64,
     pub(crate) maxhdomain: Vec<f64>,
+    pub(crate) openelements: Vec<Element2d>,
+    pub(crate) boundaryedges: Option<HashMap<[PointIndex; 2], i32>>,
 }
 
 impl Default for Mesh {
@@ -127,6 +129,8 @@ impl Mesh {
             hglob: 1e10,
             hmin: 0.0,
             maxhdomain: Vec::new(),
+            openelements: Vec::new(),
+            boundaryedges: None,
         }
     }
 

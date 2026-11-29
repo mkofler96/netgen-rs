@@ -43,13 +43,6 @@ ROB(GbH2, float GradingBox::*, &GradingBox::h2)
 ROB(LhInner3, void (LocalH::*)(int (*)(const Point<3> &), GradingBox *), &LocalH::FindInnerBoxesRec)
 ROB(LhInner2, void (LocalH::*)(int (*)(const Point<2> &), GradingBox *), &LocalH::FindInnerBoxesRec)
 
-// localh.cpp's FindInnerBoxes refers to these hidden AdFront members; the
-// generator never calls FindInnerBoxes
-namespace netgen {
-bool AdFront2::SameSide(const Point<2> &, const Point<2> &, const FlatArray<int> *) const { std::abort(); }
-void AdFront3::GetFaceBoundingBox(int, Box3d &) const { std::abort(); }
-int AdFront3::SameSide(const Point<3> &, const Point<3> &, const Array<int> *) const { std::abort(); }
-} // namespace netgen
 
 static Array<GradingBox *> &Boxes(LocalH &lh) { return lh.*get(LhBoxes()); }
 static GradingBox *&Root(LocalH &lh) { return lh.*get(LhRoot()); }
