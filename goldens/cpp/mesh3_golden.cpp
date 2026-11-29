@@ -1,0 +1,216 @@
+// Golden-data generator for advancing front volume meshing
+// (crates/meshing/src/meshing3.rs).
+//
+// For each case: a closed surface mesh is built and saved as <case>.vol; then,
+// like one tet-meshing pass of MeshDomain, CalcLocalH(0.3) and Meshing3 with
+// the tet rules (giveuptol 25, sloppy 5) mesh it. <case>.out.vol is the result
+// and <case>.txt the return code. Compiled with netgen's meshing3.cpp and its
+// dependencies, which are not exported from libnglib.
+
+#include <mystdlib.h>
+#include <meshing.hpp>
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <string>
+
+namespace netgen {
+extern const char *tetrules[];
+
+// not exported from libnglib; same body as in meshclass.cpp
+double Mesh::GetMinH(const netgen::Point<3> &pmin, const netgen::Point<3> &pmax, int layer) {
+  const auto &lh = GetLocalH(layer);
+  double hmin = hglob;
+  if (lh) {
+    double hl = lh->GetMinH(pmin, pmax);
+    if (hl < hmin) hmin = hl;
+  }
+  return hmin;
+}
+
+// localh.cpp's 2D FindInnerBoxes refers to it; volume meshing never calls it
+bool AdFront2::SameSide(const Point<2> &, const Point<2> &, const FlatArray<int> *) const { std::abort(); }
+} // namespace netgen
+
+using namespace netgen;
+
+static uint64_t state = 0xbb67ae8584caa73bULL;
+static uint64_t next_u64() {
+  state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+  return state;
+}
+static double rnd() { return double(next_u64() >> 11) / double(1ULL << 53) * 2.0 - 1.0; }
+
+static std::string outdir;
+
+static void WriteFile(const std::string &name, const std::string &text) {
+  std::ofstream f(outdir + "/" + name, std::ios::binary);
+  f << text;
+}
+
+struct SurfMesh {
+  std::vector<Point<3>> pts;
+  std::vector<std::array<int, 3>> trigs; // 0-based, outward oriented
+};
+
+// a box [0,a]x[0,b]x[0,c] with n subdivisions per edge
+static SurfMesh BoxSurface(double a, double b, double c, int n, double jitter) {
+  SurfMesh s;
+  std::map<std::array<long, 3>, int> index;
+  auto pt = [&](int i, int j, int k) {
+    std::array<long, 3> key{i, j, k};
+    auto it = index.find(key);
+    if (it != index.end()) return it->second;
+    Point<3> p(a * i / n, b * j / n, c * k / n);
+    bool inner_x = i > 0 && i < n, inner_y = j > 0 && j < n, inner_z = k > 0 && k < n;
+    // jitter within the face only
+    if (jitter > 0) {
+      if (inner_x) p(0) += jitter * a / n * rnd();
+      if (inner_y) p(1) += jitter * b / n * rnd();
+      if (inner_z) p(2) += jitter * c / n * rnd();
+    }
+    s.pts.push_back(p);
+    index[key] = int(s.pts.size()) - 1;
+    return int(s.pts.size()) - 1;
+  };
+  // each face: a grid of quads, two triangles each, normal outward
+  for (int f = 0; f < 6; f++) {
+    int axis = f / 2;
+    bool high = f % 2;
+    for (int u = 0; u < n; u++)
+      for (int v = 0; v < n; v++) {
+        auto P = [&](int du, int dv) {
+          int c3[3];
+          int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+          c3[axis] = high ? n : 0;
+          c3[a1] = u + du;
+          c3[a2] = v + dv;
+          return pt(c3[0], c3[1], c3[2]);
+        };
+        int p00 = P(0, 0), p10 = P(1, 0), p11 = P(1, 1), p01 = P(0, 1);
+        bool diag = (u + v) % 2;
+        std::array<int, 3> t1, t2;
+        if (!diag) {
+          t1 = {p00, p10, p11};
+          t2 = {p00, p11, p01};
+        } else {
+          t1 = {p00, p10, p01};
+          t2 = {p10, p11, p01};
+        }
+        // (a1, a2, axis) is right-handed: these are outward for the high face
+        if (!high) {
+          std::swap(t1[1], t1[2]);
+          std::swap(t2[1], t2[2]);
+        }
+        s.trigs.push_back(t1);
+        s.trigs.push_back(t2);
+      }
+  }
+  return s;
+}
+
+static SurfMesh Icosphere(double r, int level, double jitter) {
+  SurfMesh s;
+  double t = (1.0 + std::sqrt(5.0)) / 2.0;
+  double v[12][3] = {{-1, t, 0}, {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t},
+                     {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1}, {-t, 0, -1}, {-t, 0, 1}};
+  for (auto &p : v) {
+    double l = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+    s.pts.push_back(Point<3>(r * p[0] / l, r * p[1] / l, r * p[2] / l));
+  }
+  s.trigs = {{0, 11, 5}, {0, 5, 1}, {0, 1, 7}, {0, 7, 10}, {0, 10, 11}, {1, 5, 9}, {5, 11, 4},
+             {11, 10, 2}, {10, 7, 6}, {7, 1, 8}, {3, 9, 4}, {3, 4, 2}, {3, 2, 6}, {3, 6, 8},
+             {3, 8, 9}, {4, 9, 5}, {2, 4, 11}, {6, 2, 10}, {8, 6, 7}, {9, 8, 1}};
+  for (int l = 0; l < level; l++) {
+    std::map<std::pair<int, int>, int> mid;
+    auto m = [&](int a, int b) {
+      auto key = std::make_pair(std::min(a, b), std::max(a, b));
+      auto it = mid.find(key);
+      if (it != mid.end()) return it->second;
+      Point<3> p = Center(s.pts[a], s.pts[b]);
+      double len = std::sqrt(p(0) * p(0) + p(1) * p(1) + p(2) * p(2));
+      s.pts.push_back(Point<3>(r * p(0) / len, r * p(1) / len, r * p(2) / len));
+      mid[key] = int(s.pts.size()) - 1;
+      return int(s.pts.size()) - 1;
+    };
+    std::vector<std::array<int, 3>> nt;
+    for (auto &tr : s.trigs) {
+      int a = m(tr[0], tr[1]), b = m(tr[1], tr[2]), c = m(tr[2], tr[0]);
+      nt.push_back({tr[0], a, c});
+      nt.push_back({tr[1], b, a});
+      nt.push_back({tr[2], c, b});
+      nt.push_back({a, b, c});
+    }
+    s.trigs = nt;
+  }
+  if (jitter > 0)
+    for (auto &p : s.pts) {
+      double f = 1 + jitter * rnd();
+      p = Point<3>(f * p(0), f * p(1), f * p(2));
+    }
+  return s;
+}
+
+static std::string SaveString(const Mesh &m) {
+  std::ostringstream os;
+  m.Save(os);
+  return os.str();
+}
+
+static void RunCase(const std::string &name, const SurfMesh &s) {
+  // surface mesh, saved and reloaded so both sides start from the file
+  {
+    Mesh m;
+    for (auto &p : s.pts) m.AddPoint(p);
+    m.AddFaceDescriptor(FaceRegion(1, 1, 0, 0));
+    for (auto &t : s.trigs) {
+      Element2d el(PointIndex::FromNr0(t[0]), PointIndex::FromNr0(t[1]), PointIndex::FromNr0(t[2]));
+      el.SetIndex(FaceRegionIndex::FromNr1(1));
+      m.AddSurfaceElement(el);
+    }
+    WriteFile(name + ".vol", SaveString(m));
+  }
+  Mesh mesh;
+  {
+    std::ifstream f(outdir + "/" + name + ".vol");
+    mesh.Load(f);
+  }
+  mesh.CalcLocalH(0.3);
+
+  MeshingParameters mp;
+  mp.giveuptol = 25;
+  mp.sloppy = 5;
+  Meshing3 meshing(tetrules);
+  for (PointIndex pi : mesh.Points().Range()) meshing.AddPoint(mesh[pi], pi);
+  for (auto sel : mesh.SurfaceElements()) meshing.AddBoundaryElement(sel);
+  int res = meshing.GenerateMesh(mesh, mp);
+
+  WriteFile(name + ".out.vol", SaveString(mesh));
+  WriteFile(name + ".txt", std::to_string(res) + "\n");
+  std::printf("%s: %d points, %d tets, result %d\n", name.c_str(), int(mesh.GetNP()), int(mesh.GetNE()), res);
+}
+
+int main(int argc, char **argv) {
+  if (argc != 2) {
+    std::fprintf(stderr, "usage: %s <output directory>\n", argv[0]);
+    return 1;
+  }
+  outdir = argv[1];
+  static std::ostringstream sink;
+  ngcore::testout = &sink;
+
+  RunCase("cube1", BoxSurface(1, 1, 1, 1, 0));
+  RunCase("cube2", BoxSurface(1, 1, 1, 2, 0));
+  RunCase("cube4", BoxSurface(1, 1, 1, 4, 0));
+  RunCase("cube6", BoxSurface(1, 1, 1, 6, 0));
+  RunCase("box_flat", BoxSurface(3, 1, 0.5, 4, 0));
+  RunCase("cube5_jitter", BoxSurface(1, 1, 1, 5, 0.2));
+  RunCase("sphere1", Icosphere(1, 1, 0));
+  RunCase("sphere2", Icosphere(2, 2, 0));
+  RunCase("sphere2_jitter", Icosphere(1, 2, 0.03));
+  return 0;
+}

@@ -35,6 +35,16 @@ impl ChtKey for i32 {
     }
 }
 
+impl ChtKey for [i32; 2] {
+    fn invalid() -> Self {
+        [-1, -1]
+    }
+    /// `HashValue2(IVec<2>)`: `(113 a + b) & mask`.
+    fn hash_value(&self, mask: usize) -> usize {
+        113usize.wrapping_mul(szt(self[0])).wrapping_add(szt(self[1])) & mask
+    }
+}
+
 impl ChtKey for PointIndex {
     fn invalid() -> Self {
         PointIndex::INVALID

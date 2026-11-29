@@ -77,3 +77,17 @@ for r in tetrules prismrules2 pyramidrules pyramidrules2 hexrules; do rulesrc+=(
 dest="$repo/crates/meshing/tests/data/rules3.golden"
 "$out/rules3_golden" "$dest"
 echo "wrote $dest ($(wc -l < "$dest") records, netgen $rev)"
+
+# end-to-end advancing front tet meshing: Meshing3 and its helpers are not
+# exported either
+echo "building mesh3_golden with $CXX"
+m="$NETGEN_SRC/libsrc/meshing"
+g="$NETGEN_SRC/libsrc/gprim"
+"$CXX" "${flags[@]}" "$here/cpp/mesh3_golden.cpp" "$m/meshing3.cpp" "$m/adfront3.cpp" "$m/geomsearch.cpp" \
+  "$m/ruler3.cpp" "$m/parser3.cpp" "$m/netrule3.cpp" "$m/localh.cpp" "$g/geom3d.cpp" "$g/geomtest3d.cpp" \
+  "$g/geomfuncs.cpp" "${rulesrc[@]}" "${libs[@]}" -o "$out/mesh3_golden"
+
+dest="$repo/crates/meshing/tests/data/mesh3"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/mesh3_golden" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"
