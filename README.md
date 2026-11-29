@@ -13,6 +13,7 @@ Ported from netgen `472a203` (2026-11-28).
 | Crate | Upstream | State |
 |---|---|---|
 | [`netgen-gprim`](crates/gprim) | `libsrc/gprim` (+ ngcore's `simd_math.hpp`) | Points, vectors, matrices, boxes, transforms, intersection tests, `Point3dTree`, `BoxTree`. Bit-identical to C++ on 7,506 golden cases. Splines, legacy 2D classes, `Box3d` and `DelaunayTree` are deferred (see the crate docs). |
+| [`netgen-mesh`](crates/mesh) | `libsrc/meshing`: `meshtype`, the data side of `meshclass` (+ ngcore's `ClosedHashTable`) | Typed indices, element types, points, volume/surface elements, segments, regions, identifications, the `Mesh` container with region names and point classification, `.vol` read/write. Loaded state and written files identical to C++ on 45 golden cases. Topology, search trees, local h, curved elements and archives come later (see the crate docs). |
 
 ## Building and testing
 
@@ -29,7 +30,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 Each crate is checked **bit for bit** against the C++ netgen. The generators in
 [goldens/cpp](goldens/cpp) are built against a netgen checkout, run the C++ code
 on pseudo-random and degenerate inputs, and write inputs plus expected outputs to
-`crates/*/tests/data/*.golden`. The Rust tests replay them.
+`crates/*/tests/data/`. The Rust tests replay them:
+
+- `gprim.golden`: one record per call, inputs and outputs as IEEE-754 bits.
+- `vol/<case>.vol`: meshes built with the C++ API and saved, plus hand-written
+  files in older formats. For each, `<case>.dump` is the C++ mesh state after
+  `Mesh::Load` and `<case>.resave.vol` what `Mesh::Save` writes for it.
 
 To regenerate (only needed when changing the generators or the upstream pin),
 first build netgen without GUI/Python/OCC:
@@ -68,9 +74,15 @@ whole meshes later.
 5. **Keep iteration order.** Search trees must return elements in upstream's
    order (mesh generation depends on it). That's why `BoxTree` reimplements
    ngcore's `QuickSortI` instead of using `sort_by`.
-6. **Idiomatic where it's free.** Arenas with indices instead of pointers,
+6. **Same text, same bytes.** Text formats go through the iostream
+   emulation in `netgen-mesh` (`%g` / fixed formatting with C++'s precision,
+   width and `showpoint` state; `>>` and `getline` parsing), so files match
+   upstream byte for byte, quirks included.
+7. **Idiomatic where it's free.** Arenas with indices instead of pointers,
    `Option` instead of error codes plus out-parameters, `HashMap` instead of
-   closed hash tables, no `unsafe` (`unsafe_code = "forbid"`).
+   closed hash tables where only lookups matter (the ones netgen iterates are
+   ported exactly), errors instead of silently truncated input, no `unsafe`
+   (`unsafe_code = "forbid"`).
 
 ## License
 

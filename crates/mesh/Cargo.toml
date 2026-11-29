@@ -1,0 +1,13 @@
+[package]
+name = "netgen-mesh"
+description = "Mesh data structures of netgen and the .vol file format (port of libsrc/meshing)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+netgen-gprim = { path = "../gprim" }
+
+[lints]
+workspace = true

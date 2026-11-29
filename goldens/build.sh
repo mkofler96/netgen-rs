@@ -42,6 +42,16 @@ for f in "${gprim_src[@]}"; do srcs+=("$NETGEN_SRC/libsrc/gprim/$f"); done
 echo "building gprim_golden with $CXX"
 "$CXX" "${flags[@]}" "${srcs[@]}" "${libs[@]}" -o "$out/gprim_golden"
 
+rev="$(git -C "$NETGEN_SRC" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+
 dest="$repo/crates/gprim/tests/data/gprim.golden"
 "$out/gprim_golden" > "$dest"
-echo "wrote $dest ($(wc -l < "$dest") records, netgen $(git -C "$NETGEN_SRC" rev-parse --short HEAD 2>/dev/null || echo unknown))"
+echo "wrote $dest ($(wc -l < "$dest") records, netgen $rev)"
+
+echo "building mesh_golden with $CXX"
+"$CXX" "${flags[@]}" "$here/cpp/mesh_golden.cpp" "${libs[@]}" -o "$out/mesh_golden"
+
+dest="$repo/crates/mesh/tests/data/vol"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/mesh_golden" "$dest"
+echo "wrote $dest (netgen $rev)"
