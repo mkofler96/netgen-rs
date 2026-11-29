@@ -13,9 +13,10 @@
 //!   that does not parse and keeps what it has, or runs into undefined
 //!   behaviour for out-of-range numbers.
 //! - `curvedelements` sections are rejected until curved elements are
-//!   ported, and topology numbering (`topology_edges` / `topology_faces`) is
-//!   read but never written. Upstream writes it only when it is not the
-//!   canonical one, which a mesh without explicit numbering never is.
+//!   ported.
+//! - Writing computes the updated topology numbering (see
+//!   [`crate::topology`]) without storing it in the mesh, where upstream's
+//!   `Save` stores it. Call [`Mesh::update_topology`] to mirror that.
 //! - Subnormal numbers are read as such; libc++ reports them as out of range
 //!   and upstream stops reading there.
 //! - Anything after `endmesh` (the geometry upstream appends) is ignored.
@@ -398,6 +399,21 @@ pub fn write(mesh: &Mesh, version: &str) -> String {
         for fd in fds {
             o.width(8).i(fd.surfnr() + 1).s(" ");
             o.width(12).f(fd.surfcolour()[3]).endl();
+        }
+    }
+
+    // Save updates the topology first and writes the numbering unless it is
+    // canonical
+    let topo = mesh.updated_topology();
+    if !mesh.is_canonical_numbering(&topo) {
+        o.s("topology_edges").endl().i(topo.edges.len() as i64).endl();
+        for e in &topo.edges {
+            o.i(i64::from(e[0].nr1())).s(" ").i(i64::from(e[1].nr1())).endl();
+        }
+        o.s("topology_faces").endl().i(topo.faces.len() as i64).endl();
+        for f in &topo.faces {
+            let nr = |p: PointIndex| if p.is_valid() { i64::from(p.nr1()) } else { 0 };
+            o.i(nr(f[0])).s(" ").i(nr(f[1])).s(" ").i(nr(f[2])).s(" ").i(nr(f[3])).endl();
         }
     }
 
@@ -787,7 +803,7 @@ pub fn read(text: &str) -> Result<Mesh, ParseError> {
                     }
                     faces.push(f);
                 }
-                mesh.topology_numbering = Some(TopologyNumbering { edges: std::mem::take(&mut topo_edges), faces });
+                mesh.topology_numbering = TopologyNumbering { edges: std::mem::take(&mut topo_edges), faces };
             }
             "curvedelements" => return Err(is.error("curved elements are not supported yet")),
             "endmesh" => break,
@@ -796,6 +812,7 @@ pub fn read(text: &str) -> Result<Mesh, ParseError> {
     }
 
     mesh.calc_surfaces_of_node();
+    mesh.update_topology();
 
     if mesh.edge_descriptors().is_empty() {
         mesh.reconstruct_edge_descriptors(Some(&seg_surfnrs), Some(&seg_edgenrs));

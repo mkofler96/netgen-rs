@@ -414,7 +414,7 @@ impl Mesh {
         self.ident.map_points(&op2np);
         self.rebuild_surface_element_lists();
         self.calc_surfaces_of_node();
-        // upstream also clears the topology's edges and faces here
+        self.clear_topology();
     }
 }
 

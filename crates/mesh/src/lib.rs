@@ -38,6 +38,7 @@ pub mod mesh;
 mod mesh_size;
 mod open_elements;
 pub mod region;
+pub mod topology;
 pub mod vol;
 
 pub use cpp_io::ParseError;

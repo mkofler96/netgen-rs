@@ -1,0 +1,261 @@
+//! The edge and face numbering of `MeshTopology` (`topology.cpp`): what
+//! `Update` assigns and `Mesh::Save` writes when it is not canonical.
+//!
+//! Upstream's numbering is incremental. `Update` keeps every existing edge
+//! and face (used or not) with its number and appends the new ones, per
+//! smallest vertex in vertex order and sorted within a vertex. `Mesh::Load`
+//! numbers the loaded mesh, `Compress` clears the numbering, and `Save`
+//! updates it first. A numbering is canonical if it is sorted and every
+//! entry is used; only then does `Save` leave it out.
+//!
+//! Only the numbering is ported: the element-to-edge/face tables and the
+//! parent tables of refinement come with the users that need them.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::index::PointIndex;
+use crate::mesh::{Mesh, TopologyNumbering};
+
+#[inline]
+fn pidx(pi: PointIndex) -> usize {
+    pi.idx().expect("invalid point")
+}
+
+/// The face key of a triangle: its sorted vertices, no fourth.
+fn trig_face(a: PointIndex, b: PointIndex, c: PointIndex) -> [PointIndex; 4] {
+    let mut f = [a, b, c, PointIndex::INVALID];
+    if f[0] > f[1] {
+        f.swap(0, 1);
+    }
+    if f[1] > f[2] {
+        f.swap(1, 2);
+    }
+    if f[0] > f[1] {
+        f.swap(0, 1);
+    }
+    f
+}
+
+/// The normalized quad: smallest vertex first, then the smaller neighbour.
+fn quad_face(mut f: [PointIndex; 4]) -> [PointIndex; 4] {
+    let min2 = |a: PointIndex, b: PointIndex| if a < b { a } else { b };
+    if min2(f[0], f[1]) > min2(f[3], f[2]) {
+        f.swap(0, 3);
+        f.swap(1, 2);
+    }
+    if min2(f[0], f[3]) > min2(f[1], f[2]) {
+        f.swap(0, 1);
+        f.swap(2, 3);
+    }
+    if f[1] > f[3] {
+        f.swap(1, 3);
+    }
+    f
+}
+
+fn face_of(pnums: &[PointIndex], lf: [i32; 4]) -> [PointIndex; 4] {
+    let p = |k: i32| pnums[k as usize];
+    if lf[3] < 0 {
+        trig_face(p(lf[0]), p(lf[1]), p(lf[2]))
+    } else {
+        quad_face([p(lf[0]), p(lf[1]), p(lf[2]), p(lf[3])])
+    }
+}
+
+/// Per point, the numbers of the elements containing it.
+type PointTable = Vec<Vec<usize>>;
+
+fn face_key(f: &[PointIndex; 4]) -> [PointIndex; 3] {
+    [f[0], f[1], f[2]]
+}
+
+impl Mesh {
+    /// Number of vertices (`ComputeNVertices` / `GetNV`): one more than the
+    /// largest vertex of any volume element, surface element or segment.
+    fn n_vertices(&self) -> usize {
+        let mut nv: i32 = -1;
+        for el in &self.volelements {
+            for &v in el.vertices() {
+                nv = nv.max(v.nr0());
+            }
+        }
+        for el in &self.surfelements {
+            for &v in el.vertices() {
+                nv = nv.max(v.nr0());
+            }
+        }
+        for seg in &self.segments {
+            for &v in seg.vertices() {
+                nv = nv.max(v.nr0());
+            }
+        }
+        (nv + 1) as usize
+    }
+
+    /// Point to (live) volume elements, surface elements and segments.
+    fn vertex_tables(&self) -> (PointTable, PointTable, PointTable) {
+        let np = self.points.len();
+        let mut vol = vec![Vec::new(); np];
+        let mut surf = vec![Vec::new(); np];
+        let mut seg = vec![Vec::new(); np];
+        for (i, el) in self.volelements.iter().enumerate() {
+            if !el.is_deleted() {
+                for &pi in el.pnums() {
+                    vol[pidx(pi)].push(i);
+                }
+            }
+        }
+        for (i, el) in self.surfelements.iter().enumerate() {
+            for &pi in el.pnums() {
+                surf[pidx(pi)].push(i);
+            }
+        }
+        for (i, s) in self.segments.iter().enumerate() {
+            seg[pidx(s[0])].push(i);
+            seg[pidx(s[1])].push(i);
+        }
+        (vol, surf, seg)
+    }
+
+    /// The edges `(v, w)`, `v < w`, of the elements at `v` (`LoopOverEdges`).
+    fn edges_at(&self, v: PointIndex, vol: &[usize], surf: &[usize], seg: &[usize], out: &mut Vec<PointIndex>) {
+        let mut add = |a: PointIndex, b: PointIndex| {
+            let (a, b) = if a > b { (b, a) } else { (a, b) };
+            if a == v {
+                out.push(b);
+            }
+        };
+        for &i in vol {
+            let el = &self.volelements[i];
+            for e in el.typ().edges() {
+                add(el[e[0] as usize], el[e[1] as usize]);
+            }
+        }
+        for &i in surf {
+            let el = &self.surfelements[i];
+            for e in el.typ().edges() {
+                add(el[e[0] as usize], el[e[1] as usize]);
+            }
+        }
+        for &i in seg {
+            let s = &self.segments[i];
+            add(s[0], s[1]);
+        }
+    }
+
+    /// The normalized faces of the elements at `v` with `v` first
+    /// (`LoopOverFaces`).
+    fn faces_at(&self, v: PointIndex, vol: &[usize], surf: &[usize], out: &mut Vec<[PointIndex; 4]>) {
+        for &i in vol {
+            let el = &self.volelements[i];
+            for &lf in el.typ().faces() {
+                let f = face_of(el.pnums(), lf);
+                if f[0] == v {
+                    out.push(f);
+                }
+            }
+        }
+        for &i in surf {
+            let el = &self.surfelements[i];
+            let typ = el.typ();
+            if let Some(&lf) = typ.faces().first() {
+                let f = face_of(el.pnums(), lf);
+                if f[0] == v {
+                    out.push(f);
+                }
+            }
+        }
+    }
+
+    /// The numbering after `MeshTopology::Update`: the current one with the
+    /// edges and faces of new elements appended.
+    pub fn updated_topology(&self) -> TopologyNumbering {
+        let nv = self.n_vertices();
+        let (vol, surf, seg) = self.vertex_tables();
+        let mut t = self.topology_numbering.clone();
+
+        let mut old_edges: Vec<HashMap<PointIndex, usize>> = vec![HashMap::new(); nv];
+        for (i, e) in t.edges.iter().enumerate() {
+            if let Some(m) = e[0].idx().and_then(|v| old_edges.get_mut(v)) {
+                m.insert(e[1], i);
+            }
+        }
+        let mut found = Vec::new();
+        for v in 0..nv {
+            let pv = PointIndex::from_usize(v);
+            found.clear();
+            self.edges_at(pv, &vol[v], &surf[v], &seg[v], &mut found);
+            found.sort();
+            found.dedup();
+            for &w in &found {
+                if !old_edges[v].contains_key(&w) {
+                    t.edges.push([pv, w]);
+                }
+            }
+        }
+
+        let mut old_faces: Vec<HashSet<[PointIndex; 3]>> = vec![HashSet::new(); nv];
+        for f in &t.faces {
+            if let Some(s) = f[0].idx().and_then(|v| old_faces.get_mut(v)) {
+                s.insert(face_key(f));
+            }
+        }
+        let mut found = Vec::new();
+        let mut new = Vec::new();
+        for v in 0..nv {
+            let pv = PointIndex::from_usize(v);
+            found.clear();
+            new.clear();
+            self.faces_at(pv, &vol[v], &surf[v], &mut found);
+            let mut seen = HashSet::new();
+            for f in &found {
+                let k = face_key(f);
+                if !old_faces[v].contains(&k) && seen.insert(k) {
+                    new.push(*f);
+                }
+            }
+            new.sort();
+            t.faces.extend_from_slice(&new);
+        }
+        t
+    }
+
+    /// Updates the topology numbering (`MeshTopology::Update`).
+    pub fn update_topology(&mut self) {
+        self.topology_numbering = self.updated_topology();
+    }
+
+    /// Is `t` (an updated numbering of this mesh) canonical: sorted, and
+    /// every edge and face used by an element (`HasCanonicalNumbering`)?
+    pub fn is_canonical_numbering(&self, t: &TopologyNumbering) -> bool {
+        if t.edges.windows(2).any(|w| w[0] >= w[1]) || t.faces.windows(2).any(|w| w[0] >= w[1]) {
+            return false;
+        }
+        // sorted without duplicates: every entry is used iff the elements
+        // produce as many distinct edges / faces
+        let nv = self.n_vertices();
+        let (vol, surf, seg) = self.vertex_tables();
+        let mut nedges = 0;
+        let mut nfaces = 0;
+        let mut found = Vec::new();
+        let mut ffound = Vec::new();
+        for v in 0..nv {
+            let pv = PointIndex::from_usize(v);
+            found.clear();
+            self.edges_at(pv, &vol[v], &surf[v], &seg[v], &mut found);
+            found.sort();
+            found.dedup();
+            nedges += found.len();
+            ffound.clear();
+            self.faces_at(pv, &vol[v], &surf[v], &mut ffound);
+            let keys: HashSet<[PointIndex; 3]> = ffound.iter().map(face_key).collect();
+            nfaces += keys.len();
+        }
+        nedges == t.edges.len() && nfaces == t.faces.len()
+    }
+
+    /// Clears the numbering (`ClearEdges` / `ClearFaces`).
+    pub(crate) fn clear_topology(&mut self) {
+        self.topology_numbering = TopologyNumbering::default();
+    }
+}

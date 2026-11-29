@@ -44,7 +44,7 @@ impl GeomType {
 /// (`topology_edges` / `topology_faces`), 0-based points; `INVALID` in the
 /// last slot of a triangle.
 ///
-/// Kept as read until the topology module is ported.
+/// See [`crate::topology`] for how upstream maintains it.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct TopologyNumbering {
     /// Vertices of each edge.
@@ -73,7 +73,7 @@ pub struct Mesh {
     pub(crate) lockedpoints: Vec<PointIndex>,
     segmentht: HashMap<[PointIndex; 2], SegmentIndex>,
     surfelementht: HashMap<[PointIndex; 3], SurfaceElementIndex>,
-    pub(crate) topology_numbering: Option<TopologyNumbering>,
+    pub(crate) topology_numbering: TopologyNumbering,
     /// mesh size trees; `lochfunc[layer - 1]` indexes into it, and layers
     /// may share a tree like upstream's `shared_ptr`s
     pub(crate) lochtrees: Vec<LocalH>,
@@ -123,7 +123,7 @@ impl Mesh {
             lockedpoints: Vec::new(),
             segmentht: HashMap::new(),
             surfelementht: HashMap::new(),
-            topology_numbering: None,
+            topology_numbering: TopologyNumbering::default(),
             lochtrees: Vec::new(),
             lochfunc: vec![None],
             hglob: 1e10,
@@ -979,9 +979,10 @@ impl Mesh {
         self.rebuild_fd_indices();
     }
 
-    /// The topology numbering read from a `.vol` file, if it had one.
-    pub fn topology_numbering(&self) -> Option<&TopologyNumbering> {
-        self.topology_numbering.as_ref()
+    /// The current topology numbering (empty until the first
+    /// [`update_topology`](Self::update_topology)).
+    pub fn topology_numbering(&self) -> &TopologyNumbering {
+        &self.topology_numbering
     }
 }
 
