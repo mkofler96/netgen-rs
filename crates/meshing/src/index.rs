@@ -7,6 +7,10 @@ netgen_mesh::typed_index!(
     Front3PointIndex
 );
 netgen_mesh::typed_index!(
+    /// A point of the 2D advancing front (`Front2PointIndex`, base 0).
+    Front2PointIndex
+);
+netgen_mesh::typed_index!(
     /// A point of the local environment handed to the rules
     /// (`LocalPointIndex`, base 0).
     LocalPointIndex
