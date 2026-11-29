@@ -78,3 +78,9 @@ dest="$repo/crates/meshing/tests/data/mesh2"
 rm -rf "$dest" && mkdir -p "$dest"
 "$out/mesh2_golden" "$dest"
 echo "wrote $dest (netgen $rev)"
+
+build geom_golden
+dest="$repo/crates/meshing/tests/data/geom"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/geom_golden" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"

@@ -558,4 +558,54 @@ impl Mesh {
         }
         table
     }
+
+    /// Normalizes the element numbering (`OrderElements`): triangles
+    /// rotated to start with their smallest point, tets with the smallest
+    /// point first and the smallest of the rest second, orientation kept.
+    pub fn order_elements(&mut self) {
+        for el in &mut self.surfelements {
+            if el.typ() == ElementType::Trig {
+                while el[0] > el[1] || el[0] > el[2] {
+                    let hp = el[0];
+                    el[0] = el[1];
+                    el[1] = el[2];
+                    el[2] = hp;
+                    let g = el.geominfo_mut();
+                    let hgi = g[0];
+                    g[0] = g[1];
+                    g[1] = g[2];
+                    g[2] = hgi;
+                }
+            }
+        }
+        for el in &mut self.volelements {
+            if el.typ() == ElementType::Tet {
+                let mut mini = 0;
+                for i in 1..4 {
+                    if el[i] < el[mini] {
+                        mini = i;
+                    }
+                }
+                if mini != 0 {
+                    let mut i3 = usize::MAX;
+                    let mut i4 = usize::MAX;
+                    for i in 1..4 {
+                        if i != mini {
+                            i4 = i3;
+                            i3 = i;
+                        }
+                    }
+                    let pn = el.pnums_mut();
+                    pn.swap(0, mini);
+                    pn.swap(i3, i4);
+                }
+                while el[1] > el[2] || el[1] > el[3] {
+                    let hp = el[1];
+                    el[1] = el[2];
+                    el[2] = el[3];
+                    el[3] = hp;
+                }
+            }
+        }
+    }
 }
