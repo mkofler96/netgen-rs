@@ -13,7 +13,7 @@ Ported from netgen `472a203` (2026-11-28).
 | Crate | Upstream | State |
 |---|---|---|
 | [`netgen-gprim`](crates/gprim) | `libsrc/gprim` (+ ngcore's `simd_math.hpp`) | Points, vectors, matrices, boxes, transforms, intersection tests, `Point3dTree`, `BoxTree`. Bit-identical to C++ on 7,506 golden cases. Splines, legacy 2D classes, `Box3d` and `DelaunayTree` are deferred (see the crate docs). |
-| [`netgen-mesh`](crates/mesh) | `libsrc/meshing`: `meshtype`, the data side of `meshclass` (+ ngcore's `ClosedHashTable`) | Typed indices, element types, points, volume/surface elements, segments, regions, identifications, the `Mesh` container with region names and point classification, `.vol` read/write. Loaded state and written files identical to C++ on 45 golden cases. Topology, search trees, local h, curved elements and archives come later (see the crate docs). |
+| [`netgen-mesh`](crates/mesh) | `libsrc/meshing`: `meshtype`, `localh`, the data side of `meshclass` (+ ngcore's `ClosedHashTable`) | Typed indices, element types, points, volume/surface elements, segments, regions, identifications, the `Mesh` container with region names and point classification, `.vol` read/write, the `LocalH` mesh-size octree and the `Mesh` functions filling it (`CalcLocalH*`, `RestrictLocalH*`, mesh-size files). Identical to C++ on 45 `.vol` cases and 304 mesh-size cases (whole trees, bit for bit). Topology, search trees, curved elements and archives come later (see the crate docs). |
 
 ## Building and testing
 
@@ -36,6 +36,9 @@ on pseudo-random and degenerate inputs, and write inputs plus expected outputs t
 - `vol/<case>.vol`: meshes built with the C++ API and saved, plus hand-written
   files in older formats. For each, `<case>.dump` is the C++ mesh state after
   `Mesh::Load` and `<case>.resave.vol` what `Mesh::Save` writes for it.
+- `localh.golden`: mesh-size trees built by random operation sequences,
+  directly and through a `Mesh`, with every box (centre, size, flags, links)
+  and query results.
 
 To regenerate (only needed when changing the generators or the upstream pin),
 first build netgen without GUI/Python/OCC:

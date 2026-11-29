@@ -55,3 +55,12 @@ dest="$repo/crates/mesh/tests/data/vol"
 rm -rf "$dest" && mkdir -p "$dest"
 "$out/mesh_golden" "$dest"
 echo "wrote $dest (netgen $rev)"
+
+# localh.cpp compiled in for the same reason as the gprim sources
+echo "building localh_golden with $CXX"
+"$CXX" "${flags[@]}" "$here/cpp/localh_golden.cpp" "$NETGEN_SRC/libsrc/meshing/localh.cpp" "${libs[@]}" \
+  -o "$out/localh_golden"
+
+dest="$repo/crates/mesh/tests/data/localh.golden"
+"$out/localh_golden" "$dest" > /dev/null
+echo "wrote $dest ($(wc -l < "$dest") records, netgen $rev)"

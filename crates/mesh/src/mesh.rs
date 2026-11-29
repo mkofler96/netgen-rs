@@ -16,6 +16,7 @@ use crate::identifications::Identifications;
 use crate::index::{
     range, EdgeRegionIndex, ElementIndex, FaceRegionIndex, PointIndex, SegmentIndex, SurfaceElementIndex,
 };
+use crate::localh::LocalH;
 use crate::region::{EdgeRegion, FaceRegion, VertexRegion, VolumeRegion, DEFAULT_NAME};
 
 /// The geometry a mesh was made from (`Mesh::GEOM_TYPE`).
@@ -73,6 +74,13 @@ pub struct Mesh {
     segmentht: HashMap<[PointIndex; 2], SegmentIndex>,
     surfelementht: HashMap<[PointIndex; 3], SurfaceElementIndex>,
     pub(crate) topology_numbering: Option<TopologyNumbering>,
+    /// mesh size trees; `lochfunc[layer - 1]` indexes into it, and layers
+    /// may share a tree like upstream's `shared_ptr`s
+    pub(crate) lochtrees: Vec<LocalH>,
+    pub(crate) lochfunc: Vec<Option<usize>>,
+    pub(crate) hglob: f64,
+    pub(crate) hmin: f64,
+    pub(crate) maxhdomain: Vec<f64>,
 }
 
 impl Default for Mesh {
@@ -114,6 +122,11 @@ impl Mesh {
             segmentht: HashMap::new(),
             surfelementht: HashMap::new(),
             topology_numbering: None,
+            lochtrees: Vec::new(),
+            lochfunc: vec![None],
+            hglob: 1e10,
+            hmin: 0.0,
+            maxhdomain: Vec::new(),
         }
     }
 

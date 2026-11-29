@@ -7,7 +7,8 @@
 //! | [`element`] | `ELEMENT_TYPE` and `element_info`, `MeshPoint`, `Element`, `Element2d`, `Segment`, `Element0d` |
 //! | [`region`] | `Region<D>`: face and edge descriptors, domains, vertex regions |
 //! | [`identifications`] | `Identifications` |
-//! | [`mesh`] | `Mesh` (storage, names, `CalcSurfacesOfNode`, edge descriptor bookkeeping) |
+//! | [`mesh`] | `Mesh` (storage, names, `CalcSurfacesOfNode`, edge descriptor bookkeeping, mesh size functions) |
+//! | [`localh`] | `LocalH`, `GradingBox`: the mesh size octree |
 //! | [`vol`] | `Mesh::Save` / `Mesh::Load` (`.vol` text format) |
 //! | [`hashtable`] | ngcore's `ClosedHashTable` |
 //!
@@ -20,9 +21,9 @@
 //!
 //! ## Not ported (yet)
 //!
-//! Everything that needs topology, search trees, local mesh size, curved
+//! Everything that needs topology, search trees, curved
 //! elements, geometry or MPI: `MeshTopology`, `CurvedElements`,
-//! `AnisotropicClusters`, `LocalH`, element search trees, shape functions and
+//! `AnisotropicClusters`, `LocalH::FindInnerBoxes`, element search trees, shape functions and
 //! quality measures, compression, refinement, archives (`DoArchive`) and the
 //! compressed and binary file variants.
 
@@ -31,7 +32,9 @@ pub mod element;
 pub mod hashtable;
 pub mod identifications;
 pub mod index;
+pub mod localh;
 pub mod mesh;
+mod mesh_size;
 pub mod region;
 pub mod vol;
 
@@ -44,6 +47,8 @@ pub use index::{
     EdgeRegionIndex, ElementIndex, FaceRegionIndex, PointElementIndex, PointIndex, SegmentIndex, SurfaceElementIndex,
     VertexRegionIndex, VolumeRegionIndex,
 };
+pub use localh::LocalH;
 pub use mesh::{GeomType, Mesh, TopologyNumbering};
+pub use mesh_size::RestrictH;
 pub use region::{EdgeRegion, FaceRegion, VertexRegion, VolumeRegion};
 pub use vol::VolError;
