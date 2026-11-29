@@ -11,6 +11,7 @@
 //! | [`localh`] | `LocalH`, `GradingBox`: the mesh size octree |
 //! | [`vol`] | `Mesh::Save` / `Mesh::Load` (`.vol` text format) |
 //! | [`hashtable`] | ngcore's `ClosedHashTable` |
+//! | [`cpp_io`] | C++ iostream number formatting and `>>` parsing, for byte-identical text formats |
 //!
 //! ## Fidelity
 //!
@@ -27,7 +28,7 @@
 //! quality measures, compression, refinement, archives (`DoArchive`) and the
 //! compressed and binary file variants.
 
-mod cpp_io;
+pub mod cpp_io;
 pub mod element;
 pub mod hashtable;
 pub mod identifications;

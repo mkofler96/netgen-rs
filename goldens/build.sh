@@ -64,3 +64,16 @@ echo "building localh_golden with $CXX"
 dest="$repo/crates/mesh/tests/data/localh.golden"
 "$out/localh_golden" "$dest" > /dev/null
 echo "wrote $dest ($(wc -l < "$dest") records, netgen $rev)"
+
+# volume meshing rules: the rule classes and generated rule sources are not
+# exported from libnglib either
+echo "building rules3_golden with $CXX"
+rulesrc=()
+for r in tetrules prismrules2 pyramidrules pyramidrules2 hexrules; do rulesrc+=("$NETGEN_BUILD/rules/rule_$r.cpp"); done
+"$CXX" "${flags[@]}" "$here/cpp/rules3_golden.cpp" "$NETGEN_SRC/libsrc/meshing/parser3.cpp" \
+  "$NETGEN_SRC/libsrc/meshing/netrule3.cpp" "$NETGEN_SRC/libsrc/gprim/geom3d.cpp" "${rulesrc[@]}" "${libs[@]}" \
+  -o "$out/rules3_golden"
+
+dest="$repo/crates/meshing/tests/data/rules3.golden"
+"$out/rules3_golden" "$dest"
+echo "wrote $dest ($(wc -l < "$dest") records, netgen $rev)"

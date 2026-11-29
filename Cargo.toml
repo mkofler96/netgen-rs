@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/gprim", "crates/mesh"]
+members = ["crates/gprim", "crates/mesh", "crates/meshing"]
 
 [workspace.package]
 edition = "2021"

@@ -12,3 +12,11 @@ version = "0.1.0"
 dependencies = [
  "netgen-gprim",
 ]
+
+[[package]]
+name = "netgen-meshing"
+version = "0.1.0"
+dependencies = [
+ "netgen-gprim",
+ "netgen-mesh",
+]

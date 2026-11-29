@@ -16,8 +16,11 @@
 //! Ordering compares the numbers, like upstream's `a - b < 0`. An invalid index
 //! sorts before every valid one.
 
-use std::fmt;
-
+/// Defines a typed index: an `i32` 0-based number with `-1` as the invalid
+/// value, the conversions `from_nr0` / `from_nr1` / `nr0` / `nr1`, ordering,
+/// `Default` (invalid) and a readable `Debug`. Used for the mesh indices
+/// here and for the local index spaces of the meshing algorithms.
+#[macro_export]
 macro_rules! typed_index {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*
@@ -90,6 +93,12 @@ macro_rules! typed_index {
             }
         }
 
+        impl From<usize> for $name {
+            fn from(i: usize) -> Self {
+                Self::from_usize(i)
+            }
+        }
+
         impl Default for $name {
             /// The invalid index.
             fn default() -> Self {
@@ -97,8 +106,8 @@ macro_rules! typed_index {
             }
         }
 
-        impl fmt::Debug for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        impl ::core::fmt::Debug for $name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 if self.is_valid() {
                     write!(f, concat!(stringify!($name), "(nr0={})"), self.0)
                 } else {
@@ -153,27 +162,6 @@ typed_index!(
 pub fn range<I: From<usize>>(n: usize) -> impl DoubleEndedIterator<Item = I> + ExactSizeIterator {
     (0..n).map(I::from)
 }
-
-macro_rules! from_usize {
-    ($($name:ident),*) => {$(
-        impl From<usize> for $name {
-            fn from(i: usize) -> Self {
-                Self::from_usize(i)
-            }
-        }
-    )*};
-}
-from_usize!(
-    PointIndex,
-    ElementIndex,
-    SurfaceElementIndex,
-    SegmentIndex,
-    PointElementIndex,
-    VolumeRegionIndex,
-    FaceRegionIndex,
-    EdgeRegionIndex,
-    VertexRegionIndex
-);
 
 #[cfg(test)]
 mod tests {
