@@ -17,6 +17,7 @@ pub mod feap_fluent;
 pub mod gmsh;
 pub mod jcm;
 pub mod medit;
+pub mod openfoam;
 pub mod permas_tochnog;
 pub mod tecplot;
 pub mod tet;
@@ -95,6 +96,8 @@ pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
         ("JCMwave Format", ".jcm", jcm::write_jcm_format),
         ("Medit Format", ".mesh", medit::write_medit_format),
         ("Neutral Format", ".mesh", writeuser::write_neutral_format),
+        ("OpenFOAM 1.5+ Compressed", "*", openfoam::write_openfoam_compressed),
+        ("OpenFOAM 1.5+ Format", "*", openfoam::write_openfoam_format),
         ("Permas Format", ".mesh", permas_tochnog::write_permas_format),
         ("STL Extended Format", ".stl", writeuser::write_stl_ext_format),
         ("STL Format", ".stl", writeuser::write_stl_format),
@@ -109,6 +112,11 @@ pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
 
 /// Writes `mesh` in the format named `format` (`WriteUserFormat`); `None`
 /// for an unknown format.
-pub fn write_user_format(format: &str, mesh: &Mesh, path: &Path, opts: &WriteOptions) -> Option<Result<(), FormatError>> {
+pub fn write_user_format(
+    format: &str,
+    mesh: &Mesh,
+    path: &Path,
+    opts: &WriteOptions,
+) -> Option<Result<(), FormatError>> {
     write_formats().into_iter().find(|(n, _, _)| *n == format).map(|(_, _, w)| w(mesh, path, opts))
 }

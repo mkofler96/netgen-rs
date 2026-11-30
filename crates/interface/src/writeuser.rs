@@ -207,7 +207,9 @@ pub fn write_vrml_faceset(mesh: &Mesh, path: &Path, _opts: &WriteOptions) -> Res
         o.i(bcprop(mesh, el.index()));
         o.endl();
     }
-    o.s(" ] \ncolorPerVertex FALSE \ncreaseAngle 0 \nsolid FALSE \nccw FALSE \nconvex TRUE \n} } # end of Shape\n] }\n");
+    o.s(
+        " ] \ncolorPerVertex FALSE \ncreaseAngle 0 \nsolid FALSE \nccw FALSE \nconvex TRUE \n} } # end of Shape\n] }\n",
+    );
     save(path, o)
 }
 
@@ -252,7 +254,11 @@ pub fn write_fepp_format(mesh: &Mesh, path: &Path, _opts: &WriteOptions) -> Resu
 
 /// The topology's edge numbers (1-based) of local edges `edges` of an
 /// element with points `pnums` (`MeshTopology::GetEdges`).
-pub(crate) fn element_edge_numbers(map: &HashMap<[PointIndex; 2], usize>, pnums: &[PointIndex], edges: &[[i32; 2]]) -> Vec<usize> {
+pub(crate) fn element_edge_numbers(
+    map: &HashMap<[PointIndex; 2], usize>,
+    pnums: &[PointIndex],
+    edges: &[[i32; 2]],
+) -> Vec<usize> {
     edges
         .iter()
         .map(|e| {

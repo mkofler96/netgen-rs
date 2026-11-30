@@ -26,7 +26,8 @@ pub fn write_permas_format(mesh: &Mesh, path: &Path, _opts: &WriteOptions) -> Re
     let ne = mesh.volume_elements().len();
     if ne == 0 {
         let mut elnr = 0;
-        for (nelp, head) in [(3, "$ELEMENT TYPE = TRIA3  ESET = ALLQUAD"), (4, "$ELEMENT TYPE = QUAD4  ESET = ALLQUAD")] {
+        for (nelp, head) in [(3, "$ELEMENT TYPE = TRIA3  ESET = ALLQUAD"), (4, "$ELEMENT TYPE = QUAD4  ESET = ALLQUAD")]
+        {
             o.s(head).endl();
             for el in mesh.surface_elements() {
                 if el.np() != nelp {

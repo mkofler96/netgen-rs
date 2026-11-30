@@ -52,7 +52,6 @@ pub fn write_jcm_format(mesh: &Mesh, path: &Path, _opts: &WriteOptions) -> Resul
     if ne != ntets + nprisms {
         return Ok(());
     }
-    let nse = mesh.surface_elements().len();
     let mut on_tetras = vec![false; np];
     for el in mesh.volume_elements() {
         if el.np() == 4 {
@@ -79,7 +78,9 @@ pub fn write_jcm_format(mesh: &Mesh, path: &Path, _opts: &WriteOptions) -> Resul
     o.precision(6);
     o.fixed();
     o.showpoint();
-    o.s("/* <BLOBHead>\n__BLOBTYPE__=Grid\n__OWNER__=JCMwave\n<I>SpaceDim=3\n<I>ManifoldDim=3\n<I>NRefinementSteps=0\n");
+    o.s(
+        "/* <BLOBHead>\n__BLOBTYPE__=Grid\n__OWNER__=JCMwave\n<I>SpaceDim=3\n<I>ManifoldDim=3\n<I>NRefinementSteps=0\n",
+    );
     o.s("<I>NPoints=").i(np as i64).s("\n");
     o.s("<I>NTetrahedra=").i(ntets as i64).s("\n");
     o.s("<I>NPrisms=").i(nprisms as i64).s("\n");

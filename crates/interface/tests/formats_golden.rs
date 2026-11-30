@@ -65,7 +65,8 @@ fn formats_match_cpp() {
     let tmp = std::env::temp_dir().join(format!("netgen-interface-{}", std::process::id()));
     let mut failures = Vec::new();
     let mut checked = 0;
-    let mut vols: Vec<PathBuf> = std::fs::read_dir(data("vol")).expect("vol dir").map(|e| e.expect("e").path()).collect();
+    let mut vols: Vec<PathBuf> =
+        std::fs::read_dir(data("vol")).expect("vol dir").map(|e| e.expect("e").path()).collect();
     vols.sort();
     for vol in vols {
         let name = vol.file_stem().and_then(|s| s.to_str()).expect("name").to_owned();
@@ -99,12 +100,24 @@ fn formats_match_cpp() {
                     .into_bytes();
                 if expected != got {
                     let (e, g) = (String::from_utf8_lossy(&expected), String::from_utf8_lossy(&got));
-                    failures.push(first_diff(&format!("{id}/{}", f.display()), &e, &g).unwrap_or(format!("{id}: bytes differ")));
+                    failures.push(
+                        first_diff(&format!("{id}/{}", f.display()), &e, &g).unwrap_or(format!("{id}: bytes differ")),
+                    );
                 }
             }
         }
     }
     let _ = std::fs::remove_dir_all(&tmp);
+    // every format the C++ side wrote has a writer here
+    let slugs: Vec<String> = write_formats().iter().map(|(f, _, _)| slug(f)).collect();
+    for m in std::fs::read_dir(data("out")).expect("out dir") {
+        for f in std::fs::read_dir(m.expect("mesh").path()).expect("mesh dir") {
+            let name = f.expect("format").file_name().to_string_lossy().into_owned();
+            if !slugs.contains(&name) {
+                failures.push(format!("no writer for {name}"));
+            }
+        }
+    }
     assert!(checked > 0);
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }

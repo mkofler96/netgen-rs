@@ -30,7 +30,8 @@ fn write_elements<'a>(
     els: impl Iterator<Item = (i32, &'a [PointIndex], &'a str)>,
     el_counter: &mut i32,
 ) -> Result<(), FormatError> {
-    let mut elset_map: BTreeMap<(i32, usize), Vec<(&[PointIndex], &str)>> = BTreeMap::new();
+    type Elset<'b> = Vec<(&'b [PointIndex], &'b str)>;
+    let mut elset_map: BTreeMap<(i32, usize), Elset<'a>> = BTreeMap::new();
     for (index, pnums, name) in els {
         elset_map.entry((index, pnums.len())).or_default().push((pnums, name));
     }
@@ -80,8 +81,10 @@ pub fn write_abaqus_format(mesh: &Mesh, path: &Path, _opts: &WriteOptions) -> Re
             (el.index().nr1(), el.pnums(), name)
         });
         write_elements(&mut o, 2, sels, &mut el_counter)?;
-        let vels =
-            mesh.volume_elements().iter().map(|el| (el.index().nr1(), el.pnums(), mesh.region_name(3, el.index().nr1())));
+        let vels = mesh
+            .volume_elements()
+            .iter()
+            .map(|el| (el.index().nr1(), el.pnums(), mesh.region_name(3, el.index().nr1())));
         write_elements(&mut o, 3, vels, &mut el_counter)
     })();
     if let Err(e) = res {

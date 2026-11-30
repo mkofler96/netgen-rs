@@ -184,10 +184,8 @@ pub fn write_tet_format(mesh: &Mesh, path: &Path, _opts: &WriteOptions) -> Resul
     }
     let uidpid = if version == 1 { "PID" } else { "UID" };
     let ids = mesh.identifications();
-    let idmaps: Vec<Vec<PointIndex>> = (1..=ids.max_nr())
-        .filter(|&i| ids.typ(i) == IdType::PERIODIC)
-        .map(|i| ids.map(i, np, true))
-        .collect();
+    let idmaps: Vec<Vec<PointIndex>> =
+        (1..=ids.max_nr()).filter(|&i| ids.typ(i) == IdType::PERIODIC).map(|i| ids.map(i, np, true)).collect();
 
     let mut o = Ostream::default();
     o.precision(16);
