@@ -164,7 +164,8 @@ public:
   }
 };
 
-static void RunCase(const std::string &name, double x1, double y1, double z1, double maxh, double grading) {
+static void RunCase(const std::string &name, double x1, double y1, double z1, double maxh, double grading,
+                    bool quad = false) {
   auto geo = make_shared<TBox>(0, 0, 0, x1, y1, z1);
   int res = 0;
   for (int stage : {MESHCONST_MESHEDGES, MESHCONST_OPTSURFACE, MESHCONST_OPTVOLUME}) {
@@ -175,6 +176,7 @@ static void RunCase(const std::string &name, double x1, double y1, double z1, do
     mp.grading = grading;
     mp.perfstepsend = stage;
     mp.parallel_meshing = false;
+    mp.quad = quad;
     res = geo->GenerateMesh(mesh, mp);
     std::string suffix = stage == MESHCONST_MESHEDGES ? ".edges.vol" : stage == MESHCONST_OPTSURFACE ? ".surf.vol" : ".vol";
     WriteFile(name + suffix, SaveString(*mesh));
@@ -198,5 +200,7 @@ int main(int argc, char **argv) {
   RunCase("cube_h025", 1, 1, 1, 0.25, 0.3);
   RunCase("box_h03", 3, 1, 0.5, 0.3, 0.3);
   RunCase("box_graded", 2, 1, 1, 0.2, 0.5);
+  RunCase("cube_quad", 1, 1, 1, 0.25, 0.3, true);
+  RunCase("box_quad", 2, 1, 0.5, 0.2, 0.3, true);
   return 0;
 }

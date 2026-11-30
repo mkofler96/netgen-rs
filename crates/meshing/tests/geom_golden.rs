@@ -251,24 +251,26 @@ fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/geom").join(name)
 }
 
-/// `(case, x1, y1, z1, maxh, grading)` as in the generator's `main`.
-const CASES: [(&str, f64, f64, f64, f64, f64); 4] = [
-    ("cube_h05", 1.0, 1.0, 1.0, 0.5, 0.3),
-    ("cube_h025", 1.0, 1.0, 1.0, 0.25, 0.3),
-    ("box_h03", 3.0, 1.0, 0.5, 0.3, 0.3),
-    ("box_graded", 2.0, 1.0, 1.0, 0.2, 0.5),
+/// `(case, x1, y1, z1, maxh, grading, quad)` as in the generator's `main`.
+const CASES: [(&str, f64, f64, f64, f64, f64, bool); 6] = [
+    ("cube_h05", 1.0, 1.0, 1.0, 0.5, 0.3, false),
+    ("cube_h025", 1.0, 1.0, 1.0, 0.25, 0.3, false),
+    ("box_h03", 3.0, 1.0, 0.5, 0.3, 0.3, false),
+    ("box_graded", 2.0, 1.0, 1.0, 0.2, 0.5, false),
+    ("cube_quad", 1.0, 1.0, 1.0, 0.25, 0.3, true),
+    ("box_quad", 2.0, 1.0, 0.5, 0.2, 0.3, true),
 ];
 
 #[test]
 fn geometry_pipeline_matches_cpp() {
     let mut failures = Vec::new();
-    for (name, x1, y1, z1, maxh, grading) in CASES {
+    for (name, x1, y1, z1, maxh, grading, quad) in CASES {
         let geo = test_box(x1, y1, z1);
         for (stage, suffix) in
             [(MESHCONST_MESHEDGES, ".edges.vol"), (MESHCONST_OPTSURFACE, ".surf.vol"), (MESHCONST_OPTVOLUME, ".vol")]
         {
             let mut mesh = Mesh::new();
-            let mp = MeshingParameters { maxh, grading, perfstepsend: stage, ..MeshingParameters::default() };
+            let mp = MeshingParameters { maxh, grading, perfstepsend: stage, quad, ..MeshingParameters::default() };
             let res = geo.generate_mesh(&mut mesh, &mp);
             let expected = std::fs::read_to_string(data(&format!("{name}{suffix}"))).expect("golden file");
             if stage == MESHCONST_OPTVOLUME {
