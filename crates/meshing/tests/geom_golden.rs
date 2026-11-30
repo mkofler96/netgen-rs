@@ -5,7 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
+use netgen_gprim::transform::Transformation;
 use netgen_gprim::{dist, BBox, Point3, Vec3};
+use netgen_mesh::identifications::IdType;
 use netgen_mesh::{vol, EdgePointGeomInfo, Mesh, PointGeomInfo, Segment};
 use netgen_meshing::basegeom::{
     GeometryEdge, GeometryFace, GeometryVertex, NetgenGeometry, ShapeProperties, MESHCONST_MESHEDGES,
@@ -161,8 +163,9 @@ impl GeometryFace for TPlane {
     }
 }
 
-/// The generator's `TBox`.
-fn test_box(x1: f64, y1: f64, z1: f64) -> NetgenGeometry {
+/// The generator's `TBox`, periodic in x (face 0 onto face 1) and y (face
+/// 2 onto face 3) as asked.
+fn test_box(x1: f64, y1: f64, z1: f64, px: bool, py: bool) -> NetgenGeometry {
     let (xs, ys, zs) = ([0.0, x1], [0.0, y1], [0.0, z1]);
     let mut pts = Vec::new();
     for k in 0..2 {
@@ -228,7 +231,7 @@ fn test_box(x1: f64, y1: f64, z1: f64) -> NetgenGeometry {
             props: ShapeProperties::default(),
         }));
     }
-    NetgenGeometry {
+    let mut geo = NetgenGeometry {
         vertices: pts
             .iter()
             .map(|&p| Box::new(TVertex { p, props: ShapeProperties::default() }) as Box<dyn GeometryVertex>)
@@ -244,28 +247,43 @@ fn test_box(x1: f64, y1: f64, z1: f64) -> NetgenGeometry {
         solids: vec![ShapeProperties::default()],
         bounding_box: BBox::new(Point3::new(0.0, 0.0, 0.0), Point3::new(x1, y1, z1)),
         face_meshing: Default::default(),
+        identifications: Default::default(),
+    };
+    if px {
+        let t = Transformation::translation(Vec3::new(x1, 0.0, 0.0));
+        geo.identify_faces(0, 1, Some(t), IdType::PERIODIC, "periodicx");
     }
+    if py {
+        let t = Transformation::translation(Vec3::new(0.0, y1, 0.0));
+        geo.identify_faces(2, 3, Some(t), IdType::PERIODIC, "periodicy");
+    }
+    geo.process_identifications();
+    geo
 }
 
 fn data(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/geom").join(name)
 }
 
-/// `(case, x1, y1, z1, maxh, grading, quad)` as in the generator's `main`.
-const CASES: [(&str, f64, f64, f64, f64, f64, bool); 6] = [
-    ("cube_h05", 1.0, 1.0, 1.0, 0.5, 0.3, false),
-    ("cube_h025", 1.0, 1.0, 1.0, 0.25, 0.3, false),
-    ("box_h03", 3.0, 1.0, 0.5, 0.3, 0.3, false),
-    ("box_graded", 2.0, 1.0, 1.0, 0.2, 0.5, false),
-    ("cube_quad", 1.0, 1.0, 1.0, 0.25, 0.3, true),
-    ("box_quad", 2.0, 1.0, 0.5, 0.2, 0.3, true),
+/// `(case, x1, y1, z1, maxh, grading, quad, periodic x, periodic y)` as in
+/// the generator's `main`.
+type Case = (&'static str, f64, f64, f64, f64, f64, bool, bool, bool);
+const CASES: [Case; 8] = [
+    ("cube_h05", 1.0, 1.0, 1.0, 0.5, 0.3, false, false, false),
+    ("cube_h025", 1.0, 1.0, 1.0, 0.25, 0.3, false, false, false),
+    ("box_h03", 3.0, 1.0, 0.5, 0.3, 0.3, false, false, false),
+    ("box_graded", 2.0, 1.0, 1.0, 0.2, 0.5, false, false, false),
+    ("cube_quad", 1.0, 1.0, 1.0, 0.25, 0.3, true, false, false),
+    ("box_quad", 2.0, 1.0, 0.5, 0.2, 0.3, true, false, false),
+    ("cube_px", 1.0, 1.0, 1.0, 0.3, 0.3, false, true, false),
+    ("box_pxy", 2.0, 1.0, 0.7, 0.25, 0.4, false, true, true),
 ];
 
 #[test]
 fn geometry_pipeline_matches_cpp() {
     let mut failures = Vec::new();
-    for (name, x1, y1, z1, maxh, grading, quad) in CASES {
-        let geo = test_box(x1, y1, z1);
+    for (name, x1, y1, z1, maxh, grading, quad, px, py) in CASES {
+        let geo = test_box(x1, y1, z1, px, py);
         for (stage, suffix) in
             [(MESHCONST_MESHEDGES, ".edges.vol"), (MESHCONST_OPTSURFACE, ".surf.vol"), (MESHCONST_OPTVOLUME, ".vol")]
         {

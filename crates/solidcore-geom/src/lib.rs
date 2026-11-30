@@ -756,7 +756,15 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
         bounding_box.add(b.pmin());
         bounding_box.add(b.pmax());
     }
-    Ok(NetgenGeometry { vertices, edges, faces, solids, bounding_box, face_meshing: FaceMeshing::Occ })
+    Ok(NetgenGeometry {
+        vertices,
+        edges,
+        faces,
+        solids,
+        bounding_box,
+        face_meshing: FaceMeshing::Occ,
+        identifications: Default::default(),
+    })
 }
 
 /// Reads the solids of a STEP file (`.step` / `.stp`) as geometries, one

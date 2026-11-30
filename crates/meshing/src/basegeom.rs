@@ -7,18 +7,23 @@
 //! A geometry kernel (OpenCascade upstream, solidcore here later)
 //! implements [`GeometryVertex`], [`GeometryEdge`] and [`GeometryFace`].
 //!
-//! Not ported yet: shape identifications (periodic and close surfaces, so
-//! every shape is its own primary), boundary layers, 1D/2D geometries,
-//! `meshsize_points` and mesh size files.
+//! Faces identified by a transformation (periodic boundaries,
+//! [`crate::identify`]) are meshed once and mapped. Not ported yet: close
+//! surface identifications (connecting quads and prism layers), boundary
+//! layers, 1D/2D geometries, `meshsize_points` and mesh size files.
+
+use std::collections::{BTreeMap, HashMap};
 
 use netgen_gprim::adtree::BoxTree;
-use netgen_gprim::{max2, min2, BBox, Box3d, Point3, Vec3};
+use netgen_gprim::{max2, min2, BBox, Box3d, Inverse, Point3, Vec3};
+use netgen_mesh::identifications::IdType;
 use netgen_mesh::{
     EdgePointGeomInfo, EdgeRegion, Element0d, FaceRegion, FaceRegionIndex, Mesh, PointGeomInfo, PointIndex, PointType,
     Segment, SurfaceElementIndex, VertexRegionIndex,
 };
 
 use crate::geometry::SurfaceGeometry;
+use crate::identify::{GeometryIdentifications, PointTree};
 use crate::improve2::optimize_surface;
 use crate::meshfunc::{mesh_volume, optimize_volume};
 use crate::meshing2::{Meshing2, Meshing2Result};
@@ -387,6 +392,9 @@ pub struct NetgenGeometry {
     pub bounding_box: BBox<3>,
     /// How faces are meshed.
     pub face_meshing: FaceMeshing,
+    /// The shapes' identifications (periodic faces), with their primaries;
+    /// see [`NetgenGeometry::identify_faces`].
+    pub identifications: GeometryIdentifications,
 }
 
 impl SurfaceGeometry for NetgenGeometry {
@@ -589,6 +597,8 @@ impl NetgenGeometry {
     /// vertex, then every edge divided by the mesh size into segments with
     /// their edge parameters.
     pub fn find_edges(&self, mesh: &mut Mesh, mp: &MeshingParameters) {
+        let ids = &self.identifications;
+        let mut tree = PointTree::new(self.bounding_box);
         let mut vert2meshpt = vec![PointIndex::INVALID; self.vertices.len()];
         for (nr, vert) in self.vertices.iter().enumerate() {
             let props = vert.properties();
@@ -602,6 +612,16 @@ impl NetgenGeometry {
             mesh.set_cd3_name(pi.nr1(), &el.name);
             mesh.pointelements.push(el);
         }
+        for v in 0..self.vertices.len() {
+            for ident in ids.vertices.of(v) {
+                mesh.identifications_mut().add_named(
+                    vert2meshpt[ident.from],
+                    vert2meshpt[ident.to],
+                    &ident.name,
+                    ident.typ,
+                );
+            }
+        }
 
         let mut edge_first_face = vec![-1i32; self.edges.len()];
         for (k, face) in self.faces.iter().enumerate() {
@@ -612,18 +632,77 @@ impl NetgenGeometry {
             }
         }
 
+        let mut all_pnums: Vec<Vec<PointIndex>> = vec![Vec::new(); self.edges.len()];
         for (edgenr, edge) in self.edges.iter().enumerate() {
             let startp = vert2meshpt[edge.start_vertex()];
             let endp = vert2meshpt[edge.end_vertex()];
             if edge.is_degenerated(1e-10) {
                 continue;
             }
-            let (edge_points, params) = divide_edge(edge.as_ref(), mp, mesh);
+            let (edge_points, params) = if ids.edges.primary(edgenr) == edgenr {
+                // start and end vertex identified as close surfaces: one
+                // segment
+                let (v0, v1) = (edge.start_vertex(), edge.end_vertex());
+                let is_identified_edge = ids.vertices.of(v0).iter().any(|ident| {
+                    let other = if ident.from == v0 { ident.to } else { ident.from };
+                    other == v1 && ident.typ == IdType::CLOSESURFACES
+                });
+                if is_identified_edge {
+                    (Vec::new(), vec![0.0, 1.0])
+                } else {
+                    divide_edge(edge.as_ref(), mp, mesh)
+                }
+            } else {
+                // the primary's points, mapped and projected
+                let pnums_primary = &all_pnums[ids.edges.primary(edgenr)];
+                let trafo = ids.edges.primary_to_me(edgenr);
+                let np = pnums_primary.len();
+                let mut edge_points = Vec::with_capacity(np - 2);
+                let mut edge_params = Vec::with_capacity(np - 2);
+                for &pi in &pnums_primary[1..np - 1] {
+                    let mut p = *mesh.points()[pi.idx().expect("invalid point")].point();
+                    if let Some(t) = &trafo {
+                        p = t.apply(&p);
+                    }
+                    let mut gi = EdgePointGeomInfo::default();
+                    edge.project_point(&mut p, Some(&mut gi));
+                    edge_points.push(p);
+                    edge_params.push(gi.dist);
+                }
+                let mut params = vec![0.0; edge_params.len() + 2];
+                params[1..edge_params.len() + 1].copy_from_slice(&edge_params);
+                let n = params.len();
+                if edge_params.len() > 1 {
+                    // closed edges: the inner points give the orientation
+                    if edge_params[1] < edge_params[0] {
+                        params[0] = 1.0;
+                        params[n - 1] = 0.0;
+                    } else {
+                        params[n - 1] = 1.0;
+                        params[0] = 0.0;
+                    }
+                } else {
+                    for i in [0, np - 1] {
+                        let mut p = *mesh.points()[pnums_primary[i].idx().expect("invalid point")].point();
+                        if let Some(t) = &trafo {
+                            p = t.apply(&p);
+                        }
+                        let mut gi = EdgePointGeomInfo::default();
+                        edge.project_point(&mut p, Some(&mut gi));
+                        params[i] = gi.dist;
+                    }
+                }
+                (edge_points, params)
+            };
             let is_reversed = params[params.len() - 1] < params[0];
             let mut pnums = Vec::with_capacity(edge_points.len() + 2);
             pnums.push(if is_reversed { endp } else { startp });
             for p in &edge_points {
-                pnums.push(mesh.add_point_with(*p, edge.properties().layer, PointType::Inner));
+                let pi = mesh.add_point_with(*p, edge.properties().layer, PointType::Inner);
+                if !ids.edges.of(edgenr).is_empty() {
+                    tree.insert(*mesh.points()[pi.idx().expect("invalid point")].point(), pi, edgenr as i32);
+                }
+                pnums.push(pi);
             }
             pnums.push(if is_reversed { startp } else { endp });
 
@@ -650,6 +729,33 @@ impl NetgenGeometry {
             let name = props.get_name();
             let name = if name.is_empty() { "default" } else { name };
             mesh.edge_descriptor_mut(edsi).unwrap_or_else(|| unreachable!()).name.set(Some(name.to_owned()));
+            all_pnums[edgenr] = pnums;
+        }
+
+        // identify the points on identified edges (the vertices already are)
+        for e in 0..self.edges.len() {
+            for ident in ids.edges.of(e) {
+                if ident.from != e {
+                    continue;
+                }
+                let pnums = &all_pnums[e];
+                if pnums.len() < 2 {
+                    continue;
+                }
+                for &pi in &pnums[1..pnums.len() - 1] {
+                    let p = *mesh.points()[pi.idx().expect("invalid point")].point();
+                    let p_other = match &ident.trafo {
+                        Some(t) => t.apply(&p),
+                        None => {
+                            let mut q = p;
+                            self.edges[ident.to].project_point(&mut q, None);
+                            q
+                        }
+                    };
+                    let pi_other = tree.find(p_other, ident.to as i32);
+                    mesh.identifications_mut().add_named(pi, pi_other, &ident.name, ident.typ);
+                }
+            }
         }
         mesh.calc_surfaces_of_node();
     }
@@ -1118,6 +1224,13 @@ impl NetgenGeometry {
         let mut n_failed_faces = 0;
         let mut glob2loc = vec![0i32; mesh.points().len()];
         for k in 0..self.faces.len() {
+            if self.identifications.faces.primary(k) != k {
+                continue;
+            }
+            assert!(
+                !self.is_connecting_close_surfaces(k),
+                "faces connecting close surfaces (connecting quads) are not ported"
+            );
             if glob2loc.len() < mesh.points().len() {
                 glob2loc.resize(mesh.points().len(), 0);
             }
@@ -1145,8 +1258,289 @@ impl NetgenGeometry {
             mesh.calc_surfaces_of_node();
             optimize_surface(mesh, self, mp);
         }
+
+        let nf = self.faces.len();
+        let ids = &self.identifications.faces;
+        let mut split = false;
+        for f in 0..nf {
+            if ids.primary(f) != f {
+                split |= self.split_trigs_on_shared_edges(mesh, f);
+            }
+        }
+        if split {
+            mesh.compress();
+            mesh.calc_surfaces_of_node();
+        }
+
+        let mut have_identifications = false;
+        let mut mapto: HashMap<(PointIndex, usize), PointIndex> = HashMap::new();
+        for f in 0..nf {
+            if ids.primary(f) != f {
+                have_identifications = true;
+                self.map_surface_mesh(mesh, f, &mut mapto);
+            }
+        }
+
+        // identify the points on identified faces
+        if have_identifications {
+            mesh.calc_surfaces_of_node();
+            let mut is_identified_face = vec![false; nf];
+            for f in 0..nf {
+                for ident in ids.of(f) {
+                    is_identified_face[ident.from] = true;
+                    is_identified_face[ident.to] = true;
+                }
+            }
+            let mut pi_to_face = vec![-1i32; mesh.points().len()];
+            let mut pi_of_face: Vec<Vec<PointIndex>> = vec![Vec::new(); nf];
+            for f in 0..nf {
+                if !is_identified_face[f] {
+                    continue;
+                }
+                for si in mesh.surface_elements_of_face(FaceRegionIndex::from_usize(f)) {
+                    for &pi in mesh.surface_elements()[si.idx().expect("invalid element")].pnums() {
+                        let k = pi.idx().expect("invalid point");
+                        if mesh.points()[k].typ() == PointType::Surface && pi_to_face[k] == -1 {
+                            pi_to_face[k] = f as i32;
+                            pi_of_face[f].push(pi);
+                        }
+                    }
+                }
+            }
+            let get =
+                |m: &HashMap<(PointIndex, usize), PointIndex>, key| m.get(&key).copied().unwrap_or(PointIndex::INVALID);
+            for f in 0..nf {
+                for ident in ids.of(f) {
+                    if ident.from != f {
+                        continue;
+                    }
+                    for &pi in &pi_of_face[f] {
+                        let pi_primary = if ids.primary(ident.from) == ident.from {
+                            pi
+                        } else {
+                            get(&mapto, (pi, ids.primary(ident.to)))
+                        };
+                        let pi_other = if ids.primary(ident.to) == ident.to {
+                            pi_primary
+                        } else {
+                            get(&mapto, (pi_primary, ident.to))
+                        };
+                        mesh.identifications_mut().add_named(pi, pi_other, &ident.name, ident.typ);
+                    }
+                }
+            }
+        }
+
         mesh.calc_surfaces_of_node();
         0
+    }
+
+    /// Do all vertices of face `k` have a close-surface identification with
+    /// another of its vertices (`IsConnectingCloseSurfaces`)?
+    pub fn is_connecting_close_surfaces(&self, k: usize) -> bool {
+        let mut verts: BTreeMap<usize, bool> = BTreeMap::new();
+        for &e in self.faces[k].edges() {
+            verts.insert(self.edges[e].start_vertex(), false);
+            verts.insert(self.edges[e].end_vertex(), false);
+        }
+        let keys: Vec<usize> = verts.keys().copied().collect();
+        for v in keys {
+            if verts[&v] {
+                continue;
+            }
+            for ident in self.identifications.vertices.of(v) {
+                let other = if ident.to == v { ident.from } else { ident.to };
+                if ident.typ == IdType::CLOSESURFACES && verts.contains_key(&other) {
+                    verts.insert(v, true);
+                    verts.insert(other, true);
+                }
+            }
+        }
+        verts.values().all(|&m| m)
+    }
+
+    /// Splits the triangles of face `dst`'s primary whose vertices all lie
+    /// on edges shared by both faces at their centre: mapped onto `dst`
+    /// they would give a triangle with the same vertices
+    /// (`SplitTrigsOnSharedEdges`).
+    fn split_trigs_on_shared_edges(&self, mesh: &mut Mesh, dst: usize) -> bool {
+        let src = self.identifications.faces.primary(dst);
+        let srcface = self.faces[src].as_ref();
+        let mut on_boundary = vec![0u8; mesh.points().len()];
+        for seg in srcface.boundary(mesh) {
+            for pi in [seg[0], seg[1]] {
+                on_boundary[pi.idx().expect("invalid point")] |= 1;
+            }
+        }
+        for seg in self.faces[dst].boundary(mesh) {
+            for pi in [seg[0], seg[1]] {
+                on_boundary[pi.idx().expect("invalid point")] |= 2;
+            }
+        }
+        let mut split = false;
+        for sei in 0..mesh.surface_elements().len() {
+            let el = mesh.surface_elements()[sei];
+            let fd_surf = mesh.face_descriptor(el.index()).map_or(-1, |fd| fd.surfnr());
+            if el.is_deleted() || el.np() != 3 || fd_surf != src as i32 + 1 {
+                continue;
+            }
+            if (0..3).any(|j| on_boundary[el[j].idx().expect("invalid point")] != 3) {
+                continue;
+            }
+            let pt = |j: usize| *mesh.points()[el[j].idx().expect("invalid point")].point();
+            let mut p = netgen_gprim::point::center3(&pt(0), &pt(1), &pt(2));
+            let gi = srcface.project(&mut p);
+            let pc = mesh.add_point_with(p, 1, PointType::Surface);
+            for i in 0..3 {
+                let mut part = el;
+                part[(i + 2) % 3] = pc;
+                part.geominfo_mut()[(i + 2) % 3] = gi;
+                mesh.add_surface_element(part);
+            }
+            mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).unwrap_or_else(|| unreachable!()).delete();
+            split = true;
+        }
+        split
+    }
+
+    /// Meshes face `dst` by mapping its primary's mesh (`MapSurfaceMesh`):
+    /// boundary points are found among the existing ones, inner points are
+    /// added, the elements inverted if the map reverses the orientation;
+    /// `mapto` records the point map in both directions.
+    fn map_surface_mesh(&self, mesh: &mut Mesh, dst: usize, mapto: &mut HashMap<(PointIndex, usize), PointIndex>) {
+        let src = self.identifications.faces.primary(dst);
+        let (srcface, dstface) = (self.faces[src].as_ref(), self.faces[dst].as_ref());
+        let trafo = self.identifications.faces.primary_to_me(dst);
+        let pidx = |pi: PointIndex| pi.idx().expect("invalid point");
+
+        let np = mesh.points().len();
+        let mut pmap = vec![PointIndex::INVALID; np];
+
+        // the boundary points, mapped, in a search tree
+        let mut is_point_in_tree = vec![false; np];
+        let mut tree = PointTree::new(self.bounding_box);
+        for seg in srcface.boundary(mesh) {
+            for i in 0..2 {
+                let pi = seg[i];
+                if is_point_in_tree[pidx(pi)] {
+                    continue;
+                }
+                let mut p = *mesh.points()[pidx(pi)].point();
+                match &trafo {
+                    Some(t) => p = t.apply(&p),
+                    None => {
+                        let edgenr = mesh.edge_descriptor(seg.index()).expect("edge descriptor").edgenr() - 1;
+                        for &e in dstface.edges() {
+                            if self.identifications.edges.primary(e) as i32 == edgenr {
+                                let edge = &self.edges[e];
+                                if mesh.points()[pidx(pi)].typ() == PointType::Fixed {
+                                    let (vs, ve) = (
+                                        self.vertices[edge.start_vertex()].point(),
+                                        self.vertices[edge.end_vertex()].point(),
+                                    );
+                                    p = if (vs - p).length2() > (ve - p).length2() { ve } else { vs };
+                                } else {
+                                    edge.project_point(&mut p, None);
+                                }
+                            }
+                        }
+                    }
+                }
+                tree.insert(p, pi, -1);
+                is_point_in_tree[pidx(pi)] = true;
+            }
+        }
+
+        let mut uv_values: Vec<Vec<(f64, f64)>> = vec![Vec::new(); np];
+        for seg in dstface.boundary(mesh) {
+            for i in 0..2 {
+                let pi = seg[i];
+                if !pmap[pidx(pi)].is_valid() {
+                    let found = tree.find(*mesh.points()[pidx(pi)].point(), -1);
+                    pmap[pidx(found)] = pi;
+                }
+                let (u, v) = (seg.geominfo(i).u, seg.geominfo(i).v);
+                let vals = &mut uv_values[pidx(pi)];
+                if !vals.iter().any(|&(u1, v1)| (u - u1) * (u - u1) + (v - v1) * (v - v1) < 1e-7) {
+                    vals.push((u, v));
+                }
+            }
+        }
+
+        // None: decide on the first element
+        let mut do_invert: Option<bool> = if trafo.is_none() { Some(true) } else { None };
+
+        for sei in 0..mesh.surface_elements().len() {
+            let sel = mesh.surface_elements()[sei];
+            let fd_surf = mesh.face_descriptor(sel.index()).map_or(-1, |fd| fd.surfnr());
+            if fd_surf != src as i32 + 1 {
+                continue;
+            }
+            let mut sel_new = sel;
+            sel_new.set_index(FaceRegionIndex::from_usize(dst));
+            for i in 0..sel.np() {
+                let pi = sel[i];
+                if !pmap[pidx(pi)].is_valid() {
+                    let mut p = *mesh.points()[pidx(pi)].point();
+                    match &trafo {
+                        Some(t) => p = t.apply(&p),
+                        None => {
+                            dstface.project(&mut p);
+                        }
+                    }
+                    pmap[pidx(pi)] = mesh.add_point_with(p, 1, PointType::Surface);
+                }
+                sel_new[i] = pmap[pidx(pi)];
+                mapto.insert((pi, dst), pmap[pidx(pi)]);
+                mapto.insert((pmap[pidx(pi)], src), pi);
+            }
+            if do_invert.is_none() {
+                let t = trafo.unwrap_or_else(|| unreachable!());
+                let n_src = srcface.normal(mesh.points()[pidx(sel[0])].point(), None);
+                let n_dist = dstface.normal(mesh.points()[pidx(sel_new[0])].point(), None);
+                let normal_matrix = t.matrix().transpose().inverse();
+                do_invert = Some((normal_matrix * n_src) * n_dist < 0.0);
+            }
+            if do_invert == Some(true) {
+                sel_new.invert();
+            }
+
+            let nsel = sel_new.np();
+            for i in 0..nsel {
+                let pi = sel_new[i];
+                if pidx(pi) >= np {
+                    // a new, inner surface point
+                    let mut p = *mesh.points()[pidx(pi)].point();
+                    sel_new.geominfo_mut()[i] = dstface.project(&mut p);
+                    continue;
+                }
+                let uvs = &uv_values[pidx(pi)];
+                if uvs.len() == 1 {
+                    let (u, v) = uvs[0];
+                    sel_new.geominfo_mut()[i] = PointGeomInfo { u, v, ..PointGeomInfo::default() };
+                } else if uvs.len() > 1 {
+                    // several pairs: the one closest to a point next to it
+                    let eps = 1e-3;
+                    let q = |k: usize| mesh.points()[pidx(sel_new[(i + k) % nsel])].point().to_vector();
+                    let mut p = ((1.0 - eps) * q(0) + eps / 2.0 * q(1) + eps / 2.0 * q(2)).to_point();
+                    let gi_p = dstface.project(&mut p);
+                    let mut gi = PointGeomInfo { trignum: gi_p.trignum, ..PointGeomInfo::default() };
+                    let mut min_dist = f64::MAX;
+                    for &(u, v) in uvs {
+                        let d = (gi_p.u - u) * (gi_p.u - u) + (gi_p.v - v) * (gi_p.v - v);
+                        if d < min_dist {
+                            min_dist = d;
+                            gi.u = u;
+                            gi.v = v;
+                        }
+                    }
+                    sel_new.geominfo_mut()[i] = gi;
+                } else {
+                    panic!("MapSurfaceMesh: point {pi:?} of face {dst} has no parameters");
+                }
+            }
+            mesh.add_surface_element(sel_new);
+        }
     }
 
     /// Names the domains after the solids and normalizes the element

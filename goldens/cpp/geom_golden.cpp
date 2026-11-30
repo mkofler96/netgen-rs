@@ -117,7 +117,7 @@ public:
 
 class TBox : public NetgenGeometry {
 public:
-  TBox(double x0, double y0, double z0, double x1, double y1, double z1) {
+  TBox(double x0, double y0, double z0, double x1, double y1, double z1, bool px = false, bool py = false) {
     double xs[2] = {x0, x1}, ys[2] = {y0, y1}, zs[2] = {z0, z1};
     for (int k = 0; k < 2; k++)
       for (int j = 0; j < 2; j++)
@@ -160,13 +160,20 @@ public:
     }
     solids.Append(make_unique<GeometrySolid>());
     bounding_box = Box<3>(Point<3>(x0, y0, z0), Point<3>(x1, y1, z1));
+    // periodic: face 0 (x = x0) onto face 1, face 2 (y = y0) onto face 3
+    if (px)
+      faces[0]->identifications.Append({faces[0].get(), faces[1].get(), Transformation<3>(Vec<3>(x1 - x0, 0, 0)),
+                                        Identifications::PERIODIC, "periodicx"});
+    if (py)
+      faces[2]->identifications.Append({faces[2].get(), faces[3].get(), Transformation<3>(Vec<3>(0, y1 - y0, 0)),
+                                        Identifications::PERIODIC, "periodicy"});
     ProcessIdentifications();
   }
 };
 
 static void RunCase(const std::string &name, double x1, double y1, double z1, double maxh, double grading,
-                    bool quad = false) {
-  auto geo = make_shared<TBox>(0, 0, 0, x1, y1, z1);
+                    bool quad = false, bool px = false, bool py = false) {
+  auto geo = make_shared<TBox>(0, 0, 0, x1, y1, z1, px, py);
   int res = 0;
   for (int stage : {MESHCONST_MESHEDGES, MESHCONST_OPTSURFACE, MESHCONST_OPTVOLUME}) {
     auto mesh = make_shared<Mesh>();
@@ -202,5 +209,7 @@ int main(int argc, char **argv) {
   RunCase("box_graded", 2, 1, 1, 0.2, 0.5);
   RunCase("cube_quad", 1, 1, 1, 0.25, 0.3, true);
   RunCase("box_quad", 2, 1, 0.5, 0.2, 0.3, true);
+  RunCase("cube_px", 1, 1, 1, 0.3, 0.3, false, true);
+  RunCase("box_pxy", 2, 1, 0.7, 0.25, 0.4, false, true, true);
   return 0;
 }

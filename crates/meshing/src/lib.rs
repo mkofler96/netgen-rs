@@ -7,6 +7,7 @@ pub mod basegeom;
 pub mod delaunay;
 pub mod findip;
 pub mod geometry;
+pub mod identify;
 pub mod improve2;
 pub mod improve2gen;
 pub mod improve3;
