@@ -1866,3 +1866,40 @@ pub const MESHCONST_OPTSURFACE: i32 = 4;
 pub const MESHCONST_MESHVOLUME: i32 = 5;
 /// Meshing step: volume optimization (`MESHCONST_OPTVOLUME`).
 pub const MESHCONST_OPTVOLUME: i32 = 6;
+
+impl crate::geometry::RefinementGeometry for NetgenGeometry {
+    fn point_between_edge(
+        &self,
+        p1: &Point3,
+        p2: &Point3,
+        secpoint: f64,
+        edgenr: i32,
+        ap1: &EdgePointGeomInfo,
+        ap2: &EdgePointGeomInfo,
+    ) -> (Point3, EdgePointGeomInfo) {
+        if edgenr > 0 && ((edgenr - 1) as usize) < self.edges.len() {
+            self.edges[(edgenr - 1) as usize].point_between_edge(p1, p2, secpoint, ap1, ap2)
+        } else {
+            let gi =
+                EdgePointGeomInfo { dist: ap1.dist + secpoint * (ap2.dist - ap1.dist), ..EdgePointGeomInfo::default() };
+            (*p1 + secpoint * (*p2 - *p1), gi)
+        }
+    }
+
+    fn update_geom_info(&self, surfnr: i32, p: &Point3, gi: &mut PointGeomInfo) {
+        if surfnr > 0 && surfnr as usize <= self.faces.len() {
+            let face = &self.faces[surfnr as usize - 1];
+            let mut pp = *p;
+            if !face.project_point_gi(&mut pp, gi) {
+                pp = *p;
+                *gi = face.project(&mut pp);
+            }
+        }
+    }
+
+    fn align_geom_info(&self, surfnr: i32, gi1: &mut PointGeomInfo, gi2: &mut PointGeomInfo) {
+        if surfnr > 0 && (surfnr as usize) <= self.faces.len() {
+            self.faces[surfnr as usize - 1].align_geom_info(gi1, gi2);
+        }
+    }
+}

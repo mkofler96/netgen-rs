@@ -140,3 +140,71 @@ fn csg2d_meshes_match_cpp() {
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// Refined, second-order and curved meshes of 2D geometries, as in the
+/// generator.
+#[test]
+fn higher_order_2d_matches_cpp() {
+    use netgen_meshing::curvedelems::{build_curved_elements, CurvedEvaluator};
+    let mut failures = Vec::new();
+    let mut compare = |file: String, actual: &str| {
+        let expected = std::fs::read_to_string(data(&format!("vol/{file}"))).expect("golden file");
+        if expected != actual {
+            let line = expected.lines().zip(actual.lines()).position(|(a, b)| a != b).map_or(0, |l| l + 1);
+            failures.push(format!(
+                "{file}: line {line}\n  C++:  {}\n  Rust: {}",
+                expected.lines().nth(line.saturating_sub(1)).unwrap_or("<end>"),
+                actual.lines().nth(line.saturating_sub(1)).unwrap_or("<end>")
+            ));
+        }
+    };
+    for (name, file, maxh) in
+        [("squarecircle_hi", "squarecircle", 1e10), ("arcs_hi", "arcs", 0.3), ("lense_hi", "lense", 0.3)]
+    {
+        let geo = SplineGeometry2d::load(data(&format!("in2d/{file}.in2d"))).expect("geometry");
+        let make = || {
+            let mut mesh = Mesh::new();
+            let mp = MeshingParameters { maxh, ..MeshingParameters::default() };
+            mesh_from_spline_2d(&geo, &mut mesh, &mp).expect("mesh");
+            mesh
+        };
+        let version = "v6.2";
+        let mut mesh = make();
+        netgen_meshing::refine::refine(&geo, &mut mesh);
+        compare(format!("{name}.ref.vol"), &vol::write(&mesh, version));
+        let mut mesh = make();
+        netgen_meshing::secondorder::make_second_order(&geo, &mut mesh);
+        compare(format!("{name}.so.vol"), &vol::write(&mesh, version));
+        let mut mesh = make();
+        for order in [2, 3] {
+            build_curved_elements(&geo, &mut mesh, order, false);
+            compare(format!("{name}.curved{order}.vol"), &vol::write(&mesh, version));
+            // upstream's Save updates the topology
+            mesh.update_topology();
+            let ev = CurvedEvaluator::new(&mesh);
+            let mut out = String::new();
+            let mut put = |v: f64| {
+                out.push_str(&netgen_mesh::cpp_io::format_general(v, 17, false));
+                out.push(' ');
+            };
+            for i in 0..mesh.segments().len() {
+                for xi in [0.2, 0.7] {
+                    let (x, d) = ev.segment_transformation(i, xi);
+                    (0..3).for_each(|k| put(x[k]));
+                    (0..3).for_each(|k| put(d[k]));
+                    put(f64::NAN);
+                }
+            }
+            for i in 0..mesh.surface_elements().len() {
+                for xi in [[0.2, 0.3], [1.0 / 3.0, 1.0 / 3.0], [0.6, 0.1]] {
+                    let (x, d) = ev.surface_transformation(i, xi);
+                    (0..3).for_each(|k| put(x[k]));
+                    d.iter().flatten().for_each(|&v| put(v));
+                    put(f64::NAN);
+                }
+            }
+            compare(format!("{name}.eval{order}.txt"), &out.replace("nan ", "\n"));
+        }
+    }
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}

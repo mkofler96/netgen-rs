@@ -48,6 +48,68 @@ static void Run(const std::string &name, const std::string &file, double maxh, b
   }
 }
 
+// refined, second order and curved meshes of a 2D geometry
+static void RunHigher(const std::string &name, const std::string &file, double maxh) {
+  auto geo = make_shared<SplineGeometry2d>();
+  geo->Load(indir + "/" + file + ".in2d");
+  auto make = [&]() {
+    auto mesh = make_shared<Mesh>();
+    mesh->SetGeometry(geo);
+    MeshingParameters mp;
+    mp.maxh = maxh;
+    geo->GenerateMesh(mesh, mp);
+    return mesh;
+  };
+  auto save = [&](const std::string &suffix, Mesh &m) {
+    std::ostringstream os;
+    m.Save(os);
+    WriteFile(name + suffix, os.str());
+  };
+  {
+    auto mesh = make();
+    geo->GetRefinement().Refine(*mesh);
+    save(".ref.vol", *mesh);
+  }
+  {
+    auto mesh = make();
+    geo->GetRefinement().MakeSecondOrder(*mesh);
+    save(".so.vol", *mesh);
+  }
+  auto mesh = make();
+  for (int order : {2, 3}) {
+    mesh->BuildCurvedElements(&geo->GetRefinement(), order);
+    save(".curved" + std::to_string(order) + ".vol", *mesh);
+    std::ostringstream ev;
+    char buf[64];
+    auto put = [&](double v) {
+      std::snprintf(buf, sizeof(buf), "%.17g ", v);
+      ev << buf;
+    };
+    auto &ce = mesh->GetCurvedElements();
+    for (int i = 0; i < int(mesh->GetNSeg()); i++)
+      for (double xi : {0.2, 0.7}) {
+        Point<3> x;
+        Vec<3> d;
+        ce.CalcSegmentTransformation(xi, SegmentIndex::FromNr0(i), x, d);
+        for (int k = 0; k < 3; k++) put(x(k));
+        for (int k = 0; k < 3; k++) put(d(k));
+        ev << "\n";
+      }
+    for (int i = 0; i < int(mesh->GetNSE()); i++)
+      for (auto xi : {Point<2>(0.2, 0.3), Point<2>(1.0 / 3, 1.0 / 3), Point<2>(0.6, 0.1)}) {
+        Point<3> x;
+        Mat<3, 2> d;
+        ce.CalcSurfaceTransformation(xi, SurfaceElementIndex::FromNr0(i), x, d);
+        for (int k = 0; k < 3; k++) put(x(k));
+        for (int k = 0; k < 3; k++)
+          for (int l = 0; l < 2; l++) put(d(k, l));
+        ev << "\n";
+      }
+    WriteFile(name + ".eval" + std::to_string(order) + ".txt", ev.str());
+  }
+  std::printf("%s: refined, second order, curved\n", name.c_str());
+}
+
 static void RunCsg(const std::string &name, CSG2d &csg, double maxh) {
   auto geo = csg.GenerateSplineGeometry();
   auto mesh = make_shared<Mesh>();
@@ -98,6 +160,11 @@ int main(int argc, char **argv) {
   Run("lense_del", "lense", 1e10, false, 3, 0.3, true);
   Run("arcs_del", "arcs", 1e10, false, 3, 0.3, true);
   Run("square_del_noopt", "square", 0.2, false, 0, 0.3, true);
+
+  // refinement, second order, curving
+  RunHigher("squarecircle_hi", "squarecircle", 1e10);
+  RunHigher("arcs_hi", "arcs", 0.3);
+  RunHigher("lense_hi", "lense", 0.3);
 
   // 2D constructive solid geometry
   {

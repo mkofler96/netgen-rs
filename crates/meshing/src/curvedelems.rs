@@ -19,7 +19,7 @@ use netgen_mesh::identifications::IdType;
 use netgen_mesh::{EdgePointGeomInfo, ElementType, Mesh, PointGeomInfo, PointIndex};
 
 use crate::basegeom::NetgenGeometry;
-use crate::geometry::SurfaceGeometry;
+use crate::geometry::RefinementGeometry;
 
 fn pidx(pi: PointIndex) -> usize {
     pi.idx().expect("invalid point")
@@ -364,481 +364,471 @@ impl Topo {
 }
 
 impl NetgenGeometry {
-    /// Curves the mesh's elements to order `aorder` on this geometry
-    /// (`BuildCurvedElements(&refinement, aorder, arational)`); the result
-    /// is `mesh.curved`.
+    /// Curves the mesh's elements on this geometry, see
+    /// [`build_curved_elements`].
     pub fn build_curved_elements(&self, mesh: &mut Mesh, aorder: i32, arational: bool) {
-        let mut ce = CurvedElements::new();
-        ce.ishighorder = false;
-        ce.order = aorder;
-        mesh.update_topology();
-        let top = Topo::new(mesh);
-        ce.rational = arational;
-        let rational = arational;
-        let nedges = top.edges.len();
-        let nfaces = top.faces.len();
-        ce.edgeorder = vec![1; nedges];
-        ce.faceorder = vec![1; nfaces];
-        if rational {
-            ce.edgeweight = vec![1.0; nedges];
-        }
-        if aorder <= 1 {
-            if mesh.volume_elements().iter().any(|e| e.typ() == ElementType::Tet10) {
-                ce.ishighorder = true;
-            }
-            mesh.curved = ce;
-            return;
-        }
-        let aorder = if rational { 2 } else { aorder };
+        build_curved_elements(self, mesh, aorder, arational);
+    }
+}
 
-        if mesh.dimension() == 3 {
-            for sel in mesh.surface_elements() {
-                for e in top.element_edges(sel.typ(), sel.pnums()) {
-                    ce.edgeorder[e] = aorder;
-                }
-                ce.faceorder[top.face_of[&Topo::key(sel.vertices())]] = aorder;
-            }
+/// Curves the mesh's elements to order `aorder` on geometry `geo`
+/// (`BuildCurvedElements(&refinement, aorder, arational)`); the result
+/// is `mesh.curved`.
+pub fn build_curved_elements(geo: &dyn RefinementGeometry, mesh: &mut Mesh, aorder: i32, arational: bool) {
+    let mut ce = CurvedElements::new();
+    ce.ishighorder = false;
+    ce.order = aorder;
+    mesh.update_topology();
+    let top = Topo::new(mesh);
+    ce.rational = arational;
+    let rational = arational;
+    let nedges = top.edges.len();
+    let nfaces = top.faces.len();
+    ce.edgeorder = vec![1; nedges];
+    ce.faceorder = vec![1; nfaces];
+    if rational {
+        ce.edgeweight = vec![1.0; nedges];
+    }
+    if aorder <= 1 {
+        if mesh.volume_elements().iter().any(|e| e.typ() == ElementType::Tet10) {
+            ce.ishighorder = true;
         }
-        for seg in mesh.segments() {
-            ce.edgeorder[top.edge(seg[0], seg[1])] = aorder;
-        }
+        mesh.curved = ce;
+        return;
+    }
+    let aorder = if rational { 2 } else { aorder };
 
-        // offset points of boundary layers
-        let mut offset_map: Option<Vec<PointIndex>> = None;
-        let idents = mesh.identifications();
-        for identnr in 1..=idents.max_nr() {
-            if idents.typ(identnr) == IdType::OFFSET_POINT {
-                let tmp = idents.map(identnr, mesh.points().len(), false);
-                match &mut offset_map {
-                    None => offset_map = Some(tmp),
-                    Some(m) => {
-                        for (i, &p) in tmp.iter().enumerate() {
-                            if p.is_valid() {
-                                m[i] = p;
-                            }
+    if mesh.dimension() == 3 {
+        for sel in mesh.surface_elements() {
+            for e in top.element_edges(sel.typ(), sel.pnums()) {
+                ce.edgeorder[e] = aorder;
+            }
+            ce.faceorder[top.face_of[&Topo::key(sel.vertices())]] = aorder;
+        }
+    }
+    for seg in mesh.segments() {
+        ce.edgeorder[top.edge(seg[0], seg[1])] = aorder;
+    }
+
+    // offset points of boundary layers
+    let mut offset_map: Option<Vec<PointIndex>> = None;
+    let idents = mesh.identifications();
+    for identnr in 1..=idents.max_nr() {
+        if idents.typ(identnr) == IdType::OFFSET_POINT {
+            let tmp = idents.map(identnr, mesh.points().len(), false);
+            match &mut offset_map {
+                None => offset_map = Some(tmp),
+                Some(m) => {
+                    for (i, &p) in tmp.iter().enumerate() {
+                        if p.is_valid() {
+                            m[i] = p;
                         }
                     }
                 }
             }
         }
-        let bl_valid =
-            |pi: PointIndex| offset_map.as_ref().is_some_and(|m| pidx(pi) < m.len() && m[pidx(pi)].is_valid());
-        if offset_map.is_some() {
-            for e in 0..nedges {
-                let [p1, p2] = top.edges[e];
-                if bl_valid(p1) || bl_valid(p2) {
-                    ce.edgeorder[e] = ce.edgeorder[e].max(aorder);
+    }
+    let bl_valid = |pi: PointIndex| offset_map.as_ref().is_some_and(|m| pidx(pi) < m.len() && m[pidx(pi)].is_valid());
+    if offset_map.is_some() {
+        for e in 0..nedges {
+            let [p1, p2] = top.edges[e];
+            if bl_valid(p1) || bl_valid(p2) {
+                ce.edgeorder[e] = ce.edgeorder[e].max(aorder);
+            }
+        }
+        for f in 0..nfaces {
+            if top.face_vertices(f).iter().any(|&v| bl_valid(v)) {
+                ce.faceorder[f] = ce.faceorder[f].max(aorder);
+            }
+        }
+    }
+    if rational {
+        ce.edgeorder.iter_mut().for_each(|o| *o = 2);
+        ce.faceorder.iter_mut().for_each(|o| *o = 1);
+    }
+
+    let mut nd = 0;
+    ce.edgecoeffsindex = vec![0; nedges + 1];
+    for i in 0..nedges {
+        ce.edgecoeffsindex[i] = nd;
+        nd += (ce.edgeorder[i] - 1).max(0);
+    }
+    ce.edgecoeffsindex[nedges] = nd;
+    ce.edgecoeffs = vec![Vec3::splat(0.0); nd as usize];
+    nd = 0;
+    ce.facecoeffsindex = vec![0; nfaces + 1];
+    for i in 0..nfaces {
+        ce.facecoeffsindex[i] = nd;
+        let o = ce.faceorder[i];
+        nd += if top.face_is_trig(i) { ((o - 1) * (o - 2) / 2).max(0) } else { ((o - 1) * (o - 1)).max(0) };
+    }
+    ce.facecoeffsindex[nfaces] = nd;
+    ce.facecoeffs = vec![Vec3::splat(0.0); nd as usize];
+
+    let (xi, weight) = compute_gauss_rule((aorder + 4) as usize);
+    let pt = |pi: PointIndex| *mesh.points()[pidx(pi)].point();
+
+    // least squares fit of an edge's bubbles to the points between
+    let fit_edge = |ce: &mut CurvedElements, e: usize, order1: i32, between: &dyn Fn(f64) -> (Point3, Point3)| {
+        let ndof = (order1 - 1).max(0) as usize;
+        let mut shape = vec![0.0; ndof];
+        let mut mat = vec![0.0; ndof * ndof];
+        let mut rhs = vec![0.0; ndof * 3];
+        for j in 0..xi.len() {
+            let (p, pp) = between(xi[j]);
+            let dist = pp - p;
+            calc_edge_shape(order1, 2.0 * xi[j] - 1.0, &mut shape);
+            for k in 0..ndof {
+                for l in 0..ndof {
+                    mat[k * ndof + l] += weight[j] * shape[k] * shape[l];
                 }
             }
-            for f in 0..nfaces {
-                if top.face_vertices(f).iter().any(|&v| bl_valid(v)) {
-                    ce.faceorder[f] = ce.faceorder[f].max(aorder);
+            for k in 0..ndof {
+                for l in 0..3 {
+                    rhs[k * 3 + l] += weight[j] * shape[k] * dist[l];
                 }
             }
         }
-        if rational {
-            ce.edgeorder.iter_mut().for_each(|o| *o = 2);
-            ce.faceorder.iter_mut().for_each(|o| *o = 1);
-        }
-
-        let mut nd = 0;
-        ce.edgecoeffsindex = vec![0; nedges + 1];
-        for i in 0..nedges {
-            ce.edgecoeffsindex[i] = nd;
-            nd += (ce.edgeorder[i] - 1).max(0);
-        }
-        ce.edgecoeffsindex[nedges] = nd;
-        ce.edgecoeffs = vec![Vec3::splat(0.0); nd as usize];
-        nd = 0;
-        ce.facecoeffsindex = vec![0; nfaces + 1];
-        for i in 0..nfaces {
-            ce.facecoeffsindex[i] = nd;
-            let o = ce.faceorder[i];
-            nd += if top.face_is_trig(i) { ((o - 1) * (o - 2) / 2).max(0) } else { ((o - 1) * (o - 1)).max(0) };
-        }
-        ce.facecoeffsindex[nfaces] = nd;
-        ce.facecoeffs = vec![Vec3::splat(0.0); nd as usize];
-
-        let (xi, weight) = compute_gauss_rule((aorder + 4) as usize);
-        let pt = |pi: PointIndex| *mesh.points()[pidx(pi)].point();
-
-        // least squares fit of an edge's bubbles to the points between
-        let fit_edge = |ce: &mut CurvedElements, e: usize, order1: i32, between: &dyn Fn(f64) -> (Point3, Point3)| {
-            let ndof = (order1 - 1).max(0) as usize;
-            let mut shape = vec![0.0; ndof];
-            let mut mat = vec![0.0; ndof * ndof];
-            let mut rhs = vec![0.0; ndof * 3];
-            for j in 0..xi.len() {
-                let (p, pp) = between(xi[j]);
-                let dist = pp - p;
-                calc_edge_shape(order1, 2.0 * xi[j] - 1.0, &mut shape);
-                for k in 0..ndof {
-                    for l in 0..ndof {
-                        mat[k * ndof + l] += weight[j] * shape[k] * shape[l];
-                    }
+        let inv = calc_inverse(&mat, ndof);
+        let first = ce.edgecoeffsindex[e] as usize;
+        for i in 0..ndof {
+            for k in 0..3 {
+                // Mult (inv, rhs, sol)
+                let mut sum = 0.0;
+                for l in 0..ndof {
+                    sum += inv[i * ndof + l] * rhs[l * 3 + k];
                 }
-                for k in 0..ndof {
-                    for l in 0..3 {
-                        rhs[k * 3 + l] += weight[j] * shape[k] * dist[l];
-                    }
-                }
-            }
-            let inv = calc_inverse(&mat, ndof);
-            let first = ce.edgecoeffsindex[e] as usize;
-            for i in 0..ndof {
-                for k in 0..3 {
-                    // Mult (inv, rhs, sol)
-                    let mut sum = 0.0;
-                    for l in 0..ndof {
-                        sum += inv[i * ndof + l] * rhs[l * 3 + k];
-                    }
-                    ce.edgecoeffs[first + i][k] = sum;
-                }
-            }
-        };
-
-        // edges of surface elements, from the faces' PointBetween
-        if mesh.dimension() == 3 || rational {
-            let mut surfnr = vec![-1i32; nedges];
-            let mut gi0 = vec![PointGeomInfo::default(); nedges];
-            let mut gi1 = vec![PointGeomInfo::default(); nedges];
-            for el in mesh.surface_elements() {
-                let edgenrs = top.element_edges(el.typ(), el.pnums());
-                let edges = el.typ().edges();
-                for (i2, &enr) in edgenrs.iter().enumerate() {
-                    surfnr[enr] = mesh.face_descriptor(el.index()).map_or(0, |fd| fd.surfnr());
-                    let (a, b) = (edges[i2][0] as usize, edges[i2][1] as usize);
-                    if el[a] < el[b] {
-                        gi0[enr] = el.geominfo()[a];
-                        gi1[enr] = el.geominfo()[b];
-                    } else {
-                        gi1[enr] = el.geominfo()[a];
-                        gi0[enr] = el.geominfo()[b];
-                    }
-                }
-            }
-            for e in 0..nedges {
-                if surfnr[e] == -1 {
-                    continue;
-                }
-                let [pi1, pi2] = top.edges[e];
-                let swap = pi1 > pi2;
-                let (p1, p2) = (pt(pi1), pt(pi2));
-                let order1 = ce.edgeorder[e];
-                if rational && order1 >= 2 {
-                    // rational second-order edges are not ported
-                    continue;
-                }
-                let between = |x: f64| {
-                    if swap {
-                        (p1 + x * (p2 - p1), self.point_between(&p1, &p2, x, surfnr[e], &gi0[e], &gi1[e]).0)
-                    } else {
-                        (p2 + x * (p1 - p2), self.point_between(&p2, &p1, x, surfnr[e], &gi1[e], &gi0[e]).0)
-                    }
-                };
-                fit_edge(&mut ce, e, order1, &between);
+                ce.edgecoeffs[first + i][k] = sum;
             }
         }
+    };
 
-        // edges of segments, from the edges' PointBetween
-        let mut use_edge = vec![false; nedges];
-        let mut edge_gi0 = vec![EdgePointGeomInfo::default(); nedges];
-        let mut edge_gi1 = vec![EdgePointGeomInfo::default(); nedges];
-        let mut edge_geoedgenr = vec![-1i32; nedges];
-        let mut swap_edge = vec![false; nedges];
-        for seg in mesh.segments() {
-            let e = top.edge(seg[0], seg[1]);
-            use_edge[e] = true;
-            edge_gi0[e] = *seg.epgeominfo(0);
-            edge_gi1[e] = *seg.epgeominfo(1);
-            edge_geoedgenr[e] = mesh.edge_descriptor(seg.index()).expect("edge descriptor").edgenr();
-            swap_edge[e] = seg[0] > seg[1];
+    // edges of surface elements, from the faces' PointBetween
+    if mesh.dimension() == 3 || rational {
+        let mut surfnr = vec![-1i32; nedges];
+        let mut gi0 = vec![PointGeomInfo::default(); nedges];
+        let mut gi1 = vec![PointGeomInfo::default(); nedges];
+        for el in mesh.surface_elements() {
+            let edgenrs = top.element_edges(el.typ(), el.pnums());
+            let edges = el.typ().edges();
+            for (i2, &enr) in edgenrs.iter().enumerate() {
+                surfnr[enr] = mesh.face_descriptor(el.index()).map_or(0, |fd| fd.surfnr());
+                let (a, b) = (edges[i2][0] as usize, edges[i2][1] as usize);
+                if el[a] < el[b] {
+                    gi0[enr] = el.geominfo()[a];
+                    gi1[enr] = el.geominfo()[b];
+                } else {
+                    gi1[enr] = el.geominfo()[a];
+                    gi0[enr] = el.geominfo()[b];
+                }
+            }
         }
         for e in 0..nedges {
-            if !use_edge[e] || rational {
+            if surfnr[e] == -1 {
                 continue;
             }
-            let [mut pi1, mut pi2] = top.edges[e];
-            let swap = swap_edge[e];
-            if swap {
-                std::mem::swap(&mut pi1, &mut pi2);
-            }
+            let [pi1, pi2] = top.edges[e];
+            let swap = pi1 > pi2;
             let (p1, p2) = (pt(pi1), pt(pi2));
             let order1 = ce.edgeorder[e];
-            let edgenr = edge_geoedgenr[e];
-            let pbe = |a: &Point3, b: &Point3, x: f64, g1: &EdgePointGeomInfo, g2: &EdgePointGeomInfo| {
-                if edgenr > 0 && ((edgenr - 1) as usize) < self.edges.len() {
-                    self.edges[(edgenr - 1) as usize].point_between_edge(a, b, x, g1, g2).0
-                } else {
-                    *a + x * (*b - *a)
-                }
-            };
+            if rational && order1 >= 2 {
+                // rational second-order edges are not ported
+                continue;
+            }
             let between = |x: f64| {
                 if swap {
-                    (p1 + x * (p2 - p1), pbe(&p1, &p2, x, &edge_gi0[e], &edge_gi1[e]))
+                    (p1 + x * (p2 - p1), geo.point_between(&p1, &p2, x, surfnr[e], &gi0[e], &gi1[e]).0)
                 } else {
-                    (p2 + x * (p1 - p2), pbe(&p2, &p1, x, &edge_gi1[e], &edge_gi0[e]))
+                    (p2 + x * (p1 - p2), geo.point_between(&p2, &p1, x, surfnr[e], &gi1[e], &gi0[e]).0)
                 }
             };
             fit_edge(&mut ce, e, order1, &between);
         }
+    }
 
-        // faces
-        let mut surfnr = vec![-1i32; nfaces];
-        for i in 0..mesh.surface_elements().len() {
-            let f = top.surface_face(mesh, i);
-            surfnr[f] = mesh.face_descriptor(mesh.surface_elements()[i].index()).map_or(0, |fd| fd.surfnr());
+    // edges of segments, from the edges' PointBetween
+    let mut use_edge = vec![false; nedges];
+    let mut edge_gi0 = vec![EdgePointGeomInfo::default(); nedges];
+    let mut edge_gi1 = vec![EdgePointGeomInfo::default(); nedges];
+    let mut edge_geoedgenr = vec![-1i32; nedges];
+    let mut swap_edge = vec![false; nedges];
+    for seg in mesh.segments() {
+        let e = top.edge(seg[0], seg[1]);
+        use_edge[e] = true;
+        edge_gi0[e] = *seg.epgeominfo(0);
+        edge_gi1[e] = *seg.epgeominfo(1);
+        edge_geoedgenr[e] = mesh.edge_descriptor(seg.index()).expect("edge descriptor").edgenr();
+        swap_edge[e] = seg[0] > seg[1];
+    }
+    for e in 0..nedges {
+        if !use_edge[e] || rational {
+            continue;
         }
-        if mesh.dimension() == 3 {
-            let jac = |al: usize| JacobiRecPol::new(100, al as f64, 2.0);
-            let jac22 = JacobiRecPol::new(100, 2.0, 2.0);
-            for f in 0..nfaces {
-                if surfnr[f] == -1 {
-                    continue;
+        let [mut pi1, mut pi2] = top.edges[e];
+        let swap = swap_edge[e];
+        if swap {
+            std::mem::swap(&mut pi1, &mut pi2);
+        }
+        let (p1, p2) = (pt(pi1), pt(pi2));
+        let order1 = ce.edgeorder[e];
+        let edgenr = edge_geoedgenr[e];
+        let pbe = |a: &Point3, b: &Point3, x: f64, g1: &EdgePointGeomInfo, g2: &EdgePointGeomInfo| {
+            geo.point_between_edge(a, b, x, edgenr, g1, g2).0
+        };
+        let between = |x: f64| {
+            if swap {
+                (p1 + x * (p2 - p1), pbe(&p1, &p2, x, &edge_gi0[e], &edge_gi1[e]))
+            } else {
+                (p2 + x * (p1 - p2), pbe(&p2, &p1, x, &edge_gi1[e], &edge_gi0[e]))
+            }
+        };
+        fit_edge(&mut ce, e, order1, &between);
+    }
+
+    // faces
+    let mut surfnr = vec![-1i32; nfaces];
+    for i in 0..mesh.surface_elements().len() {
+        let f = top.surface_face(mesh, i);
+        surfnr[f] = mesh.face_descriptor(mesh.surface_elements()[i].index()).map_or(0, |fd| fd.surfnr());
+    }
+    if mesh.dimension() == 3 {
+        let jac = |al: usize| JacobiRecPol::new(100, al as f64, 2.0);
+        let jac22 = JacobiRecPol::new(100, 2.0, 2.0);
+        for f in 0..nfaces {
+            if surfnr[f] == -1 {
+                continue;
+            }
+            let is_trig = top.face_is_trig(f);
+            let has_inner = (is_trig && ce.order >= 3) || (!is_trig && ce.order >= 2);
+            if !has_inner {
+                continue;
+            }
+            let verts = top.face_vertices(f);
+            let mut fnums = [0usize, 1, 2, 4];
+            if is_trig {
+                if verts[fnums[0]] > verts[fnums[1]] {
+                    fnums.swap(0, 1);
                 }
-                let is_trig = top.face_is_trig(f);
-                let has_inner = (is_trig && ce.order >= 3) || (!is_trig && ce.order >= 2);
-                if !has_inner {
-                    continue;
+                if verts[fnums[1]] > verts[fnums[2]] {
+                    fnums.swap(1, 2);
                 }
-                let verts = top.face_vertices(f);
-                let mut fnums = [0usize, 1, 2, 4];
-                if is_trig {
-                    if verts[fnums[0]] > verts[fnums[1]] {
-                        fnums.swap(0, 1);
+                if verts[fnums[0]] > verts[fnums[1]] {
+                    fnums.swap(0, 1);
+                }
+            } else {
+                let mut fmin = 0;
+                for j in 1..4 {
+                    if verts[j] < verts[fmin] {
+                        fmin = j;
                     }
-                    if verts[fnums[1]] > verts[fnums[2]] {
-                        fnums.swap(1, 2);
-                    }
-                    if verts[fnums[0]] > verts[fnums[1]] {
-                        fnums.swap(0, 1);
-                    }
+                }
+                fnums = [fmin, (fmin + 1) % 4, (fmin + 2) % 4, (fmin + 3) % 4];
+                if verts[fnums[3]] < verts[fnums[1]] {
+                    fnums.swap(1, 3);
+                }
+            }
+            let order1 = ce.faceorder[f];
+            let ndof =
+                if is_trig { ((order1 - 1) * (order1 - 2) / 2).max(0) } else { ((order1 - 1) * (order1 - 1)).max(0) }
+                    as usize;
+            let mut shape = vec![0.0; ndof.max(1)];
+            let mut dmat = vec![0.0; ndof];
+            let mut rhs = vec![0.0; ndof * 3];
+            let n = xi.len();
+            let mut xia = Vec::with_capacity(n * n);
+            for jx in 0..n {
+                for jy in 0..n {
+                    xia.push(if is_trig { [(1.0 - xi[jy]) * xi[jx], xi[jy]] } else { [xi[jx], xi[jy]] });
+                }
+            }
+            let edgenrs = top.face_edges(mesh, f);
+            let quad_lami =
+                |x: [f64; 2]| [(1.0 - x[0]) * (1.0 - x[1]), x[0] * (1.0 - x[1]), x[0] * x[1], (1.0 - x[0]) * x[1]];
+            let quad_mui =
+                |x: [f64; 2]| [(1.0 - x[0]) + (1.0 - x[1]), x[0] + (1.0 - x[1]), x[0] + x[1], (1.0 - x[0]) + x[1]];
+            let mut xa = Vec::with_capacity(n * n);
+            for x in &xia {
+                let mut pp = Point3::new(0.0, 0.0, 0.0);
+                let (lami, mui) = if is_trig {
+                    ([x[0], x[1], 1.0 - x[0] - x[1], 0.0], [0.0; 4])
                 } else {
-                    let mut fmin = 0;
-                    for j in 1..4 {
-                        if verts[j] < verts[fmin] {
-                            fmin = j;
-                        }
-                    }
-                    fnums = [fmin, (fmin + 1) % 4, (fmin + 2) % 4, (fmin + 3) % 4];
-                    if verts[fnums[3]] < verts[fnums[1]] {
-                        fnums.swap(1, 3);
-                    }
-                }
-                let order1 = ce.faceorder[f];
-                let ndof = if is_trig {
-                    ((order1 - 1) * (order1 - 2) / 2).max(0)
-                } else {
-                    ((order1 - 1) * (order1 - 1)).max(0)
-                } as usize;
-                let mut shape = vec![0.0; ndof.max(1)];
-                let mut dmat = vec![0.0; ndof];
-                let mut rhs = vec![0.0; ndof * 3];
-                let n = xi.len();
-                let mut xia = Vec::with_capacity(n * n);
-                for jx in 0..n {
-                    for jy in 0..n {
-                        xia.push(if is_trig { [(1.0 - xi[jy]) * xi[jx], xi[jy]] } else { [xi[jx], xi[jy]] });
-                    }
-                }
-                let edgenrs = top.face_edges(mesh, f);
-                let quad_lami =
-                    |x: [f64; 2]| [(1.0 - x[0]) * (1.0 - x[1]), x[0] * (1.0 - x[1]), x[0] * x[1], (1.0 - x[0]) * x[1]];
-                let quad_mui =
-                    |x: [f64; 2]| [(1.0 - x[0]) + (1.0 - x[1]), x[0] + (1.0 - x[1]), x[0] + x[1], (1.0 - x[0]) + x[1]];
-                let mut xa = Vec::with_capacity(n * n);
-                for x in &xia {
-                    let mut pp = Point3::new(0.0, 0.0, 0.0);
-                    let (lami, mui) = if is_trig {
-                        ([x[0], x[1], 1.0 - x[0] - x[1], 0.0], [0.0; 4])
-                    } else {
-                        (quad_lami(*x), quad_mui(*x))
-                    };
-                    for k in 0..verts.len() {
-                        pp += lami[k] * pt(verts[k]).to_vector();
-                    }
-                    for &e in &edgenrs {
-                        let eorder = ce.edgeorder[e];
-                        if eorder < 2 {
-                            continue;
-                        }
-                        let first = ce.edgecoeffsindex[e] as usize;
-                        let mut eshape = vec![0.0; (eorder - 1) as usize];
-                        let [mut vi1, mut vi2] = top.edges[e];
-                        if vi1 > vi2 {
-                            std::mem::swap(&mut vi1, &mut vi2);
-                        }
-                        let v1 = verts.iter().position(|&v| v == vi1).expect("edge vertex");
-                        let v2 = verts.iter().position(|&v| v == vi2).expect("edge vertex");
-                        if is_trig {
-                            calc_scaled_edge_shape(eorder, lami[v1] - lami[v2], lami[v1] + lami[v2], &mut eshape);
-                        } else {
-                            calc_edge_shape(eorder, mui[v1] - mui[v2], &mut eshape);
-                            let s = lami[v1] + lami[v2];
-                            eshape.iter_mut().for_each(|v| *v *= s);
-                        }
-                        for (k, es) in eshape.iter().enumerate() {
-                            pp += *es * ce.edgecoeffs[first + k];
-                        }
-                    }
-                    xa.push(pp);
-                }
-                let sei = top.face2surfel(mesh, f);
-                let gface = if surfnr[f] > 0 && (surfnr[f] as usize) <= self.faces.len() {
-                    Some(self.faces[surfnr[f] as usize - 1].as_ref())
-                } else {
-                    None
+                    (quad_lami(*x), quad_mui(*x))
                 };
-                let mut jj = 0;
-                for jx in 0..n {
-                    for jy in 0..n {
-                        let mut pp = xa[jj];
-                        let (lami, wi): ([f64; 4], f64) = if is_trig {
-                            let y = xi[jy];
-                            let x = (1.0 - y) * xi[jx];
-                            ([x, y, 1.0 - x - y, 0.0], weight[jx] * weight[jy] * (1.0 - y))
-                        } else {
-                            (quad_lami(xia[jj]), weight[jx] * weight[jy])
-                        };
-                        match sei {
-                            Some(sei) => {
-                                let sel = &mesh.surface_elements()[sei];
-                                let nv = if is_trig { 3 } else { 4 };
-                                let mut gc: Vec<PointGeomInfo> = sel.geominfo()[..nv].to_vec();
-                                let mut gi = sel.geominfo()[0];
-                                if let Some(gf) = gface {
-                                    for k in 1..nv {
-                                        let (a, b) = gc.split_at_mut(k);
-                                        gf.align_geom_info(&mut a[k - 1], &mut b[0]);
-                                    }
-                                }
-                                if is_trig {
-                                    gi.u =
-                                        lami[fnums[0]] * gc[0].u + lami[fnums[1]] * gc[1].u + lami[fnums[2]] * gc[2].u;
-                                    gi.v =
-                                        lami[fnums[0]] * gc[0].v + lami[fnums[1]] * gc[1].v + lami[fnums[2]] * gc[2].v;
-                                } else {
-                                    gi.u = 0.0;
-                                    gi.v = 0.0;
-                                    for k in 0..4 {
-                                        gi.u += lami[k] * gc[k].u;
-                                        gi.v += lami[k] * gc[k].v;
-                                    }
-                                }
-                                if !self.project_point_gi(surfnr[f], &mut pp, &mut gi) {
-                                    self.project_point(surfnr[f], &mut pp);
-                                }
-                            }
-                            None => {
-                                self.project_point(surfnr[f], &mut pp);
-                            }
-                        }
-                        let mut dist = pp - xa[jj];
-                        if is_trig {
-                            calc_trig_shape(
-                                order1,
-                                lami[fnums[1]] - lami[fnums[0]],
-                                1.0 - lami[fnums[1]] - lami[fnums[0]],
-                                &mut shape,
-                                &jac,
-                            );
-                        } else {
-                            let mui = quad_mui(xia[jj]);
-                            calc_quad_shape(
-                                order1,
-                                mui[fnums[1]] - mui[fnums[0]],
-                                mui[fnums[3]] - mui[fnums[0]],
-                                &mut shape,
-                                &jac22,
-                            );
-                        }
-                        for k in 0..ndof {
-                            dmat[k] += wi * shape[k] * shape[k];
-                        }
-                        dist *= wi;
-                        for k in 0..ndof {
-                            for l in 0..3 {
-                                rhs[k * 3 + l] += shape[k] * dist[l];
-                            }
-                        }
-                        jj += 1;
-                    }
+                for k in 0..verts.len() {
+                    pp += lami[k] * pt(verts[k]).to_vector();
                 }
-                let first = ce.facecoeffsindex[f] as usize;
-                for j in 0..ndof {
-                    for k in 0..3 {
-                        ce.facecoeffs[first + j][k] = rhs[j * 3 + k] / dmat[j];
-                    }
-                }
-            }
-        }
-
-        // boundary layers: offset edges and faces copy their base's curvature
-        if let Some(om) = &offset_map {
-            for e in 0..nedges {
-                let [p1, p2] = top.edges[e];
-                if !bl_valid(p1) || !bl_valid(p2) {
-                    continue;
-                }
-                let (b1, b2) = (om[pidx(p1)], om[pidx(p2)]);
-                if b1 == p1 && b2 == p2 {
-                    continue;
-                }
-                let Some(&base_edge) = top.edge_of.get(&Topo::sorted2(b1, b2)) else { continue };
-                let ndof = ce.edgecoeffsindex[e + 1] - ce.edgecoeffsindex[e];
-                let base_ndof = ce.edgecoeffsindex[base_edge + 1] - ce.edgecoeffsindex[base_edge];
-                if base_ndof == 0 || ndof == 0 {
-                    continue;
-                }
-                let (first, base_first) = (ce.edgecoeffsindex[e] as usize, ce.edgecoeffsindex[base_edge] as usize);
-                let base_len = (pt(b1) - pt(b2)).length();
-                let offset_len = (pt(p1) - pt(p2)).length();
-                let scale = if base_len > 1e-16 { offset_len / base_len } else { 1.0 };
-                for j in 0..ndof.min(base_ndof) as usize {
-                    ce.edgecoeffs[first + j] = scale * ce.edgecoeffs[base_first + j];
-                }
-            }
-            for f in 0..nfaces {
-                let verts = top.face_vertices(f);
-                if !verts.iter().all(|&v| bl_valid(v)) {
-                    continue;
-                }
-                let base_verts: Vec<PointIndex> = verts.iter().map(|&v| om[pidx(v)]).collect();
-                if base_verts == verts {
-                    continue;
-                }
-                let mut base_face = None;
-                for &sei in &top.vert2surfel[pidx(base_verts[0])] {
-                    let bf = top.surface_face(mesh, sei);
-                    let bfverts = top.face_vertices(bf);
-                    if bfverts.len() != verts.len() {
+                for &e in &edgenrs {
+                    let eorder = ce.edgeorder[e];
+                    if eorder < 2 {
                         continue;
                     }
-                    if base_verts.iter().all(|b| bfverts.contains(b)) {
-                        base_face = Some(bf);
-                        break;
+                    let first = ce.edgecoeffsindex[e] as usize;
+                    let mut eshape = vec![0.0; (eorder - 1) as usize];
+                    let [mut vi1, mut vi2] = top.edges[e];
+                    if vi1 > vi2 {
+                        std::mem::swap(&mut vi1, &mut vi2);
+                    }
+                    let v1 = verts.iter().position(|&v| v == vi1).expect("edge vertex");
+                    let v2 = verts.iter().position(|&v| v == vi2).expect("edge vertex");
+                    if is_trig {
+                        calc_scaled_edge_shape(eorder, lami[v1] - lami[v2], lami[v1] + lami[v2], &mut eshape);
+                    } else {
+                        calc_edge_shape(eorder, mui[v1] - mui[v2], &mut eshape);
+                        let s = lami[v1] + lami[v2];
+                        eshape.iter_mut().for_each(|v| *v *= s);
+                    }
+                    for (k, es) in eshape.iter().enumerate() {
+                        pp += *es * ce.edgecoeffs[first + k];
                     }
                 }
-                let Some(base_face) = base_face else { continue };
-                let ndof = ce.facecoeffsindex[f + 1] - ce.facecoeffsindex[f];
-                let base_ndof = ce.facecoeffsindex[base_face + 1] - ce.facecoeffsindex[base_face];
-                if base_ndof == 0 || ndof == 0 {
-                    continue;
+                xa.push(pp);
+            }
+            let sei = top.face2surfel(mesh, f);
+            let mut jj = 0;
+            for jx in 0..n {
+                for jy in 0..n {
+                    let mut pp = xa[jj];
+                    let (lami, wi): ([f64; 4], f64) = if is_trig {
+                        let y = xi[jy];
+                        let x = (1.0 - y) * xi[jx];
+                        ([x, y, 1.0 - x - y, 0.0], weight[jx] * weight[jy] * (1.0 - y))
+                    } else {
+                        (quad_lami(xia[jj]), weight[jx] * weight[jy])
+                    };
+                    match sei {
+                        Some(sei) => {
+                            let sel = &mesh.surface_elements()[sei];
+                            let nv = if is_trig { 3 } else { 4 };
+                            let mut gc: Vec<PointGeomInfo> = sel.geominfo()[..nv].to_vec();
+                            let mut gi = sel.geominfo()[0];
+                            for k in 1..nv {
+                                let (a, b) = gc.split_at_mut(k);
+                                geo.align_geom_info(surfnr[f], &mut a[k - 1], &mut b[0]);
+                            }
+                            if is_trig {
+                                gi.u = lami[fnums[0]] * gc[0].u + lami[fnums[1]] * gc[1].u + lami[fnums[2]] * gc[2].u;
+                                gi.v = lami[fnums[0]] * gc[0].v + lami[fnums[1]] * gc[1].v + lami[fnums[2]] * gc[2].v;
+                            } else {
+                                gi.u = 0.0;
+                                gi.v = 0.0;
+                                for k in 0..4 {
+                                    gi.u += lami[k] * gc[k].u;
+                                    gi.v += lami[k] * gc[k].v;
+                                }
+                            }
+                            if !geo.project_point_gi(surfnr[f], &mut pp, &mut gi) {
+                                geo.project_point(surfnr[f], &mut pp);
+                            }
+                        }
+                        None => {
+                            geo.project_point(surfnr[f], &mut pp);
+                        }
+                    }
+                    let mut dist = pp - xa[jj];
+                    if is_trig {
+                        calc_trig_shape(
+                            order1,
+                            lami[fnums[1]] - lami[fnums[0]],
+                            1.0 - lami[fnums[1]] - lami[fnums[0]],
+                            &mut shape,
+                            &jac,
+                        );
+                    } else {
+                        let mui = quad_mui(xia[jj]);
+                        calc_quad_shape(
+                            order1,
+                            mui[fnums[1]] - mui[fnums[0]],
+                            mui[fnums[3]] - mui[fnums[0]],
+                            &mut shape,
+                            &jac22,
+                        );
+                    }
+                    for k in 0..ndof {
+                        dmat[k] += wi * shape[k] * shape[k];
+                    }
+                    dist *= wi;
+                    for k in 0..ndof {
+                        for l in 0..3 {
+                            rhs[k * 3 + l] += shape[k] * dist[l];
+                        }
+                    }
+                    jj += 1;
                 }
-                let area = |fv: &[PointIndex]| (pt(fv[1]) - pt(fv[0])).cross(&(pt(fv[2]) - pt(fv[0]))).length();
-                let (base_area, offset_area) = (area(&base_verts), area(&verts));
-                let scale = if base_area > 1e-30 { (offset_area / base_area).sqrt() } else { 1.0 };
-                let (first, base_first) = (ce.facecoeffsindex[f] as usize, ce.facecoeffsindex[base_face] as usize);
-                for j in 0..ndof.min(base_ndof) as usize {
-                    ce.facecoeffs[first + j] = scale * ce.facecoeffs[base_first + j];
+            }
+            let first = ce.facecoeffsindex[f] as usize;
+            for j in 0..ndof {
+                for k in 0..3 {
+                    ce.facecoeffs[first + j][k] = rhs[j * 3 + k] / dmat[j];
                 }
             }
         }
-
-        compress_coefficients(&mut ce);
-        ce.ishighorder = ce.order > 1;
-        mesh.curved = ce;
     }
+
+    // boundary layers: offset edges and faces copy their base's curvature
+    if let Some(om) = &offset_map {
+        for e in 0..nedges {
+            let [p1, p2] = top.edges[e];
+            if !bl_valid(p1) || !bl_valid(p2) {
+                continue;
+            }
+            let (b1, b2) = (om[pidx(p1)], om[pidx(p2)]);
+            if b1 == p1 && b2 == p2 {
+                continue;
+            }
+            let Some(&base_edge) = top.edge_of.get(&Topo::sorted2(b1, b2)) else { continue };
+            let ndof = ce.edgecoeffsindex[e + 1] - ce.edgecoeffsindex[e];
+            let base_ndof = ce.edgecoeffsindex[base_edge + 1] - ce.edgecoeffsindex[base_edge];
+            if base_ndof == 0 || ndof == 0 {
+                continue;
+            }
+            let (first, base_first) = (ce.edgecoeffsindex[e] as usize, ce.edgecoeffsindex[base_edge] as usize);
+            let base_len = (pt(b1) - pt(b2)).length();
+            let offset_len = (pt(p1) - pt(p2)).length();
+            let scale = if base_len > 1e-16 { offset_len / base_len } else { 1.0 };
+            for j in 0..ndof.min(base_ndof) as usize {
+                ce.edgecoeffs[first + j] = scale * ce.edgecoeffs[base_first + j];
+            }
+        }
+        for f in 0..nfaces {
+            let verts = top.face_vertices(f);
+            if !verts.iter().all(|&v| bl_valid(v)) {
+                continue;
+            }
+            let base_verts: Vec<PointIndex> = verts.iter().map(|&v| om[pidx(v)]).collect();
+            if base_verts == verts {
+                continue;
+            }
+            let mut base_face = None;
+            for &sei in &top.vert2surfel[pidx(base_verts[0])] {
+                let bf = top.surface_face(mesh, sei);
+                let bfverts = top.face_vertices(bf);
+                if bfverts.len() != verts.len() {
+                    continue;
+                }
+                if base_verts.iter().all(|b| bfverts.contains(b)) {
+                    base_face = Some(bf);
+                    break;
+                }
+            }
+            let Some(base_face) = base_face else { continue };
+            let ndof = ce.facecoeffsindex[f + 1] - ce.facecoeffsindex[f];
+            let base_ndof = ce.facecoeffsindex[base_face + 1] - ce.facecoeffsindex[base_face];
+            if base_ndof == 0 || ndof == 0 {
+                continue;
+            }
+            let area = |fv: &[PointIndex]| (pt(fv[1]) - pt(fv[0])).cross(&(pt(fv[2]) - pt(fv[0]))).length();
+            let (base_area, offset_area) = (area(&base_verts), area(&verts));
+            let scale = if base_area > 1e-30 { (offset_area / base_area).sqrt() } else { 1.0 };
+            let (first, base_first) = (ce.facecoeffsindex[f] as usize, ce.facecoeffsindex[base_face] as usize);
+            for j in 0..ndof.min(base_ndof) as usize {
+                ce.facecoeffs[first + j] = scale * ce.facecoeffs[base_first + j];
+            }
+        }
+    }
+
+    compress_coefficients(&mut ce);
+    ce.ishighorder = ce.order > 1;
+    mesh.curved = ce;
 }
 
 /// Drops the coefficients of straight edges and flat faces

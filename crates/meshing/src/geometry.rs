@@ -4,7 +4,7 @@
 //! implements it per face, numbered from 1 like upstream's `surfind`.
 
 use netgen_gprim::{Point3, Vec3};
-use netgen_mesh::PointGeomInfo;
+use netgen_mesh::{EdgePointGeomInfo, PointGeomInfo};
 
 /// Surface queries of a geometry (`NetgenGeometry`'s face functions).
 pub trait SurfaceGeometry {
@@ -50,4 +50,30 @@ pub trait SurfaceGeometry {
         }
         (newp, newgi)
     }
+}
+
+/// What refinement, second order and curving ask of a geometry
+/// (`NetgenGeometry`'s edge functions and its faces' `UpdateGeomInfo` and
+/// `AlignGeomInfo`).
+pub trait RefinementGeometry: SurfaceGeometry {
+    /// The point at `secpoint` between `p1` and `p2` on geometry edge
+    /// `edgenr` (1-based; others are straight) (`PointBetweenEdge`).
+    fn point_between_edge(
+        &self,
+        p1: &Point3,
+        p2: &Point3,
+        secpoint: f64,
+        edgenr: i32,
+        ap1: &EdgePointGeomInfo,
+        ap2: &EdgePointGeomInfo,
+    ) -> (Point3, EdgePointGeomInfo);
+
+    /// Recomputes the parameters of `p` on face `surfnr` if the geometry has
+    /// that face (`GetFace(surfnr-1).UpdateGeomInfo`).
+    fn update_geom_info(&self, _surfnr: i32, _p: &Point3, _gi: &mut PointGeomInfo) {}
+
+    /// Makes the parameters of two points on face `surfnr` consistent
+    /// across periodic seams, if the geometry has that face
+    /// (`GetFace(surfnr-1).AlignGeomInfo`).
+    fn align_geom_info(&self, _surfnr: i32, _gi1: &mut PointGeomInfo, _gi2: &mut PointGeomInfo) {}
 }

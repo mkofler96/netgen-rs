@@ -17,8 +17,8 @@ mod load;
 
 use netgen_gprim::spline::{GeomPoint2, SplineSeg};
 use netgen_gprim::{Point2, Point3, Vec3};
-use netgen_mesh::PointGeomInfo;
-use netgen_meshing::geometry::SurfaceGeometry;
+use netgen_mesh::{EdgePointGeomInfo, PointGeomInfo};
+use netgen_meshing::geometry::{RefinementGeometry, SurfaceGeometry};
 
 pub use genmesh2d::{mesh_from_spline_2d, MeshFromSpline2dError};
 pub use load::LoadError;
@@ -266,5 +266,36 @@ impl SurfaceGeometry for SplineGeometry2d {
         _gi2: &PointGeomInfo,
     ) -> (Point3, PointGeomInfo) {
         (*p1 + secpoint * (*p2 - *p1), PointGeomInfo { trignum: 1, ..PointGeomInfo::default() })
+    }
+}
+
+impl RefinementGeometry for SplineGeometry2d {
+    /// `PointBetweenEdge`: by the curve parameters `dist` of the end points,
+    /// or, if both are 0 (meshes not made here), by projecting them onto
+    /// lines and rational splines.
+    fn point_between_edge(
+        &self,
+        p1: &Point3,
+        p2: &Point3,
+        secpoint: f64,
+        edgenr: i32,
+        ap1: &EdgePointGeomInfo,
+        ap2: &EdgePointGeomInfo,
+    ) -> (Point3, EdgePointGeomInfo) {
+        if edgenr < 1 || edgenr as usize > self.splines.len() {
+            let gi =
+                EdgePointGeomInfo { dist: ap1.dist + secpoint * (ap2.dist - ap1.dist), ..EdgePointGeomInfo::default() };
+            return (*p1 + secpoint * (*p2 - *p1), gi);
+        }
+        let spline = &self.splines[edgenr as usize - 1].seg;
+        let (t1, t2) = if ap1.dist == 0.0 && ap2.dist == 0.0 {
+            let proj = |p: &Point3| spline.project(Point2::from([p[0], p[1]])).map_or(0.0, |(_, t)| t);
+            (proj(p1), proj(p2))
+        } else {
+            (ap1.dist, ap2.dist)
+        };
+        let newdist = (1.0 - secpoint) * t1 + secpoint * t2;
+        let p2d = spline.point(newdist);
+        (Point3::from([p2d[0], p2d[1], 0.0]), EdgePointGeomInfo { dist: newdist, ..EdgePointGeomInfo::default() })
     }
 }
