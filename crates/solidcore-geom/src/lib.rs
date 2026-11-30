@@ -21,6 +21,7 @@ use std::fmt;
 use netgen_gprim::{BBox, Point3, Vec3};
 use netgen_mesh::{EdgePointGeomInfo, Mesh, PointGeomInfo, Segment};
 use netgen_meshing::basegeom::{
+    UvTriangulation,
     restrict_h_trig, FaceMeshing, GeometryEdge, GeometryFace, GeometryVertex, NetgenGeometry, ShapeProperties,
 };
 use netgen_meshing::params::MeshingParameters;
@@ -180,6 +181,10 @@ impl GeometryEdge for ScEdge {
     fn tangent(&self, s: f64) -> Vec3 {
         self.deriv(s)
     }
+    /// The length of the curve's curvature vector.
+    fn curvature(&self, s: f64) -> f64 {
+        self.curve.jet(self.param(s)).map_or(0.0, |jet| to_ngv(jet.curvature).length())
+    }
     fn properties(&self) -> &ShapeProperties {
         &self.props
     }
@@ -209,6 +214,8 @@ struct ScFace {
     props: ShapeProperties,
     domin: i32,
     domout: i32,
+    /// solidcore's display tessellation of the face, in its parameters
+    triangulation: Option<UvTriangulation>,
 }
 
 impl ScFace {
@@ -247,6 +254,79 @@ impl ScFace {
             nv = n(u + 1e-6 * (cu - u), v + 1e-6 * (cv - v));
         }
         nv.normalized()
+    }
+}
+
+impl ScFace {
+    /// The larger absolute principal curvature at (u, v), from the
+    /// fundamental forms; `None` where the normal is undefined.
+    fn principal_curvature(&self, u: f64, v: f64) -> Option<f64> {
+        let (Some((_, su, sv)), Some((suu, suv, svv))) = (self.surface.derivs(u, v), self.surface.second(u, v)) else {
+            return None;
+        };
+        let (su, sv, suu, suv, svv) = (to_ngv(su), to_ngv(sv), to_ngv(suu), to_ngv(suv), to_ngv(svv));
+        let n = su.cross(&sv);
+        let nl = n.length();
+        if nl < 1e-12 {
+            return None;
+        }
+        let n = (1.0 / nl) * n;
+        let (e, f, g) = (su * su, su * sv, sv * sv);
+        let (l, m, nn) = (suu * n, suv * n, svv * n);
+        let denom = e * g - f * f;
+        if denom <= 0.0 {
+            return None;
+        }
+        let k = (l * nn - m * m) / denom;
+        let h = (e * nn - 2.0 * f * m + g * l) / (2.0 * denom);
+        let disc = (h * h - k).max(0.0).sqrt();
+        Some((h + disc).abs().max((h - disc).abs()))
+    }
+
+    /// The face's triangulation in its own parameters from solidcore's
+    /// tessellation plan: the nodes projected back onto the surface, each
+    /// triangle's parameters on one side of a seam.
+    fn triangulation_from(&self, plan: &solidcore_tess::TessPlan, fp: &solidcore_tess::FacePlan) -> UvTriangulation {
+        let surface = fp.surface.and_then(|i| plan.surfaces.get(i as usize));
+        let uv: Vec<[f64; 2]> = fp
+            .uv
+            .iter()
+            .enumerate()
+            .map(|(k, puv)| {
+                let p = match (fp.fixed.get(k), surface) {
+                    (Some(q), _) => solidcore::Vec3::new(q.x, q.y, q.z),
+                    (None, Some(s)) => s.eval(puv[0], puv[1]).0,
+                    (None, None) => return [f64::NAN; 2],
+                };
+                let uv = self.surface.project(p, None, f64::INFINITY).unwrap_or([f64::NAN; 2]);
+                self.unwrap_uv(uv)
+            })
+            .collect();
+        let mut out = UvTriangulation::default();
+        for t in &fp.triangles {
+            let Some(mut par) = t.iter().map(|&i| uv.get(i as usize).copied()).collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            if par.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+                continue;
+            }
+            for k in 0..2 {
+                if let Some(per) = self.period[k] {
+                    for j in 1..3 {
+                        while par[j][k] - par[0][k] > 0.5 * per {
+                            par[j][k] -= per;
+                        }
+                        while par[0][k] - par[j][k] > 0.5 * per {
+                            par[j][k] += per;
+                        }
+                    }
+                }
+            }
+            let base = out.uv.len();
+            out.uv.extend_from_slice(&par[..3]);
+            out.trigs.push([base, base + 1, base + 2]);
+        }
+        out
     }
 }
 
@@ -440,29 +520,16 @@ impl GeometryFace for ScFace {
     fn bounding_box(&self) -> BBox<3> {
         self.bbox
     }
-    /// The larger absolute principal curvature, from the fundamental forms.
+    /// The larger absolute principal curvature, from the fundamental forms
+    /// (0 where the normal is undefined).
     fn curvature(&self, gi: &PointGeomInfo) -> f64 {
-        let (Some((_, su, sv)), Some((suu, suv, svv))) = (self.surface.derivs(gi.u, gi.v), self.surface.second(gi.u, gi.v))
-        else {
-            return 0.0;
-        };
-        let (su, sv, suu, suv, svv) = (to_ngv(su), to_ngv(sv), to_ngv(suu), to_ngv(suv), to_ngv(svv));
-        let n = su.cross(&sv);
-        let nl = n.length();
-        if nl < 1e-12 {
-            return 0.0;
-        }
-        let n = (1.0 / nl) * n;
-        let (e, f, g) = (su * su, su * sv, sv * sv);
-        let (l, m, nn) = (suu * n, suv * n, svv * n);
-        let denom = e * g - f * f;
-        if denom <= 0.0 {
-            return 0.0;
-        }
-        let k = (l * nn - m * m) / denom;
-        let h = (e * nn - 2.0 * f * m + g * l) / (2.0 * denom);
-        let disc = (h * h - k).max(0.0).sqrt();
-        (h + disc).abs().max((h - disc).abs())
+        self.principal_curvature(gi.u, gi.v).unwrap_or(0.0)
+    }
+    fn curvature_uv(&self, u: f64, v: f64) -> Option<f64> {
+        self.principal_curvature(u, v)
+    }
+    fn uv_triangulation(&self) -> Option<&UvTriangulation> {
+        self.triangulation.as_ref()
     }
     /// Curvature restriction on a 16 x 16 grid of the face's parameter box.
     fn restrict_h(&self, mesh: &mut Mesh, mp: &MeshingParameters) {
@@ -600,6 +667,25 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
         }
     }
 
+    // solidcore's tessellation stands in for OpenCascade's
+    // BRepMesh_IncrementalMesh (relative deflection 0.01, angle 0.5) on
+    // which the mesh-size analysis samples the faces' curvature
+    let size = {
+        let mut b = BBox::<3>::empty();
+        for v in &vertices {
+            b.add(&v.point());
+        }
+        for e in &edges {
+            for k in 0..=8 {
+                b.add(&e.point(k as f64 / 8.0));
+            }
+        }
+        b.diam()
+    };
+    let tess = solidcore_tess::plan(rec, &solidcore_tess::MeshTolerance { chord: 0.01 * size, angle: Some(0.5) }, size)
+        .ok()
+        .map(|(plan, _)| plan);
+
     let mut faces: Vec<Box<dyn GeometryFace>> = Vec::new();
     for (fi, f) in rec.faces.iter().enumerate() {
         let s = solidcore_convert::surface(f.parameters()).map_err(|x| err(format!("face {fi}: {x:?}")))?;
@@ -640,6 +726,7 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
             props: ShapeProperties::default(),
             domin: domin[fi],
             domout: domout[fi],
+            triangulation: None,
         };
         // the surface inside the parameter box, sampled
         let mut bbox = face.bbox;
@@ -649,7 +736,11 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
                 bbox.add(&face.eval_point(u0 + (u1 - u0) * i as f64 / 8.0, v0 + (v1 - v0) * j as f64 / 8.0));
             }
         }
-        faces.push(Box::new(ScFace { bbox, ..face }));
+        let triangulation = tess.as_ref().and_then(|plan| {
+            let fp = plan.faces.iter().find(|fp| fp.face as usize == fi)?;
+            Some(face.triangulation_from(plan, fp))
+        });
+        faces.push(Box::new(ScFace { bbox, triangulation, ..face }));
     }
 
     let mut bounding_box = BBox::<3>::empty();

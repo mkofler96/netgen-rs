@@ -16,6 +16,7 @@ pub mod meshing2;
 pub mod meshing3;
 pub mod meshtool;
 pub mod mini;
+pub mod occmeshsize;
 pub mod params;
 pub mod opti;
 pub mod rule2;

@@ -98,6 +98,31 @@ pub trait GeometryEdge {
     fn is_degenerated(&self, tol: f64) -> bool {
         self.length() < tol
     }
+    /// Is the edge collapsed to a point, like a pole edge
+    /// (`BRep_Tool::Degenerated`)? Used by the OCC mesh-size analysis; never by
+    /// default.
+    fn degenerated(&self) -> bool {
+        false
+    }
+    /// The curvature at `t` (`BRepLProp_CLProps::Curvature`), 0 where the
+    /// tangent is undefined; for the OCC mesh-size analysis. 0 (straight) by
+    /// default.
+    fn curvature(&self, _t: f64) -> f64 {
+        0.0
+    }
+}
+
+/// A coarse triangulation of a face in its parameters, as OpenCascade's
+/// `BRepMesh_IncrementalMesh` leaves it on the face (`Poly_Triangulation`
+/// with its `UVNodes`); the OCC mesh-size analysis samples the face's
+/// curvature on it.
+#[derive(Clone, Debug, Default)]
+pub struct UvTriangulation {
+    /// Parameters of the nodes.
+    pub uv: Vec<[f64; 2]>,
+    /// Node indices of the triangles; a triangle across a seam has its
+    /// parameters on one side.
+    pub trigs: Vec<[usize; 3]>,
 }
 
 /// A geometry face (`GeometryFace`).
@@ -138,6 +163,19 @@ pub trait GeometryFace {
     /// meshing only.
     fn parametric(&self) -> Option<&dyn ParametricSurface> {
         None
+    }
+
+    /// The face's coarse triangulation in its parameters, for the OCC
+    /// mesh-size analysis; `None` (no curvature restriction) by default.
+    fn uv_triangulation(&self) -> Option<&UvTriangulation> {
+        None
+    }
+
+    /// The larger absolute principal curvature at (u, v), `None` where it
+    /// is undefined (`BRepLProp_SLProps::IsCurvatureDefined`); for the OCC
+    /// mesh-size analysis. [`GeometryFace::curvature`] by default.
+    fn curvature_uv(&self, u: f64, v: f64) -> Option<f64> {
+        Some(self.curvature(&PointGeomInfo { trignum: 0, u, v }))
     }
 
     /// Aligns the parameters of two points across a seam or pole
@@ -323,8 +361,8 @@ pub enum FaceMeshing {
     Generic,
     /// `OCCGeometry::MeshFace`: faces with a [`GeometryFace::parametric`]
     /// surface in their parameters (in tangent planes if that fails), with
-    /// bent edges split; and `OCCGeometry::BentEdgeAngle` for the surface
-    /// optimizer.
+    /// bent edges split; `OCCGeometry::BentEdgeAngle` for the surface
+    /// optimizer; and `OCCSetLocalMeshSize` for the mesh size.
     Occ,
 }
 
@@ -395,16 +433,16 @@ impl SurfaceGeometry for NetgenGeometry {
 
 /// `Line` of `Analyse`'s close-edge detection.
 #[derive(Clone, Copy)]
-struct Line {
-    p0: Point3,
-    p1: Point3,
+pub(crate) struct Line {
+    pub(crate) p0: Point3,
+    pub(crate) p1: Point3,
 }
 
 impl Line {
     fn length(&self) -> f64 {
         (self.p1 - self.p0).length()
     }
-    fn dist(&self, other: &Line) -> f64 {
+    pub(crate) fn dist(&self, other: &Line) -> f64 {
         let n: Vec3 = self.p1 - self.p0;
         let q: Vec3 = other.p1 - other.p0;
         let nq = n * q;
@@ -436,7 +474,14 @@ impl NetgenGeometry {
     /// Sets up the mesh size (`Analyse`): global and minimal size, the size
     /// tree over the bounding box, restricted along the edges and by the
     /// faces' curvature, and near close edges.
+    ///
+    /// With [`FaceMeshing::Occ`] it is `OCCGeometry::Analyse` instead
+    /// ([`NetgenGeometry::occ_set_local_mesh_size`]).
     pub fn analyse(&self, mesh: &mut Mesh, mp: &MeshingParameters) {
+        if self.face_meshing == FaceMeshing::Occ {
+            self.occ_set_local_mesh_size(mesh, mp);
+            return;
+        }
         mesh.set_global_h(mp.maxh);
         mesh.set_minimal_h(mp.minh);
         let bb = &self.bounding_box;
