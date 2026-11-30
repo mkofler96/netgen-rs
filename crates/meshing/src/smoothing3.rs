@@ -165,7 +165,13 @@ struct PointFunction<'a> {
 impl PointFunction<'_> {
     fn el_points(&self, ei: ElementIndex, pp: &Point3) -> [Point3; 4] {
         let el = &self.mesh.volume_elements()[ei.idx().expect("invalid element")];
-        std::array::from_fn(|k| if el[k] == self.actpind { *pp } else { *self.mesh.points()[el[k].idx().expect("invalid point")].point() })
+        std::array::from_fn(|k| {
+            if el[k] == self.actpind {
+                *pp
+            } else {
+                *self.mesh.points()[el[k].idx().expect("invalid point")].point()
+            }
+        })
     }
 
     fn value(&self, pp: &Point3) -> f64 {
@@ -283,8 +289,9 @@ pub fn improve_mesh(mesh: &mut Mesh, mp: &MeshingParameters, _goal: OptimizeGoal
         row.sort();
     }
 
-    let (colors, ncolors) =
-        compute_coloring(np, ne, |i| elementsonpoint[i].iter().map(|ei| ei.idx().unwrap_or_else(|| unreachable!())).collect());
+    let (colors, ncolors) = compute_coloring(np, ne, |i| {
+        elementsonpoint[i].iter().map(|ei| ei.idx().unwrap_or_else(|| unreachable!())).collect()
+    });
     let mut color_table: Vec<Vec<PointIndex>> = vec![Vec::new(); ncolors];
     for (i, &c) in colors.iter().enumerate() {
         color_table[c as usize].push(PointIndex::from_usize(i));

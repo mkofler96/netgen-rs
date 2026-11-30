@@ -191,8 +191,7 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
             "smoothing of quads is not ported"
         );
         let np = opt.mesh.points().len();
-        let (colors, ncolors) =
-            compute_coloring(np, nse, |i| elementsonpoint[i].iter().map(|&s| sidx(s)).collect());
+        let (colors, ncolors) = compute_coloring(np, nse, |i| elementsonpoint[i].iter().map(|&s| sidx(s)).collect());
         let mut table = vec![Vec::new(); ncolors];
         for (i, &c) in colors.iter().enumerate() {
             table[c as usize].push(PointIndex::from_usize(i));
@@ -295,7 +294,8 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
                     let el = &mesh.surface_elements()[sidx(sei)];
                     for k in 0..el.np() {
                         if el[k] != pi {
-                            let mut n = geo.normal(ld.surfi, mesh.points()[pidx(el[k])].point(), Some(&el.geominfo()[k]));
+                            let mut n =
+                                geo.normal(ld.surfi, mesh.points()[pidx(el[k])].point(), Some(&el.geominfo()[k]));
                             n.normalize();
                             nbnormals.push(n);
                         }

@@ -14,17 +14,17 @@
 use netgen_gprim::adtree::BoxTree;
 use netgen_gprim::{max2, min2, BBox, Box3d, Point3, Vec3};
 use netgen_mesh::{
-    EdgePointGeomInfo, EdgeRegion, Element0d, FaceRegion, FaceRegionIndex, Mesh, PointGeomInfo, PointIndex,
-    PointType, Segment, SurfaceElementIndex, VertexRegionIndex,
+    EdgePointGeomInfo, EdgeRegion, Element0d, FaceRegion, FaceRegionIndex, Mesh, PointGeomInfo, PointIndex, PointType,
+    Segment, SurfaceElementIndex, VertexRegionIndex,
 };
 
 use crate::geometry::SurfaceGeometry;
-use crate::surfacechart::{ParametricSurface, ProjectType, SurfaceChart};
 use crate::improve2::optimize_surface;
 use crate::meshfunc::{mesh_volume, optimize_volume};
 use crate::meshing2::{Meshing2, Meshing2Result};
 use crate::meshing3::Meshing3Result;
 use crate::params::MeshingParameters;
+use crate::surfacechart::{ParametricSurface, ProjectType, SurfaceChart};
 
 /// Properties of a shape (`ShapeProperties`).
 #[derive(Clone, Debug, PartialEq)]
@@ -194,8 +194,11 @@ pub trait GeometryFace {
         let mut newp = *p1 + secpoint * (*p2 - *p1);
         let (mut g1, mut g2) = (*gi1, *gi2);
         self.align_geom_info(&mut g1, &mut g2);
-        let mut newgi =
-            PointGeomInfo { trignum: gi1.trignum, u: g1.u + secpoint * (g2.u - g1.u), v: g1.v + secpoint * (g2.v - g1.v) };
+        let mut newgi = PointGeomInfo {
+            trignum: gi1.trignum,
+            u: g1.u + secpoint * (g2.u - g1.u),
+            v: g1.v + secpoint * (g2.v - g1.v),
+        };
         if !self.project_point_gi(&mut newp, &mut newgi) {
             newgi = self.project(&mut newp);
         }
@@ -253,7 +256,11 @@ pub fn restrict_h_trig(
     }
 
     if h < longest && depth < 10 {
-        let mid = |a: &PointGeomInfo, b: &PointGeomInfo| PointGeomInfo { trignum: 0, u: 0.5 * (a.u + b.u), v: 0.5 * (a.v + b.v) };
+        let mid = |a: &PointGeomInfo, b: &PointGeomInfo| PointGeomInfo {
+            trignum: 0,
+            u: 0.5 * (a.u + b.u),
+            v: 0.5 * (a.v + b.v),
+        };
         match cutedge {
             0 => {
                 let gi_m = mid(gi1, gi2);
@@ -719,7 +726,8 @@ impl NetgenGeometry {
         let mut meshing = Meshing2::with_chart(Box::new(chart), mp, &Box3d::from_points(bb.pmin(), bb.pmax()));
         let segments = face.boundary(mesh);
         let k1 = k as i32 + 1;
-        let segment_gi = |seg: &Segment, j: usize| PointGeomInfo { trignum: k1, u: seg.geominfo(j).u, v: seg.geominfo(j).v };
+        let segment_gi =
+            |seg: &Segment, j: usize| PointGeomInfo { trignum: k1, u: seg.geominfo(j).u, v: seg.geominfo(j).v };
 
         match projecttype {
             ProjectType::PlaneSpace => {
@@ -794,7 +802,8 @@ impl NetgenGeometry {
                         let gi = face.project(&mut p);
                         let mut mgi = crate::adfront2::MultiPointGeomInfo::default();
                         mgi.add(&gi);
-                        let f = meshing.add_point(*mesh.points()[v].point(), PointIndex::from_usize(v), Some(&mgi), true);
+                        let f =
+                            meshing.add_point(*mesh.points()[v].point(), PointIndex::from_usize(v), Some(&mgi), true);
                         glob2loc[v] = f.nr1();
                         let uv = netgen_gprim::Point2::new(gi.u, gi.v);
                         uv_tree.insert(&uv, &uv, glob2loc[v]);
@@ -837,7 +846,9 @@ impl NetgenGeometry {
 
         if meshing_failed && delete_on_failure {
             for sei in noldsurfel..mesh.surface_elements().len() {
-                mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).unwrap_or_else(|| unreachable!()).delete();
+                mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei))
+                    .unwrap_or_else(|| unreachable!())
+                    .delete();
             }
             mesh.compress();
         }
@@ -926,7 +937,8 @@ impl NetgenGeometry {
                     let n1 = gface.normal(&pt(mesh, el[i]), Some(&g1)).normalized();
                     let n2 = gface.normal(&pt(mesh, el[j]), Some(&g2)).normalized();
                     let nm = gface.normal(&pm, Some(&gm)).normalized();
-                    let turn = netgen_gprim::math::acos((n1 * nm).clamp(-1.0, 1.0)) + netgen_gprim::math::acos((nm * n2).clamp(-1.0, 1.0));
+                    let turn = netgen_gprim::math::acos((n1 * nm).clamp(-1.0, 1.0))
+                        + netgen_gprim::math::acos((nm * n2).clamp(-1.0, 1.0));
                     // straight also for a NaN turn, like upstream's !(turn >= maxturn)
                     if turn.partial_cmp(&maxturn).is_none_or(|o| o == std::cmp::Ordering::Less) {
                         straight.insert(e);
@@ -974,7 +986,10 @@ impl NetgenGeometry {
                             let el2 = &mesh.surface_elements()[sej.idx().expect("invalid element")];
                             let q = [pt(mesh, el2[0]), pt(mesh, el2[1]), pt(mesh, el2[2])];
                             overlap = overlap
-                                || netgen_gprim::geomtest3d::intersect_triangle_triangle([&mkp, &pa, &pb], [&q[0], &q[1], &q[2]]);
+                                || netgen_gprim::geomtest3d::intersect_triangle_triangle(
+                                    [&mkp, &pa, &pb],
+                                    [&q[0], &q[1], &q[2]],
+                                );
                             overlap
                         });
                     }
@@ -1016,7 +1031,12 @@ impl NetgenGeometry {
                     continue;
                 }
                 let mut kids: Vec<([PointIndex; 3], [PointGeomInfo; 3])> = Vec::new();
-                let mut add = |a: PointIndex, ga: PointGeomInfo, b: PointIndex, gb: PointGeomInfo, c: PointIndex, gc: PointGeomInfo| {
+                let mut add = |a: PointIndex,
+                               ga: PointGeomInfo,
+                               b: PointIndex,
+                               gb: PointGeomInfo,
+                               c: PointIndex,
+                               gc: PointGeomInfo| {
                     kids.push(([a, b, c], [ga, gb, gc]));
                 };
                 if nm == 3 {
@@ -1025,19 +1045,33 @@ impl NetgenGeometry {
                     add(v[2], g[2], m[2], gm[2], m[1], gm[1]);
                     add(m[0], gm[0], m[1], gm[1], m[2], gm[2]);
                 } else if nm == 1 {
-                    let i = if has[0] { 0 } else if has[1] { 1 } else { 2 };
+                    let i = if has[0] {
+                        0
+                    } else if has[1] {
+                        1
+                    } else {
+                        2
+                    };
                     let (j, l) = ((i + 1) % 3, (i + 2) % 3);
                     add(v[i], g[i], m[i], gm[i], v[l], g[l]);
                     add(m[i], gm[i], v[j], g[j], v[l], g[l]);
                 } else {
-                    let i = if !has[0] { 1 } else if !has[1] { 2 } else { 0 };
+                    let i = if !has[0] {
+                        1
+                    } else if !has[1] {
+                        2
+                    } else {
+                        0
+                    };
                     let (j, l) = ((i + 1) % 3, (i + 2) % 3);
                     add(m[i], gm[i], v[j], g[j], m[j], gm[j]);
                     add(v[i], g[i], m[i], gm[i], v[l], g[l]);
                     add(m[i], gm[i], m[j], gm[j], v[l], g[l]);
                 }
                 {
-                    let r = mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).unwrap_or_else(|| unreachable!());
+                    let r = mesh
+                        .surface_element_mut(SurfaceElementIndex::from_usize(sei))
+                        .unwrap_or_else(|| unreachable!());
                     for q in 0..3 {
                         r[q] = kids[0].0[q];
                         r.geominfo_mut()[q] = kids[0].1[q];

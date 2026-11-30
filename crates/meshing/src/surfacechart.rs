@@ -125,7 +125,8 @@ impl Meshing2Chart for SurfaceChart<'_> {
                 self.nmid = self.ez;
             }
             ProjectType::ParameterSpace => {
-                let out = |gi: &PointGeomInfo| gi.u < self.umin || gi.u > self.umax || gi.v < self.vmin || gi.v > self.vmax;
+                let out =
+                    |gi: &PointGeomInfo| gi.u < self.umin || gi.u > self.umax || gi.v < self.vmin || gi.v > self.vmax;
                 if out(geominfo1) || out(geominfo2) {
                     return Err(ChartError);
                 }

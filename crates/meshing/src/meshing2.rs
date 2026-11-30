@@ -7,15 +7,15 @@
 //!
 //! The port is upstream's base class: the chart is the whole face and the
 //! local plane comes from the geometry's normals; derived classes' charts
-//! plug in through [`Meshing2Chart`]. Not ported yet: quad meshing
-//! (`mp.quad`, it needs `Element2d::CalcJacobianBadness`) and the other
-//! virtual functions of derived classes (`BelongsToActiveChart`,
-//! `GetChartBoundary`, ...).
+//! plug in through [`Meshing2Chart`]. With `mp.quad` it meshes with the
+//! quad rules, rating the candidates by their Jacobian badness. Not ported
+//! yet: the other virtual functions of derived classes
+//! (`BelongsToActiveChart`, `GetChartBoundary`, ...).
 
 use netgen_gprim::geomtest3d::local_coordinates;
 use netgen_gprim::point::center2;
-use netgen_gprim::{dist, dist2, max2, BoxTree, Box3d, Point2, Point3, Vec2, Vec3};
 use netgen_gprim::point::cw;
+use netgen_gprim::{dist, dist2, max2, Box3d, BoxTree, Point2, Point3, Vec2, Vec3};
 use netgen_mesh::{
     Element2d, ElementType, FaceRegionIndex, Mesh, PointGeomInfo, PointIndex, PointType, SurfaceElementIndex,
 };
@@ -63,6 +63,18 @@ fn calc_element_badness(points: &[Point2], elem: &LocalElement) -> f64 {
         return 1e8;
     }
     10.0 * (c * cir * cir / area - 1.0) + 1.0 / l12 + l12 + 1.0 / l13 + l13 + 1.0 / l23 + l23 - 6.0
+}
+
+/// The Jacobian badness of a local triangle or quad (`CalcJacobianBadness`
+/// of `ruler2.cpp`, through `Element2d::CalcJacobianBadness`).
+fn calc_jacobian_badness(elem: &LocalElement, points: &[Point2]) -> f64 {
+    let pts: Vec<[f64; 2]> = (0..elem.np())
+        .map(|j| {
+            let p = points[lpi(elem[j])];
+            [p[0], p[1]]
+        })
+        .collect();
+    netgen_mesh::jacobian_badness_2d(&pts)
 }
 
 /// The chart failed for the current base line: upstream's
@@ -158,24 +170,19 @@ pub struct Meshing2<'g> {
 }
 
 impl<'g> Meshing2<'g> {
-    /// A mesher for points in `bbox` with the built-in triangle rules
-    /// (`Meshing2(geo, mp, boundingbox)`).
-    ///
-    /// # Panics
-    ///
-    /// For `mp.quad`, which is not ported yet.
+    /// A mesher for points in `bbox` with the built-in triangle rules, or
+    /// the quad rules for `mp.quad` (`Meshing2(geo, mp, boundingbox)`).
     pub fn new(geo: &'g dyn SurfaceGeometry, mp: &MeshingParameters, bbox: &Box3d) -> Self {
         Self::with_chart(Box::new(TangentPlaneChart::new(geo)), mp, bbox)
     }
 
     /// A mesher with its own chart (a derived class upstream).
-    ///
-    /// # Panics
-    ///
-    /// For `mp.quad`, which is not ported yet.
     pub fn with_chart(chart: Box<dyn Meshing2Chart + 'g>, mp: &MeshingParameters, bbox: &Box3d) -> Self {
-        assert!(!mp.quad, "quad surface meshing is not ported yet");
-        let rules = load_rules2(builtin::TRIARULES).expect("built-in triangle rules");
+        let rules = if mp.quad {
+            load_rules2(builtin::QUADRULES).expect("built-in quad rules")
+        } else {
+            load_rules2(builtin::TRIARULES).expect("built-in triangle rules")
+        };
         Self {
             adfront: AdFront2::new(bbox),
             glob2front: Vec::new(),
@@ -365,7 +372,8 @@ impl<'g> Meshing2<'g> {
                     let rule = &self.rules[ri - 1];
                     ok = false;
                     let ln = rule.lnearness(nlok);
-                    let maxline = if (ln as usize) < MAX_NEARNESS { lnearness_class[ln as usize] } else { maxlegalline };
+                    let maxline =
+                        if (ln as usize) < MAX_NEARNESS { lnearness_class[ln as usize] } else { maxlegalline };
                     while !ok && lmap[nlok - 1] < maxline {
                         lmap[nlok - 1] += 1;
                         let locli = lmap[nlok - 1];
@@ -622,8 +630,7 @@ impl<'g> Meshing2<'g> {
         }
         let mut elerr = 0.0;
         for el in elements.iter() {
-            debug_assert!(!mp.quad);
-            let hf = calc_element_badness(lpoints, el);
+            let hf = if mp.quad { calc_jacobian_badness(el, lpoints) * 5.0 } else { calc_element_badness(lpoints, el) };
             if hf > elerr {
                 elerr = hf;
             }
@@ -932,7 +939,8 @@ impl<'g> Meshing2<'g> {
                         let ntrig = if el.np() == 3 { 1 } else { 2 };
                         let mp_ = |i: usize| *mesh.points()[el[i].idx().expect("invalid point")].point();
                         for jl in 1..=ntrig {
-                            let (tp1, tp2, tp3) = if jl == 1 { (mp_(0), mp_(1), mp_(2)) } else { (mp_(0), mp_(2), mp_(3)) };
+                            let (tp1, tp2, tp3) =
+                                if jl == 1 { (mp_(0), mp_(1), mp_(2)) } else { (mp_(0), mp_(2), mp_(3)) };
                             // BelongsToActiveChart is always true for the base class
                             let e1: Vec3 = tp2 - tp1;
                             let e2: Vec3 = tp3 - tp1;

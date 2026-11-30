@@ -166,9 +166,18 @@ fn optimization_matches_cpp() {
                 std::fs::read_to_string(input.with_file_name(format!("{name}.{src}{suffix}"))).expect("golden file")
             };
             let source = read(".vol");
-            for op in
-                ["combine", "split", "split2", "swap", "swap2", "smooth", "jacobian", "jacobianworst", "optvol", "optvolj"]
-            {
+            for op in [
+                "combine",
+                "split",
+                "split2",
+                "swap",
+                "swap2",
+                "smooth",
+                "jacobian",
+                "jacobianworst",
+                "optvol",
+                "optvolj",
+            ] {
                 let expected = read(&format!(".{op}.vol"));
                 let mut mesh = Mesh::from_vol_str(&source).expect("volume mesh");
                 mesh.calc_local_h(0.3, 1);
@@ -241,9 +250,11 @@ fn mesh_volume_matches_cpp() {
         if code(res) != expected_code {
             failures.push(format!("{base}: result {} vs C++ {expected_code}", code(res)));
         }
-        for (suffix, stage) in
-            [(".vol3d.vol", "MeshVolume"), (".vol3dopt.vol", "OptimizeVolume"), (".vol3djac.vol", "ImproveMeshJacobian")]
-        {
+        for (suffix, stage) in [
+            (".vol3d.vol", "MeshVolume"),
+            (".vol3dopt.vol", "OptimizeVolume"),
+            (".vol3djac.vol", "ImproveMeshJacobian"),
+        ] {
             match stage {
                 "OptimizeVolume" => optimize_volume(&mp, &mut mesh),
                 "ImproveMeshJacobian" => improve_mesh_jacobian(&mut mesh, &mp, OptimizeGoal::Quality),

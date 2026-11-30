@@ -1223,7 +1223,9 @@ impl<'a> MeshOptimize3d<'a> {
             let mut el32 = el_of(pi2, pi3, pi5, pi4);
             let mut el33 = el_of(pi3, pi1, pi5, pi4);
             let pts = self.mesh.points();
-            let mut bad2 = calc_bad(pts, &el31, 0.0, self.mp) + calc_bad(pts, &el32, 0.0, self.mp) + calc_bad(pts, &el33, 0.0, self.mp);
+            let mut bad2 = calc_bad(pts, &el31, 0.0, self.mp)
+                + calc_bad(pts, &el32, 0.0, self.mp)
+                + calc_bad(pts, &el33, 0.0, self.mp);
             el31.touch();
             el32.touch();
             el33.touch();

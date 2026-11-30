@@ -51,6 +51,11 @@ fn data(name: &str) -> PathBuf {
 
 /// Loads `<name>.vol` and meshes it like the generator's `MeshFace`.
 fn mesh_face(name: &str, maxh: f64) -> (Mesh, Meshing2Result) {
+    mesh_face_q(name, maxh, false)
+}
+
+/// [`mesh_face`], with quads for `quad` (`mp.quad`).
+fn mesh_face_q(name: &str, maxh: f64, quad: bool) -> (Mesh, Meshing2Result) {
     let text = std::fs::read_to_string(data(&format!("{name}.vol"))).expect("golden file");
     let mut mesh = Mesh::from_vol_str(&text).expect("boundary mesh");
     let (mut pmin, mut pmax) = mesh.get_box(-1);
@@ -64,7 +69,7 @@ fn mesh_face(name: &str, maxh: f64) -> (Mesh, Meshing2Result) {
         let (a, b) = (pt(&mesh, s[0]), pt(&mesh, s[1]));
         mesh.restrict_local_h(center2(&a, &b), dist(&a, &b), 1);
     }
-    let mp = MeshingParameters::default();
+    let mp = MeshingParameters { quad, ..MeshingParameters::default() };
     let mut meshing = Meshing2::new(&Plane, &mp, &Box3d::from_points(&pmin, &pmax));
     for i in 0..mesh.points().len() {
         meshing.add_point(*mesh.points()[i].point(), PointIndex::from_usize(i), None, true);
@@ -145,6 +150,23 @@ fn surface_optimization_matches_cpp() {
         optimize_surface(&mut mesh, &Plane, &MeshingParameters::default());
         let expected = std::fs::read_to_string(data(&format!("{name}.opt.vol"))).expect("golden file");
         compare(&format!("{name} OptimizeSurface"), &expected, &mesh, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// Quad-dominated meshing (`mp.quad`).
+#[test]
+fn quad_meshing_matches_cpp() {
+    let mut failures = Vec::new();
+    for (name, maxh) in CASES {
+        let read = |suffix: &str| std::fs::read_to_string(data(&format!("{name}{suffix}"))).expect("golden file");
+        let (mesh, res) = mesh_face_q(name, maxh, true);
+        let expected_code: i32 = read(".quad.txt").trim().parse().expect("code");
+        let code = if res == Meshing2Result::Ok { 0 } else { 1 };
+        if code != expected_code {
+            failures.push(format!("{name}: result {code} vs C++ {expected_code}"));
+        }
+        compare(&format!("{name} quad"), &read(".quad.out.vol"), &mesh, &mut failures);
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }

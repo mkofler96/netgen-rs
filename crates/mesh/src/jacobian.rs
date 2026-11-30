@@ -214,7 +214,8 @@ impl Element {
                     let jm1 = if j > 1 { j - 1 } else { 3 };
                     let jp1 = if j < 3 { j + 1 } else { 1 };
                     ddet[k - 1] += get(&dtrans, k, j)
-                        * (get(&trans, km1, jm1) * get(&trans, kp1, jp1) - get(&trans, km1, jp1) * get(&trans, kp1, jm1));
+                        * (get(&trans, km1, jm1) * get(&trans, kp1, jp1)
+                            - get(&trans, km1, jp1) * get(&trans, kp1, jm1));
                 }
             }
 
@@ -233,4 +234,62 @@ impl Element {
         grad *= 1.0 / nip;
         (err, grad)
     }
+}
+
+/// The integration points of a triangle or quad (`Element2d::GetNIP`,
+/// `GetIntegrationPoint`), by point count.
+fn integration_points_2d(np: usize) -> &'static [[f64; 2]] {
+    const TRIG: [[f64; 2]; 1] = [[1.0 / 3.0, 1.0 / 3.0]];
+    const QUAD: [[f64; 2]; 4] = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+    match np {
+        3 => &TRIG,
+        4 => &QUAD,
+        _ => &[],
+    }
+}
+
+/// The shape derivatives of a triangle or quad at `p`
+/// (`Element2d::GetDShape`), `dshape[j][k]` shape `j` by coordinate `k`.
+fn dshape_2d(np: usize, p: &[f64; 2]) -> Vec<[f64; 2]> {
+    match np {
+        3 => vec![[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]],
+        4 => vec![[-(1.0 - p[1]), -(1.0 - p[0])], [1.0 - p[1], -p[0]], [p[1], p[0]], [-p[1], 1.0 - p[0]]],
+        _ => Vec::new(),
+    }
+}
+
+/// The Jacobian badness of the plane triangle or quad with the corners
+/// `pts` (`Element2d::CalcJacobianBadness`): the mean over the integration
+/// points of `(|J|_F / 2)^2 / det J`, 1 for a square or an equilateral
+/// triangle, `1e12` where inverted.
+pub fn jacobian_badness_2d(pts: &[[f64; 2]]) -> f64 {
+    let np = pts.len();
+    let ips = integration_points_2d(np);
+    let mut err = 0.0;
+    for ip in ips {
+        let ds = dshape_2d(np, ip);
+        // CalcABt (pmat, dshape, trans)
+        let mut trans = [0.0; 4];
+        for i in 0..2 {
+            for j in 0..2 {
+                let mut sum = 0.0;
+                for k in 0..np {
+                    sum += pts[k][i] * ds[k][j];
+                }
+                trans[2 * i + j] = sum;
+            }
+        }
+        let mut frob = 0.0;
+        for x in &trans {
+            frob += x * x;
+        }
+        let frob = frob.sqrt() / 2.0;
+        let det = trans[0] * trans[3] - trans[1] * trans[2];
+        if det <= 0.0 {
+            err += 1e12;
+        } else {
+            err += frob * frob / det;
+        }
+    }
+    err / ips.len() as f64
 }

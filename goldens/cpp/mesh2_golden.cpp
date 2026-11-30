@@ -80,7 +80,7 @@ struct Loop {
 
 // Loads <name>.vol and meshes it as described above; the mesh gets the plane
 // geometry, for the optimizers.
-static int MeshFace(const std::string &name, Mesh &mesh, double maxh) {
+static int MeshFace(const std::string &name, Mesh &mesh, double maxh, bool quad = false) {
   {
     std::ifstream f(outdir + "/" + name + ".vol");
     mesh.Load(f);
@@ -98,6 +98,7 @@ static int MeshFace(const std::string &name, Mesh &mesh, double maxh) {
     mesh.RestrictLocalH(Center(mesh[seg[0]], mesh[seg[1]]), Dist(mesh[seg[0]], mesh[seg[1]]));
 
   MeshingParameters mp;
+  mp.quad = quad;
   Meshing2 meshing(*geo, mp, Box<3>(pmin, pmax));
   for (PointIndex pi : mesh.Points().Range()) meshing.AddPoint(mesh[pi], pi);
   PointGeomInfo gi;
@@ -172,6 +173,44 @@ static void RunCase(const std::string &name, const std::vector<Loop> &loops, dou
     MeshingParameters mp;
     mesh.GetGeometry()->OptimizeSurface(mesh, mp);
     WriteFile(name + ".opt.vol", SaveString(mesh));
+  }
+
+  // the same with mp.quad: quad-dominated meshing, each optimization step
+  // and OptimizeSurface on it
+  {
+    Mesh mesh;
+    int res = MeshFace(name, mesh, maxh, true);
+    WriteFile(name + ".quad.out.vol", SaveString(mesh));
+    WriteFile(name + ".quad.txt", std::to_string(res) + "\n");
+    int nq = 0;
+    for (auto sel : mesh.SurfaceElements()) nq += sel.GetNP() == 4;
+    std::printf("%s quad: %d points, %d elements (%d quads), result %d\n", name.c_str(), int(mesh.GetNP()),
+                int(mesh.GetNSE()), nq, res);
+  }
+  for (char op : std::string("sSmc")) {
+    Mesh mesh;
+    MeshFace(name, mesh, maxh, true);
+    MeshingParameters mp;
+    mp.quad = true;
+    MeshOptimize2d opt(mesh);
+    opt.SetFaceIndex(FaceRegionIndex::FromNr1(1));
+    opt.SetMetricWeight(mp.elsizeweight);
+    switch (op) {
+    case 's': opt.EdgeSwapping(0); break;
+    case 'S': opt.EdgeSwapping(1); break;
+    case 'm': opt.ImproveMesh(mp); break;
+    case 'c': opt.CombineImprove(); break;
+    }
+    mesh.Compress();
+    WriteFile(name + ".quad." + opname.at(op) + ".vol", SaveString(mesh));
+  }
+  {
+    Mesh mesh;
+    MeshFace(name, mesh, maxh, true);
+    MeshingParameters mp;
+    mp.quad = true;
+    mesh.GetGeometry()->OptimizeSurface(mesh, mp);
+    WriteFile(name + ".quad.opt.vol", SaveString(mesh));
   }
 }
 

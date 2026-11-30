@@ -359,7 +359,8 @@ impl NetRule {
                 break;
             }
         }
-        r.lnearness = (1..=r.noldl).map(|i| pnearness[pt(r.point_nr(i, 1))] + pnearness[pt(r.point_nr(i, 2))]).collect();
+        r.lnearness =
+            (1..=r.noldl).map(|i| pnearness[pt(r.point_nr(i, 1))] + pnearness[pt(r.point_nr(i, 2))]).collect();
 
         for i in 0..10 {
             let lam1 = 1.0 / (i + 1) as f64;
@@ -367,11 +368,13 @@ impl NetRule {
             let mut mati = DenseMatrix::new(h, w);
             for j in 0..h {
                 for k in 0..w {
-                    *mati.at_mut(j, k) = lam1 * r.oldutofreearea.at(j, k) + (1.0 - lam1) * r.oldutofreearealimit.at(j, k);
+                    *mati.at_mut(j, k) =
+                        lam1 * r.oldutofreearea.at(j, k) + (1.0 - lam1) * r.oldutofreearealimit.at(j, k);
                 }
             }
             r.oldutofreearea_i.push(mati);
-            r.freezone_i.push((0..nfz).map(|j| r.freezonelimit[j] + (r.freezone[j] - r.freezonelimit[j]) * lam1).collect());
+            r.freezone_i
+                .push((0..nfz).map(|j| r.freezonelimit[j] + (r.freezone[j] - r.freezonelimit[j]) * lam1).collect());
         }
         Ok(r)
     }

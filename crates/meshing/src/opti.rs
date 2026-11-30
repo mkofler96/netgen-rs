@@ -289,7 +289,24 @@ pub fn bfgs(x: &mut [f64], fun: &impl MinFunction, par: &OptiParameters, eps: f6
         y.copy_from_slice(&g);
         let fold = f;
         let mut alphahat = 1.0;
-        ifail = lines(x, &mut xneu, &p, &mut f, &mut g, fun, par, &mut alphahat, fmin, mu1, sigma, xi1, xi2, tau, tau1, tau2);
+        ifail = lines(
+            x,
+            &mut xneu,
+            &p,
+            &mut f,
+            &mut g,
+            fun,
+            par,
+            &mut alphahat,
+            fmin,
+            mu1,
+            sigma,
+            xi1,
+            xi2,
+            tau,
+            tau1,
+            tau2,
+        );
 
         for i in 0..n {
             // `1 * xneu + (-1) * x`, which is exactly `xneu - x`

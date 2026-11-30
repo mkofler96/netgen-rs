@@ -469,7 +469,14 @@ impl<'a> MeshOptimize2d<'a> {
         let mut illegal2 = 0;
         for &sei in hasonepi.iter().chain(hasbothpi.iter()) {
             let el = &self.mesh.surface_elements()[sidx(sei)];
-            bad1 += calc_triangle_badness_n(&p(self.mesh, el[0]), &p(self.mesh, el[1]), &p(self.mesh, el[2]), &nv, mw, loch);
+            bad1 += calc_triangle_badness_n(
+                &p(self.mesh, el[0]),
+                &p(self.mesh, el[1]),
+                &p(self.mesh, el[2]),
+                &nv,
+                mw,
+                loch,
+            );
             illegal1 += 1 - i32::from(self.mesh.legal_trig(el));
         }
         let hb0 = &self.mesh.surface_elements()[sidx(hasbothpi[0])];
@@ -508,7 +515,8 @@ impl<'a> MeshOptimize2d<'a> {
                 for l in 0..3 {
                     if el[l] == pi1 {
                         for m in 0..3 {
-                            let lim = if self.maxbend_cos < nv * elnormals[m] { self.maxbend_cos } else { nv * elnormals[m] };
+                            let lim =
+                                if self.maxbend_cos < nv * elnormals[m] { self.maxbend_cos } else { nv * elnormals[m] };
                             if m != l && elnormals[l] * elnormals[m] < lim {
                                 bad2 += 1e10;
                             }
@@ -681,7 +689,8 @@ impl<'a> MeshOptimize2d<'a> {
             let mut edge = [PointIndex::INVALID; 2];
             let mut edge_len = 0.0;
             let (mut pi1, mut pi2, mut pi3) = (PointIndex::INVALID, PointIndex::INVALID, PointIndex::INVALID);
-            let (mut gi1, mut gi2, mut gi3) = (PointGeomInfo::default(), PointGeomInfo::default(), PointGeomInfo::default());
+            let (mut gi1, mut gi2, mut gi3) =
+                (PointGeomInfo::default(), PointGeomInfo::default(), PointGeomInfo::default());
             for j in 1..4 {
                 let (a, b) = (sel[(j - 1) % 3], sel[j % 3]);
                 if self.mesh.segment_between(a, b).is_some() {
@@ -712,9 +721,15 @@ impl<'a> MeshOptimize2d<'a> {
                     break;
                 }
             }
-            let (p5, gi5) = self.geo.point_between(&p(self.mesh, pi1), &p(self.mesh, pi2), 0.5, faceindex.nr1(), &gi1, &gi2);
+            let (p5, gi5) =
+                self.geo.point_between(&p(self.mesh, pi1), &p(self.mesh, pi2), 0.5, faceindex.nr1(), &gi1, &gi2);
             let pi5 = self.mesh.add_point(p5);
-            for tri in [[(pi1, gi1), (pi5, gi5), (pi3, gi3)], [(pi5, gi5), (pi2, gi2), (pi3, gi3)], [(pi1, gi1), (pi4, gi4), (pi5, gi5)], [(pi4, gi4), (pi2, gi2), (pi5, gi5)]] {
+            for tri in [
+                [(pi1, gi1), (pi5, gi5), (pi3, gi3)],
+                [(pi5, gi5), (pi2, gi2), (pi3, gi3)],
+                [(pi1, gi1), (pi4, gi4), (pi5, gi5)],
+                [(pi4, gi4), (pi2, gi2), (pi5, gi5)],
+            ] {
                 let mut e = netgen_mesh::Element2d::trig([tri[0].0, tri[1].0, tri[2].0]);
                 e.set_index(faceindex);
                 for k in 0..3 {

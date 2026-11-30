@@ -32,8 +32,8 @@ pub mod cpp_io;
 pub mod element;
 pub mod hashtable;
 pub mod identifications;
-mod jacobian;
 pub mod index;
+mod jacobian;
 pub mod localh;
 pub mod mesh;
 mod mesh_size;
@@ -51,6 +51,7 @@ pub use index::{
     EdgeRegionIndex, ElementIndex, FaceRegionIndex, PointElementIndex, PointIndex, SegmentIndex, SurfaceElementIndex,
     VertexRegionIndex, VolumeRegionIndex,
 };
+pub use jacobian::jacobian_badness_2d;
 pub use localh::{Front3Inside, LocalH};
 pub use mesh::{GeomType, Mesh, TopologyNumbering};
 pub use mesh_size::RestrictH;

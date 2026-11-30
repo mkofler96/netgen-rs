@@ -266,7 +266,8 @@ pub fn check_overlapping_boundary(mesh: &mut Mesh) -> bool {
         });
     }
     for k in bad {
-        mesh.surface_element_mut(SurfaceElementIndex::from_usize(k)).unwrap_or_else(|| unreachable!()).flags.badel = true;
+        mesh.surface_element_mut(SurfaceElementIndex::from_usize(k)).unwrap_or_else(|| unreachable!()).flags.badel =
+            true;
     }
     if incons_layers {
         overlap = false;
