@@ -480,3 +480,45 @@ fn z_refinement_matches_cpp() {
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// The anisotropic clusters of tet, prism and Z-refined meshes
+/// (`AnisotropicClusters`).
+#[test]
+fn clusters_match_cpp() {
+    use netgen_csg::genmesh::generate_mesh;
+    use netgen_csg::zrefine::z_refinement;
+    use netgen_mesh::clusters::AnisotropicClusters;
+    use netgen_mesh::Mesh;
+    use netgen_meshing::params::MeshingParameters;
+    let mut failures = Vec::new();
+    for (name, maxh, zref) in [("cube", 0.3, false), ("closelayer", 0.3, false), ("zreflevels", 0.4, true)] {
+        let src = std::fs::read_to_string(data(&format!("geo/{name}.geo"))).expect("read geo");
+        let mut geom = load_geo(&src).expect("parse geo");
+        let mut mesh = Mesh::new();
+        let mp = MeshingParameters { maxh, parallel_meshing: false, ..MeshingParameters::default() };
+        generate_mesh(&mut geom, &mut mesh, &mp).expect("mesh");
+        if zref {
+            z_refinement(&mut mesh, &geom);
+        }
+        mesh.update_topology();
+        let cl = AnisotropicClusters::new(&mesh);
+        let [nv, ned, nfa, ne] = cl.sizes();
+        let mut os = format!("{nv} {ned} {nfa} {ne}\n");
+        let mut row = |n: usize, f: &dyn Fn(usize) -> i32| {
+            for i in 1..=n {
+                os += &format!("{}{}", f(i), if i % 20 != 0 { " " } else { "\n" });
+            }
+            os += "\n";
+        };
+        row(nv, &|i| cl.vertex_representant(i));
+        row(ned, &|i| cl.edge_representant(i));
+        row(nfa, &|i| cl.face_representant(i));
+        row(ne, &|i| cl.element_representant(i));
+        let file = format!("{name}{}.clusters.txt", if zref { ".zref" } else { "" });
+        let expected = std::fs::read_to_string(data(&format!("vol/{file}"))).expect("golden");
+        if let Some(d) = first_diff(&file, &expected, &os) {
+            failures.push(d);
+        }
+    }
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}

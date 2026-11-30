@@ -28,6 +28,7 @@
 //! quality measures, compression, refinement, archives (`DoArchive`) and the
 //! compressed and binary file variants.
 
+pub mod clusters;
 pub mod cpp_io;
 pub mod curved;
 pub mod element;

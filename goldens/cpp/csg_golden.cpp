@@ -307,6 +307,37 @@ static void RunZRefine(const std::string &name, double maxh) {
   std::printf("%s zref: %d points, %d elements\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNE()));
 }
 
+// The anisotropic clusters of a meshed (and with zref Z-refined) geometry:
+// <case>.clusters.txt.
+static void RunClusters(const std::string &name, double maxh, bool zref) {
+  auto geo = LoadGeo(name);
+  auto mesh = make_shared<Mesh>();
+  mesh->SetGeometry(geo);
+  MeshingParameters mp;
+  mp.maxh = maxh;
+  mp.parallel_meshing = false;
+  geo->GenerateMesh(mesh, mp);
+  if (zref) {
+    ZRefinementOptions opt;
+    ZRefinement(*mesh, geo.get(), opt);
+  }
+  mesh->UpdateTopology();
+  auto &top = mesh->GetTopology();
+  auto &cl = mesh->GetClusters();
+  std::ostringstream os;
+  int nv = mesh->GetNV(), ned = top.GetNEdges(), nfa = top.GetNFaces(), ne = mesh->GetNE();
+  os << nv << " " << ned << " " << nfa << " " << ne << "\n";
+  for (int i = 1; i <= nv; i++) os << cl.GetVertexRepresentant(i) << (i % 20 ? " " : "\n");
+  os << "\n";
+  for (int i = 1; i <= ned; i++) os << cl.GetEdgeRepresentant(i) << (i % 20 ? " " : "\n");
+  os << "\n";
+  for (int i = 1; i <= nfa; i++) os << cl.GetFaceRepresentant(i) << (i % 20 ? " " : "\n");
+  os << "\n";
+  for (int i = 1; i <= ne; i++) os << cl.GetElementRepresentant(i) << (i % 20 ? " " : "\n");
+  os << "\n";
+  WriteFile(name + (zref ? ".zref" : "") + ".clusters.txt", os.str());
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
@@ -357,6 +388,9 @@ int main(int argc, char **argv) {
                  "revolution", "extrusion", "twocubes", "cubemsphere"})
     RunTriApprox(n);
   RunGenCyl();
+  RunClusters("cube", 0.3, false);
+  RunClusters("closelayer", 0.3, false);
+  RunClusters("zreflevels", 0.4, true);
   RunZRefine("zreflevels", 0.4);
   RunZRefine("zrefslices", 0.4);
   RunSplineSurface("splinesurf_lines", false);
