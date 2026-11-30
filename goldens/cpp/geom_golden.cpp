@@ -201,7 +201,15 @@ static void RunCase(const std::string &name, double x1, double y1, double z1, do
     if (stage == MESHCONST_OPTVOLUME) {
       std::printf("%s: %d points, %d trigs, %d tets, result %d\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNSE()),
                   int(mesh->GetNE()), res);
-      // second order, with midpoints on the geometry
+      // uniform refinement (upstream refines tets only), then second order,
+      // with midpoints on the geometry
+      bool alltets = true;
+      for (auto el : mesh->VolumeElements())
+        if (el.GetType() != TET) alltets = false;
+      if (alltets) {
+        geo->GetRefinement().Refine(*mesh);
+        WriteFile(name + ".ref.vol", SaveString(*mesh));
+      }
       geo->GetRefinement().MakeSecondOrder(*mesh);
       WriteFile(name + ".so.vol", SaveString(*mesh));
     }

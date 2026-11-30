@@ -21,6 +21,7 @@ pub mod mini;
 pub mod occmeshsize;
 pub mod opti;
 pub mod params;
+pub mod refine;
 pub mod rule2;
 pub mod rule3;
 pub mod secondorder;

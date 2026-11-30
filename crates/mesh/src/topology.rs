@@ -180,11 +180,21 @@ impl Mesh {
                 m.insert(e[1], i);
             }
         }
+        // the parent pairs of refined points stay edges ("coarse grid and
+        // intermediate level edges")
+        let mut coarse: Vec<Vec<PointIndex>> = vec![Vec::new(); nv];
+        for p in &self.mlbetweennodes {
+            let parents = if p[1] < p[0] { [p[1], p[0]] } else { *p };
+            if let Some(c) = parents[0].idx().and_then(|v| coarse.get_mut(v)) {
+                c.push(parents[1]);
+            }
+        }
         let mut found = Vec::new();
         for v in 0..nv {
             let pv = PointIndex::from_usize(v);
             found.clear();
             self.edges_at(pv, &vol[v], &surf[v], &seg[v], &mut found);
+            found.extend_from_slice(&coarse[v]);
             found.sort();
             found.dedup();
             for &w in &found {

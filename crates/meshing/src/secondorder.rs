@@ -3,8 +3,7 @@
 //! segments (the edge's `PointBetween`) and surface elements (the face's),
 //! straight for volume elements; identified edges get identified midpoints.
 //!
-//! The multilevel tables upstream fills on the way (`mlbetweennodes`, the
-//! vertex count) are not kept by the port's mesh.
+//! The midpoints' parents go to `Mesh::mlbetweennodes`, as upstream.
 
 use netgen_mesh::hashtable::ClosedHashTable;
 use netgen_mesh::{
@@ -57,8 +56,10 @@ impl NetgenGeometry {
     /// (6-point with prisms in the mesh), tets 10-point, and so on;
     /// existing midpoints of curved surface elements are kept.
     pub fn make_second_order(&self, mesh: &mut Mesh) {
-        let mut between: ClosedHashTable<[PointIndex; 2], PointIndex> =
-            ClosedHashTable::new(2 * mesh.points().len() + 8);
+        // SetNP (GetNP): size the multilevel table
+        let np = mesh.points().len();
+        mesh.set_np(np);
+        let mut between: ClosedHashTable<[PointIndex; 2], PointIndex> = ClosedHashTable::new(2 * np + 8);
 
         for seg in mesh.segments() {
             if seg[2].is_valid() {
@@ -206,6 +207,11 @@ impl NetgenGeometry {
                     mesh.identifications_mut().add(newpi, onewpi, i);
                 }
             }
+        }
+        let np = mesh.points().len();
+        mesh.mlbetweennodes.resize(np, [PointIndex::INVALID; 2]);
+        for (i2, newpi) in between.iter() {
+            mesh.mlbetweennodes[pidx(newpi)] = i2;
         }
         mesh.rebuild_surface_element_lists();
     }

@@ -60,6 +60,11 @@ pub struct Mesh {
     /// The geometry the mesh was made from.
     pub geomtype: GeomType,
     pub(crate) points: Vec<MeshPoint>,
+    /// Per point, the two points it was made between by refinement or
+    /// second order (`mlbetweennodes`), invalid for others; sized by
+    /// [`Mesh::set_np`] only, like upstream. The topology numbering keeps
+    /// these parent pairs as edges.
+    pub mlbetweennodes: Vec<[PointIndex; 2]>,
     pub(crate) segments: Vec<Segment>,
     pub(crate) surfelements: Vec<Element2d>,
     pub(crate) volelements: Vec<Element>,
@@ -113,6 +118,7 @@ impl Mesh {
             dimension: 3,
             geomtype: GeomType::NO_GEOM,
             points: Vec::new(),
+            mlbetweennodes: Vec::new(),
             segments: Vec::new(),
             surfelements: Vec::new(),
             volelements: Vec::new(),
@@ -189,6 +195,34 @@ impl Mesh {
         let pi = PointIndex::from_usize(self.points.len());
         self.points.push(MeshPoint::new(p, layer, typ));
         pi
+    }
+
+    /// The number of vertices: one past the largest vertex (not edge
+    /// midpoint) of any element (`ComputeNVertices` / `GetNV`).
+    pub fn compute_nvertices(&self) -> usize {
+        let mut nv: i64 = -1;
+        let mut upd = |vs: &[PointIndex]| {
+            for v in vs {
+                nv = nv.max(i64::from(v.nr0()));
+            }
+        };
+        for el in &self.volelements {
+            upd(el.vertices());
+        }
+        for el in &self.surfelements {
+            upd(el.vertices());
+        }
+        for seg in &self.segments {
+            upd(seg.vertices());
+        }
+        (nv + 1) as usize
+    }
+
+    /// Resizes the point array to `np` (`SetNP`); new points are inner
+    /// points in layer 1 at the origin, to be set.
+    pub fn set_np(&mut self, np: usize) {
+        self.points.resize(np, MeshPoint::new(Point3::default(), 1, PointType::Inner));
+        self.mlbetweennodes.resize(np, [PointIndex::INVALID; 2]);
     }
 
     // ---- segments ----

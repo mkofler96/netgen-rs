@@ -321,7 +321,21 @@ fn geometry_pipeline_matches_cpp() {
             let mut expected = expected;
             let mut suffix = suffix;
             if stage == MESHCONST_OPTVOLUME && expected == actual {
+                // then refined (tet meshes only, like the generator); upstream's
+                // Save updates the topology numbering, which the refined mesh
+                // extends
+                let refined = data(&format!("{name}.ref.vol"));
+                if refined.exists() {
+                    mesh.update_topology();
+                    geo.refine(&mut mesh);
+                    expected = std::fs::read_to_string(refined).expect("golden file");
+                    actual = vol::write(&mesh, version);
+                    suffix = ".ref.vol";
+                }
+            }
+            if stage == MESHCONST_OPTVOLUME && expected == actual {
                 // then second order
+                mesh.update_topology();
                 geo.make_second_order(&mut mesh);
                 expected = std::fs::read_to_string(data(&format!("{name}.so.vol"))).expect("golden file");
                 actual = vol::write(&mesh, version);
