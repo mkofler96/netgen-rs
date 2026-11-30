@@ -441,6 +441,7 @@ impl Surface for ExtrusionFace {
         self.tangential_plane_seg.set(self.latest_seg.get());
     }
 
+    #[allow(clippy::approx_constant)] // upstream compares with 3.14/2
     fn to_plane(&self, tp: &TangentPlane, p3d: &Point3, h: f64) -> (Point2, i32) {
         let n = self.normal_vector(p3d);
         let (p2d, mut zone) = if n * tp.ez < 0.0 {
