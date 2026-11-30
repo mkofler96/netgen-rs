@@ -1899,6 +1899,19 @@ impl crate::geometry::RefinementGeometry for NetgenGeometry {
         }
     }
 
+    fn bisect_update_geom_info(&self, surfnr: i32, p: &Point3, gi: &mut PointGeomInfo) -> bool {
+        if surfnr < 1 || surfnr as usize > self.faces.len() {
+            return false;
+        }
+        let face = &self.faces[surfnr as usize - 1];
+        let tol = 1e-8 * face.bounding_box().diam();
+        if netgen_gprim::dist(&face.point(gi), p) > tol {
+            self.update_geom_info(surfnr, p, gi);
+            return true;
+        }
+        false
+    }
+
     fn align_geom_info(&self, surfnr: i32, gi1: &mut PointGeomInfo, gi2: &mut PointGeomInfo) {
         if surfnr > 0 && (surfnr as usize) <= self.faces.len() {
             self.faces[surfnr as usize - 1].align_geom_info(gi1, gi2);

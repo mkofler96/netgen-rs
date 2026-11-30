@@ -152,3 +152,9 @@ dest="$repo/crates/nglib/tests/data/hpout"
 rm -rf "$dest" && mkdir -p "$dest"
 "$out/hp_golden" "$repo/crates/nglib/tests/data/hp" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
+
+build bisect_golden
+dest="$repo/crates/nglib/tests/data/bisectout"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/bisect_golden" "$repo/crates/nglib/tests/data/bisect" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"

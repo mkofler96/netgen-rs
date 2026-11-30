@@ -101,6 +101,22 @@ impl Mesh {
         self.set_hp_info_surface(sei, h);
     }
 
+    /// Sizes the volume side array to the elements (`AllocateHPInfo`).
+    pub fn allocate_hp_info_volume(&mut self) {
+        let n = self.volelements.len();
+        if self.hp_volinfo.len() < n {
+            self.hp_volinfo.resize(n, HpElementInfo::default());
+        }
+    }
+
+    /// Sizes the surface side array to the elements (`AllocateHPInfo`).
+    pub fn allocate_hp_info_surface(&mut self) {
+        let n = self.surfelements.len();
+        if self.hp_surfinfo.len() < n {
+            self.hp_surfinfo.resize(n, HpElementInfo::default());
+        }
+    }
+
     /// Removes all segments (`ClearSegments`).
     pub fn clear_segments(&mut self) {
         self.segments.clear();

@@ -102,6 +102,14 @@ pub struct Mesh {
     pub(crate) hp_volinfo: Vec<crate::hpinfo::HpElementInfo>,
     pub(crate) hp_surfinfo: Vec<crate::hpinfo::HpElementInfo>,
     pub(crate) hp_seginfo: Vec<crate::hpinfo::HpElementInfo>,
+    /// The number of vertices on each refinement level (`level_nv`).
+    pub level_nv: Vec<usize>,
+    /// The parent of each volume element made by bisection
+    /// (`mlparentelement`).
+    pub mlparentelement: Vec<crate::index::ElementIndex>,
+    /// The parent of each surface element made by bisection
+    /// (`mlparentsurfaceelement`).
+    pub mlparentsurfaceelement: Vec<SurfaceElementIndex>,
 }
 
 impl Default for Mesh {
@@ -158,6 +166,9 @@ impl Mesh {
             hp_volinfo: Vec::new(),
             hp_surfinfo: Vec::new(),
             hp_seginfo: Vec::new(),
+            level_nv: Vec::new(),
+            mlparentelement: Vec::new(),
+            mlparentsurfaceelement: Vec::new(),
         }
     }
 

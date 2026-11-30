@@ -615,7 +615,7 @@ impl DelaunayTree2 {
 /// Reimplemented exactly (Hoare partition, middle pivot) rather than using
 /// `sort_by`, because the order of equal keys decides which leaf a box lands in
 /// and therefore the order of query results.
-pub(crate) fn quick_sort_indices(data: &[f64], index: &mut [usize]) {
+pub fn quick_sort_indices(data: &[f64], index: &mut [usize]) {
     if index.len() <= 1 {
         return;
     }

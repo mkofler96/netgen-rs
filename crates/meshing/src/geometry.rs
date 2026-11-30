@@ -76,6 +76,13 @@ pub trait RefinementGeometry: SurfaceGeometry {
     /// that face (`GetFace(surfnr-1).UpdateGeomInfo`).
     fn update_geom_info(&self, _surfnr: i32, _p: &Point3, _gi: &mut PointGeomInfo) {}
 
+    /// After bisection: recomputes the parameters of `p` on face `surfnr`
+    /// if the geometry has that face and its point at `gi` is farther than
+    /// 1e-8 times the face size from `p`; `true` if `gi` was updated.
+    fn bisect_update_geom_info(&self, _surfnr: i32, _p: &Point3, _gi: &mut PointGeomInfo) -> bool {
+        false
+    }
+
     /// Makes the parameters of two points on face `surfnr` consistent
     /// across periodic seams, if the geometry has that face
     /// (`GetFace(surfnr-1).AlignGeomInfo`).
