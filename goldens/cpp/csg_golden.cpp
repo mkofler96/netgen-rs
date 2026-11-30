@@ -228,6 +228,66 @@ static void RunSplineSurface(const std::string &name, bool spline3) {
   }
 }
 
+// Generalized cylinder over a B-spline cross section and the 2D curves,
+// evaluated at sample points: gencyl.txt.
+static void RunGenCyl() {
+  std::ostringstream os;
+  char buf[256];
+  auto put = [&](double v) {
+    std::snprintf(buf, sizeof(buf), "%.17g ", v);
+    os << buf;
+  };
+  BSplineCurve2d bs;
+  double cp[8][2] = {{1, 0}, {0.8, 0.6}, {0, 1}, {-0.7, 0.7}, {-1.2, 0}, {-0.7, -0.7}, {0, -1}, {0.7, -0.8}};
+  for (auto &c : cp) bs.AddPoint(Point<2>(c[0], c[1]));
+  GeneralizedCylinder gc(bs, Point<3>(0.1, 0.2, 0.3), Vec<3>(1, 0, 0), Vec<3>(0, 0.6, 0.8));
+  double pts[6][3] = {{0.5, 0.1, 0.2}, {1.5, -0.3, 0.7}, {-0.4, 0.9, -0.2}, {0, 0, 0}, {-1.3, 0.2, 1}, {0.3, -1.1, 0.4}};
+  put(gc.HesseNorm()); put(gc.MaxCurvature()); os << "\n";
+  auto sp = gc.GetSurfacePoint();
+  put(sp(0)); put(sp(1)); put(sp(2)); os << "\n";
+  for (auto &q : pts) {
+    Point<3> p(q[0], q[1], q[2]);
+    put(gc.CalcFunctionValue(p));
+    Vec<3> g;
+    gc.CalcGradient(p, g);
+    for (int i = 0; i < 3; i++) put(g(i));
+    Mat<3> h;
+    gc.CalcHesse(p, h);
+    for (int i = 0; i < 3; i++)
+      for (int j = 0; j < 3; j++) put(h(i, j));
+    Point<3> pp = p;
+    gc.Project(pp);
+    for (int i = 0; i < 3; i++) put(pp(i));
+    put(gc.MaxCurvatureLoc(p, 0.5));
+    BoxSphere<3> box(p - Vec<3>(0.1, 0.1, 0.1), p + Vec<3>(0.1, 0.1, 0.1));
+    os << gc.BoxInSolid(box) << " ";
+    gc.Reduce(box);
+    Point<2> p2(q[0], q[1]);
+    put(bs.ProjectParam(p2));
+    gc.UnReduce();
+    put(bs.ProjectParam(p2));
+    os << "\n";
+  }
+  CircleCurve2d circ(Point<2>(0.5, -0.5), 2);
+  QuadraticCurve2d quad;
+  std::istringstream qs("1 2 0.5 0.1 -0.2 -1");
+  quad.Read(qs);
+  for (auto &q : pts) {
+    Point<2> p(q[0], q[1]);
+    Vec<2> n;
+    Point<2> pc = p;
+    circ.Project(pc);
+    circ.NormalVector(p, n);
+    put(pc(0)); put(pc(1)); put(n(0)); put(n(1));
+    Point<2> pq = p;
+    quad.Project(pq);
+    quad.NormalVector(p, n);
+    put(pq(0)); put(pq(1)); put(n(0)); put(n(1));
+    os << "\n";
+  }
+  WriteFile("gencyl.txt", os.str());
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
@@ -277,6 +337,7 @@ int main(int argc, char **argv) {
   for (auto n : {"cube", "sphere", "cylinder", "cone", "torus", "ellipsoid", "boxcyl", "ellipticcone", "ellipticcyl",
                  "revolution", "extrusion", "twocubes", "cubemsphere"})
     RunTriApprox(n);
+  RunGenCyl();
   RunSplineSurface("splinesurf_lines", false);
   RunSplineSurface("splinesurf_spline", true);
   RunRefine("sphere", 1e10, true);

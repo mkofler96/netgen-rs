@@ -369,3 +369,88 @@ fn spline_surfaces_match_cpp() {
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// A generalized cylinder over a B-spline and the 2D curves, evaluated at
+/// sample points (`GeneralizedCylinder`, `BSplineCurve2d`, `CircleCurve2d`,
+/// `QuadraticCurve2d`).
+#[test]
+fn generalized_cylinder_matches_cpp() {
+    use netgen_csg::gencyl::{
+        BSplineCurve2d, CircleCurve2d, Curve2d, ExplicitCurve2d, GeneralizedCylinder, QuadraticCurve2d,
+    };
+    use netgen_csg::surface::Surface;
+    use netgen_gprim::{BoxSphere, Point2, Point3, Vec3};
+    let line = |vals: &[f64], extra: &str| {
+        let mut s = String::new();
+        for &v in vals {
+            s += &g(v);
+            s.push(' ');
+        }
+        s += extra;
+        s
+    };
+    let mut bs = BSplineCurve2d::new();
+    for c in [[1., 0.], [0.8, 0.6], [0., 1.], [-0.7, 0.7], [-1.2, 0.], [-0.7, -0.7], [0., -1.], [0.7, -0.8]] {
+        bs.add_point(Point2::from(c));
+    }
+    let mut gc = GeneralizedCylinder::new(
+        Box::new(bs.clone()),
+        Point3::new(0.1, 0.2, 0.3),
+        Vec3::new(1., 0., 0.),
+        Vec3::new(0., 0.6, 0.8),
+    );
+    let pts = [[0.5, 0.1, 0.2], [1.5, -0.3, 0.7], [-0.4, 0.9, -0.2], [0., 0., 0.], [-1.3, 0.2, 1.], [0.3, -1.1, 0.4]];
+    let mut lines = vec![line(&[gc.hesse_norm(), gc.max_curvature()], "")];
+    let sp = gc.surface_point();
+    lines.push(line(&[sp[0], sp[1], sp[2]], ""));
+    for q in pts {
+        let p = Point3::new(q[0], q[1], q[2]);
+        let mut v = vec![gc.calc_function_value(&p)];
+        let gr = gc.calc_gradient(&p);
+        v.extend([gr[0], gr[1], gr[2]]);
+        let h = gc.calc_hesse(&p);
+        for i in 0..3 {
+            for j in 0..3 {
+                v.push(h[(i, j)]);
+            }
+        }
+        let mut pp = p;
+        gc.project(&mut pp);
+        v.extend([pp[0], pp[1], pp[2], gc.max_curvature_loc(&p, 0.5)]);
+        let d = Vec3::new(0.1, 0.1, 0.1);
+        let b = BoxSphere::from_corners(p - d, p + d);
+        let bis = gc.box_in_solid(&b) as i32;
+        let mut s = line(&v, &format!("{bis} "));
+        gc.reduce(&b);
+        let p2 = Point2::from([q[0], q[1]]);
+        // the cylinder owns its cross section: reduce a copy the same way
+        let mut bs2 = bs.clone();
+        let c2d = Point2::from([
+            Vec3::new(1., 0., 0.) * (*b.center() - Point3::new(0.1, 0.2, 0.3)),
+            Vec3::new(0., 0.6, 0.8) * (*b.center() - Point3::new(0.1, 0.2, 0.3)),
+        ]);
+        bs2.reduce(&c2d, b.diam() / 2.);
+        s += &line(&[bs2.project_param(&p2)], "");
+        gc.unreduce();
+        bs2.unreduce();
+        s += &line(&[bs2.project_param(&p2)], "");
+        lines.push(s);
+    }
+    let circ = CircleCurve2d::new(Point2::from([0.5, -0.5]), 2.0);
+    let quad = QuadraticCurve2d::read("1 2 0.5 0.1 -0.2 -1").expect("coefficients");
+    for q in pts {
+        let p = Point2::from([q[0], q[1]]);
+        let mut pc = p;
+        circ.project(&mut pc);
+        let nc = circ.normal_vector(&p);
+        let mut pq = p;
+        quad.project(&mut pq);
+        let nq = quad.normal_vector(&p);
+        lines.push(line(&[pc[0], pc[1], nc[0], nc[1], pq[0], pq[1], nq[0], nq[1]], ""));
+    }
+    let got: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    let expected = std::fs::read_to_string(data("vol/gencyl.txt")).expect("golden");
+    if let Some(d) = first_diff("gencyl.txt", &expected, &got) {
+        panic!("{d}");
+    }
+}
