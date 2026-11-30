@@ -107,5 +107,7 @@ int main(int argc, char **argv) {
   Run("ellipticcone", "ellipticcone", 1e10);
   Run("ellipticcyl", "ellipticcyl", 1e10);
   Run("fichera", "fichera", 1e10);
+  Run("manyholes", "manyholes", 1e10);
+  Run("sculpture", "sculpture", 1e10);
   return 0;
 }
