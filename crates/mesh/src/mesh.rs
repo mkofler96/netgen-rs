@@ -400,6 +400,104 @@ impl Mesh {
         res
     }
 
+    /// Gives every connected part of a face but the first its own face
+    /// descriptor, with copies of the edge descriptors of its boundary
+    /// segments (`SplitSeparatedFaces`).
+    pub fn split_separated_faces(&mut self) {
+        let np = self.points.len();
+        let mut usedp = vec![false; np];
+        let test = |u: &[bool], pi: PointIndex| pi.idx().is_some_and(|i| i < u.len() && u[i]);
+        let mut fdi = 1;
+        while fdi <= self.face_regions.len() {
+            let fi = FaceRegionIndex::from_nr1(fdi as i32);
+            let els_of_face = self.surface_elements_of_face(fi);
+            if els_of_face.is_empty() {
+                fdi += 1;
+                continue;
+            }
+            usedp.iter_mut().for_each(|u| *u = false);
+            let first = &self.surfelements[els_of_face[0].idx().expect("element")];
+            for j in 0..first.np() {
+                usedp[first[j].idx().expect("point")] = true;
+            }
+            loop {
+                let mut changed = false;
+                for sei in &els_of_face {
+                    let el = &self.surfelements[sei.idx().expect("element")];
+                    let mut has = false;
+                    let mut hasno = false;
+                    for j in 0..el.np() {
+                        if test(&usedp, el[j]) {
+                            has = true;
+                        } else {
+                            hasno = true;
+                        }
+                    }
+                    if has && hasno {
+                        changed = true;
+                    }
+                    if has {
+                        for j in 0..el.np() {
+                            usedp[el[j].idx().expect("point")] = true;
+                        }
+                    }
+                }
+                if !changed {
+                    break;
+                }
+            }
+            let mut nface = 0;
+            for sei in &els_of_face {
+                let i = sei.idx().expect("element");
+                let el = &self.surfelements[i];
+                let hasno = (0..el.np()).any(|j| !test(&usedp, el[j]));
+                if hasno {
+                    if nface == 0 {
+                        let nfd = self.face_regions[fdi - 1].clone();
+                        nface = self.add_face_descriptor(nfd).nr1();
+                    }
+                    self.surfelements[i].set_index(FaceRegionIndex::from_nr1(nface));
+                }
+            }
+            if nface != 0 {
+                self.face_regions[(nface - 1) as usize].firstelement = SurfaceElementIndex::INVALID;
+                self.face_regions[fdi - 1].firstelement = SurfaceElementIndex::INVALID;
+                for sei in &els_of_face {
+                    let i = sei.idx().expect("element");
+                    let ind = self.surfelements[i].index().idx().expect("face descriptor");
+                    let first = self.face_regions[ind].firstelement;
+                    self.surfelements[i].set_next_element(first);
+                    self.face_regions[ind].firstelement = *sei;
+                }
+                let mut split_ed_cache: HashMap<(i32, i32), i32> = HashMap::new();
+                for si in 0..self.segments.len() {
+                    let seg = self.segments[si];
+                    if test(&usedp, seg[0]) && test(&usedp, seg[1]) {
+                        continue;
+                    }
+                    let seg_fdi = match self.edge_descriptor(seg.index()) {
+                        Some(ed) if ed.index().is_valid() => ed.index().nr1(),
+                        _ => -1,
+                    };
+                    if seg_fdi != fdi as i32 || !self.has_edge_descriptor(&seg) {
+                        continue;
+                    }
+                    let key = (seg.index().nr1(), nface);
+                    if let Some(&e) = split_ed_cache.get(&key) {
+                        self.segments[si].set_index(EdgeRegionIndex::from_nr1(e));
+                    } else {
+                        let mut new_ed = self.edge_descriptor(seg.index()).expect("edge descriptor").clone();
+                        new_ed.set_index(FaceRegionIndex::from_nr1(nface));
+                        let new_edsi = self.add_edge_descriptor(new_ed);
+                        split_ed_cache.insert(key, new_edsi.nr1());
+                        self.segments[si].set_index(new_edsi);
+                    }
+                }
+            }
+            fdi += 1;
+        }
+    }
+
     /// Removes all surface elements (`ClearSurfaceElements`).
     pub fn clear_surface_elements(&mut self) {
         self.surfelements.clear();

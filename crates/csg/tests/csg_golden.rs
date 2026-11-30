@@ -147,3 +147,25 @@ fn points_and_edges_match_cpp() {
     eprintln!("passed: {passed:?}");
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+#[test]
+fn surfaces_and_volumes_match_cpp() {
+    use netgen_meshing::basegeom::{MESHCONST_OPTSURFACE, MESHCONST_OPTVOLUME};
+    let mut failures = Vec::new();
+    let mut passed = Vec::new();
+    for &(name, maxh) in CASES {
+        let mut ok = true;
+        for (end, suffix) in [(MESHCONST_OPTSURFACE, ".surf.vol"), (MESHCONST_OPTVOLUME, ".vol")] {
+            if let Err(e) = run_stage(name, maxh, end, suffix) {
+                failures.push(e);
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            passed.push(name);
+        }
+    }
+    eprintln!("passed: {passed:?}");
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}

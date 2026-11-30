@@ -1,14 +1,23 @@
 //! Mesh generation of CSG geometries (`genmesh.cpp`): special points,
 //! edges, surfaces and volume.
 
-use netgen_gprim::Point3;
+use netgen_gprim::{Box3d, Point3};
 use netgen_mesh::cpp_io::Ostream;
-use netgen_mesh::element::Element0d;
-use netgen_mesh::index::{FaceRegionIndex, VertexRegionIndex};
+use netgen_mesh::element::{Element0d, PointGeomInfo, Segment};
+use netgen_mesh::index::{EdgeRegionIndex, FaceRegionIndex, PointIndex, SurfaceElementIndex, VertexRegionIndex};
 use netgen_mesh::region::FaceRegion;
 use netgen_mesh::Mesh;
-use netgen_meshing::basegeom::{MESHCONST_ANALYSE, MESHCONST_MESHEDGES};
+use netgen_meshing::basegeom::{
+    MESHCONST_ANALYSE, MESHCONST_MESHEDGES, MESHCONST_MESHSURFACE, MESHCONST_MESHVOLUME, MESHCONST_OPTSURFACE,
+    MESHCONST_OPTVOLUME,
+};
+use netgen_meshing::improve2::MeshOptimize2d;
+use netgen_meshing::meshfunc::{mesh_volume, optimize_volume, remove_illegal_elements};
+use netgen_meshing::meshing2::{Meshing2, Meshing2Result};
+use netgen_meshing::meshing3::Meshing3Result;
 use netgen_meshing::params::MeshingParameters;
+
+use crate::meshsurf::CsgSurfaceChart;
 
 use crate::csgeom::CsGeometry;
 use crate::edgeflw::{EdgeCalculation, EdgeError};
@@ -21,6 +30,10 @@ pub enum CsgMeshError {
     SpecPoints(SpecPointError),
     /// Edge calculation failed.
     Edges(EdgeError),
+    /// Surface meshing failed.
+    Surface,
+    /// Volume meshing failed.
+    Volume,
     /// A feature not ported yet.
     Unsupported(String),
 }
@@ -30,6 +43,8 @@ impl std::fmt::Display for CsgMeshError {
         match self {
             Self::SpecPoints(e) => write!(f, "{e}"),
             Self::Edges(e) => write!(f, "{e}"),
+            Self::Surface => write!(f, "Problem in Surface mesh generation"),
+            Self::Volume => write!(f, "Problem in volume mesh generation"),
             Self::Unsupported(s) => write!(f, "not supported yet: {s}"),
         }
     }
@@ -193,5 +208,194 @@ pub fn generate_mesh(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &MeshingPar
     if mparam.perfstepsend <= MESHCONST_MESHEDGES {
         return Ok(());
     }
-    Err(CsgMeshError::Unsupported("surface meshing".into()))
+    let mut mp = mparam.clone();
+    if mp.perfstepsstart <= MESHCONST_MESHSURFACE {
+        mesh_surface(geom, mesh, &mut mp)?;
+        mesh.calc_surfaces_of_node();
+    }
+    if mp.perfstepsend <= MESHCONST_OPTSURFACE {
+        return Ok(());
+    }
+    if mp.perfstepsstart <= MESHCONST_MESHVOLUME {
+        for (i, tlo) in geom.toplevelobjects.iter().enumerate() {
+            mesh.set_material(i as i32 + 1, &tlo.material);
+        }
+        if mesh_volume(&mp, mesh) != Meshing3Result::Ok {
+            return Err(CsgMeshError::Volume);
+        }
+        remove_illegal_elements(mesh, 0);
+    }
+    if mp.perfstepsend <= MESHCONST_MESHVOLUME {
+        return Ok(());
+    }
+    if mp.perfstepsstart <= MESHCONST_OPTVOLUME {
+        optimize_volume(&mp, mesh);
+    }
+    mesh.order_elements();
+    Ok(())
+}
+
+/// `MeshSurface`
+fn mesh_surface(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &mut MeshingParameters) -> Result<(), CsgMeshError> {
+    let noldp = mesh.points().len();
+    let nfd = mesh.nfd();
+    let masterface: Vec<usize> = (1..=nfd).collect();
+    if !geom.identifications.is_empty() {
+        return Err(CsgMeshError::Unsupported("identifications".into()));
+    }
+    let mut bccnt = 0;
+    for k in 0..geom.n_surf() {
+        bccnt = bccnt.max(geom.surface(k).data().bcprop);
+    }
+    for k in 0..nfd {
+        let mut increased = false;
+        let fd = mesh.face_descriptors()[k].clone();
+        let surf = geom.surface(fd.surfnr() as usize);
+        let fdm = mesh.face_descriptor_mut(FaceRegionIndex::from_usize(k)).expect("face descriptor");
+        if fd.tlosurface() != 0 && geom.toplevelobjects[(fd.tlosurface() - 1) as usize].bc > 0 {
+            fdm.set_bcproperty(geom.toplevelobjects[(fd.tlosurface() - 1) as usize].bc);
+        } else if surf.data().bcprop != -1 {
+            fdm.set_bcproperty(surf.data().bcprop);
+        } else {
+            bccnt += 1;
+            fdm.set_bcproperty(bccnt);
+            increased = true;
+        }
+        for bcm in &geom.bcmodifications {
+            if geom.surface_class_representant(fd.surfnr()) == geom.surface_class_representant(bcm.si)
+                && (fd.domain_in() == bcm.tlonr + 1 || fd.domain_out() == bcm.tlonr + 1)
+            {
+                if bcm.bcname.is_none() {
+                    fdm.set_bcproperty(bcm.bcnr);
+                } else if !increased {
+                    bccnt += 1;
+                    fdm.set_bcproperty(bccnt);
+                    increased = true;
+                }
+            }
+        }
+    }
+    let mut names = vec!["default".to_owned(); bccnt.max(0) as usize];
+    for fd in mesh.face_descriptors() {
+        let nextbcname = if fd.tlosurface() != 0 {
+            geom.toplevelobjects[(fd.tlosurface() - 1) as usize].bcname.clone()
+        } else {
+            geom.surface(fd.surfnr() as usize).data().bcname.clone()
+        };
+        let bcp = fd.bcproperty();
+        if nextbcname != "default" && bcp >= 1 && bcp <= bccnt {
+            names[(bcp - 1) as usize] = nextbcname;
+        }
+    }
+    for k in 0..nfd {
+        let fdm = mesh.face_descriptor_mut(FaceRegionIndex::from_usize(k)).expect("face descriptor");
+        let bcp = fdm.bcproperty();
+        let name = if bcp >= 1 && bcp <= bccnt { names[(bcp - 1) as usize].clone() } else { "default".to_owned() };
+        fdm.name.set(Some(name));
+    }
+    for k in 0..nfd {
+        let fdm = mesh.face_descriptor_mut(FaceRegionIndex::from_usize(k)).expect("face descriptor");
+        for bcm in &geom.bcmodifications {
+            if let Some(name) = &bcm.bcname {
+                if geom.surface_class_representant(fdm.surfnr()) == geom.surface_class_representant(bcm.si)
+                    && (fdm.domain_in() == bcm.tlonr + 1 || fdm.domain_out() == bcm.tlonr + 1)
+                {
+                    fdm.name.set(Some(name.clone()));
+                }
+            }
+        }
+    }
+    for bcm in &mut geom.bcmodifications {
+        bcm.bcname = None;
+    }
+    if !geom.singfaces.is_empty() {
+        return Err(CsgMeshError::Unsupported("singular faces".into()));
+    }
+    mesh.calc_surfaces_of_node();
+    let bb = geom.bounding_box();
+    let bbox = Box3d::from_points(bb.pmin(), bb.pmax());
+    for k in 1..=nfd {
+        if masterface[k - 1] != k {
+            continue;
+        }
+        let fd = mesh.face_descriptors()[k - 1].clone();
+        let oldnf = mesh.surface_elements().len();
+        let geomr: &CsGeometry = geom;
+        let surf = geomr.surface(fd.surfnr() as usize);
+        let chart = CsgSurfaceChart::new(surf, mparam);
+        let mut meshing = Meshing2::with_chart(Box::new(chart), mparam, &bbox);
+        let eps = 1e-8 * geomr.max_size();
+        for i in 0..noldp {
+            let p = *mesh.points()[i].point();
+            meshing.add_point(p, PointIndex::from_usize(i), None, surf.point_on_surface(&p, eps));
+        }
+        let segments: Vec<Segment> = mesh
+            .segments()
+            .iter()
+            .filter(|s| mesh.edge_descriptor(s.index()).map_or(-1, |ed| ed.index().nr1()) == k as i32)
+            .copied()
+            .collect();
+        for seg in &segments {
+            let gi = PointGeomInfo { trignum: k as i32, ..PointGeomInfo::default() };
+            meshing.add_boundary_element(seg[0], seg[1], &gi, &gi);
+        }
+        let mut maxh = mparam.maxh;
+        if fd.domain_in() != 0 {
+            let tlo = &geomr.toplevelobjects[(fd.domain_in() - 1) as usize];
+            if tlo.solid.maxh.get() < maxh {
+                maxh = tlo.solid.maxh.get();
+            }
+            maxh = maxh.min(tlo.maxh);
+        }
+        if fd.domain_out() != 0 {
+            let tlo = &geomr.toplevelobjects[(fd.domain_out() - 1) as usize];
+            if tlo.solid.maxh.get() < maxh {
+                maxh = tlo.solid.maxh.get();
+            }
+            maxh = maxh.min(tlo.maxh);
+        }
+        if fd.tlosurface() != 0 {
+            let hi = geomr.toplevelobjects[(fd.tlosurface() - 1) as usize].maxh;
+            if hi < maxh {
+                maxh = hi;
+            }
+        }
+        let mut mpl = mparam.clone();
+        mpl.checkoverlap = false;
+        let res = meshing.generate_mesh(mesh, &mpl, maxh, k as i32, 1);
+        drop(meshing);
+        mparam.checkoverlap = false;
+        if res != Meshing2Result::Ok {
+            return Err(CsgMeshError::Surface);
+        }
+        let fi = FaceRegionIndex::from_nr1(k as i32);
+        for sei in oldnf..mesh.surface_elements().len() {
+            mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).expect("element").set_index(fi);
+        }
+        mesh.find_illegal_trigs();
+        if !segments.is_empty() {
+            for i in 1..=mparam.optsteps2d {
+                for step in 0..4 {
+                    let mut meshopt = MeshOptimize2d::new(mesh, geomr);
+                    meshopt.set_face_index(fi);
+                    meshopt.set_metric_weight(mparam.elsizeweight);
+                    match step {
+                        0 => meshopt.edge_swapping(i > mparam.optsteps2d / 2),
+                        2 => meshopt.combine_improve(),
+                        _ => meshopt.improve_mesh(mparam),
+                    }
+                }
+            }
+        }
+    }
+    for si in 0..mesh.segments().len() {
+        let seg = mesh.segments()[si];
+        if mesh.edge_descriptor(seg.index()).is_some_and(|ed| ed.edgenr() < 0) {
+            mesh.segments_mut()[si].set_index(EdgeRegionIndex::INVALID);
+        }
+    }
+    mesh.compress();
+    mesh.split_separated_faces();
+    mesh.calc_surfaces_of_node();
+    Ok(())
 }
