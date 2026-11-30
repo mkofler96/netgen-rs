@@ -196,8 +196,9 @@ static void RunOpt(const std::string &name, const std::string &src) {
   const std::string file = name + "." + src + ".vol";
   MeshingParameters mp;
   const std::map<char, std::string> opname = {{'c', "combine"}, {'d', "split"}, {'D', "split2"},
-                                              {'s', "swap"},    {'t', "swap2"}, {'m', "smooth"}};
-  for (char op : std::string("cdDstm")) {
+                                              {'s', "swap"},    {'t', "swap2"}, {'m', "smooth"},
+                                              {'j', "jacobian"}, {'w', "jacobianworst"}};
+  for (char op : std::string("cdDstmjw")) {
     Mesh mesh;
     LoadForOpt(mesh, file);
     MeshOptimize3d opt(mesh, mp, op == 'c' ? OPT_REST : OPT_QUALITY);
@@ -208,6 +209,8 @@ static void RunOpt(const std::string &name, const std::string &src) {
     case 's': opt.SwapImprove(); break;
     case 't': opt.SwapImprove2(); break;
     case 'm': opt.ImproveMesh(); break;
+    case 'j': mesh.ImproveMeshJacobian(mp); break;
+    case 'w': mesh.ImproveMeshJacobian(mp, OPT_WORSTCASE); break;
     }
     WriteFile(name + "." + src + "." + opname.at(op) + ".vol", SaveString(mesh));
   }
@@ -218,6 +221,16 @@ static void RunOpt(const std::string &name, const std::string &src) {
   mp.parallel_meshing = false;
   OptimizeVolume(mp, mesh);
   WriteFile(name + "." + src + ".optvol.vol", SaveString(mesh));
+  {
+    // OptimizeVolume with Jacobian smoothing steps
+    Mesh meshj;
+    LoadForOpt(meshj, file);
+    MeshingParameters mpj;
+    mpj.parallel_meshing = false;
+    mpj.optimize3d = "cmdjmj";
+    OptimizeVolume(mpj, meshj);
+    WriteFile(name + "." + src + ".optvolj.vol", SaveString(meshj));
+  }
   std::printf("%s.%s optimized: %d points, %d tets\n", name.c_str(), src.c_str(), int(mesh.GetNP()), int(mesh.GetNE()));
 }
 
@@ -240,6 +253,10 @@ static void RunVolume(const std::string &base, bool delaunay = true) {
   mp.parallel_meshing = false;
   OptimizeVolume(mp, mesh);
   WriteFile(out + ".vol3dopt.vol", SaveString(mesh));
+  // Jacobian smoothing of the result (non-tets have no integration points:
+  // their points stay)
+  mesh.ImproveMeshJacobian(mp);
+  WriteFile(out + ".vol3djac.vol", SaveString(mesh));
   std::printf("%s volume: result %d, %d points, %d tets\n", out.c_str(), res, int(mesh.GetNP()), int(mesh.GetNE()));
 }
 
@@ -352,6 +369,61 @@ static void RunQuadBox(const std::string &name, int n, std::vector<int> quad_axe
   RunVolume(name + ".quads");
 }
 
+// <name>.out.vol made second order by hand (edge midpoints, inner ones
+// shifted so that the elements are curved) in <name>.tet10.vol, then
+// ImproveMeshJacobian without a mesh-size function in
+// <name>.tet10.jacobian.vol.
+static void RunTet10(const std::string &name) {
+  Mesh mesh;
+  {
+    std::ifstream f(outdir + "/" + name + ".out.vol");
+    mesh.Load(f);
+  }
+  std::map<std::pair<int, int>, PointIndex> mid;
+  static const int edges[6][2] = {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}};
+  int count = 0;
+  std::vector<Element> els;
+  for (ElementIndex ei : mesh.VolumeElements().Range()) {
+    Element el(mesh[ei]);
+    Element el10(TET10);
+    for (int k = 0; k < 4; k++) el10[k] = el[k];
+    for (int e = 0; e < 6; e++) {
+      PointIndex a = el[edges[e][0]], b = el[edges[e][1]];
+      auto key = std::make_pair(int(min2(a, b) - IndexBASE<PointIndex>()), int(max2(a, b) - IndexBASE<PointIndex>()));
+      auto it = mid.find(key);
+      if (it == mid.end()) {
+        Point<3> pm = Center(mesh[a], mesh[b]);
+        bool inner = mesh[a].Type() == INNERPOINT || mesh[b].Type() == INNERPOINT;
+        if (inner) {
+          count++;
+          pm(0) += 0.001 * ((count * 7) % 5 - 2);
+          pm(1) += 0.001 * ((count * 3) % 5 - 2);
+          pm(2) += 0.001 * ((count * 11) % 5 - 2);
+        }
+        PointIndex pi = mesh.AddPoint(pm, 1, inner ? INNERPOINT : SURFACEPOINT);
+        it = mid.emplace(key, pi).first;
+      }
+      el10[4 + e] = it->second;
+    }
+    el10.SetIndex(el.GetIndex());
+    els.push_back(el10);
+  }
+  mesh.ClearVolumeElements();
+  for (auto &el : els) mesh.AddVolumeElement(el);
+  WriteFile(name + ".tet10.vol", SaveString(mesh));
+  // reloaded, so that both sides start from the file's coordinates and
+  // point types
+  {
+    std::ifstream f(outdir + "/" + name + ".tet10.vol");
+    Mesh loaded;
+    loaded.Load(f);
+    MeshingParameters mp;
+    loaded.ImproveMeshJacobian(mp);
+    WriteFile(name + ".tet10.jacobian.vol", SaveString(loaded));
+    std::printf("%s tet10: %d points, %d elements\n", name.c_str(), int(loaded.GetNP()), int(loaded.GetNE()));
+  }
+}
+
 static void RunCase(const std::string &name, const SurfMesh &s) {
   // surface mesh, saved and reloaded so both sides start from the file
   {
@@ -412,5 +484,7 @@ int main(int argc, char **argv) {
   RunTwoBoxes("twoboxes4_jitter", 4, 0.2);
   RunQuadBox("cube2", 2, {2});
   RunQuadBox("cube3", 3, {0, 1, 2});
+  RunTet10("cube4");
+  RunTet10("sphere2_jitter");
   return 0;
 }

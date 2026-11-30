@@ -32,6 +32,7 @@ pub mod cpp_io;
 pub mod element;
 pub mod hashtable;
 pub mod identifications;
+mod jacobian;
 pub mod index;
 pub mod localh;
 pub mod mesh;

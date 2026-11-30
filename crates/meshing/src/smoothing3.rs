@@ -414,3 +414,154 @@ impl MinFunction for PointFunction1<'_> {
         1e-8 * f * f
     }
 }
+
+/// The summed Jacobian badness of the elements at one point, as a function
+/// of its offset (`JacobianPointFunction`, without its plane constraint).
+///
+/// Like upstream, an evaluation writes the moved point into the point
+/// array and then writes back the start point, both through `MeshPoint`'s
+/// converting constructor: the point ends up in layer 1, not singular.
+struct JacobianPointFunction<'a> {
+    points: std::cell::RefCell<Vec<MeshPoint>>,
+    elements: &'a [netgen_mesh::Element],
+    elementsonpoint: &'a [Vec<ElementIndex>],
+    actpind: usize,
+}
+
+impl JacobianPointFunction<'_> {
+    /// Runs `f` with the point moved by `x`, then puts it back.
+    fn with_moved<R>(&self, x: &[f64], f: impl FnOnce(&[MeshPoint]) -> R) -> R {
+        let k = self.actpind;
+        let hp = *self.points.borrow()[k].point();
+        self.points.borrow_mut()[k] = MeshPoint::new(hp + Vec3::new(x[0], x[1], x[2]), 1, PointType::Inner);
+        let r = f(&self.points.borrow());
+        self.points.borrow_mut()[k] = MeshPoint::new(hp, 1, PointType::Inner);
+        r
+    }
+
+    /// The elements at the point with the point's local number in each
+    /// (the last one, as upstream searches).
+    fn local_elements(&self) -> impl Iterator<Item = (&netgen_mesh::Element, usize)> {
+        self.elementsonpoint[self.actpind].iter().map(|ei| {
+            let el = &self.elements[ei.idx().expect("invalid element")];
+            let lpi = el.pnums().iter().rposition(|pi| pi.idx() == Some(self.actpind)).map_or(0, |k| k + 1);
+            (el, lpi)
+        })
+    }
+}
+
+impl MinFunction for JacobianPointFunction<'_> {
+    fn func(&self, x: &[f64]) -> f64 {
+        self.with_moved(x, |points| {
+            let mut badness = 0.0;
+            for ei in &self.elementsonpoint[self.actpind] {
+                badness += self.elements[ei.idx().expect("invalid element")].calc_jacobian_badness(points);
+            }
+            badness
+        })
+    }
+
+    fn func_grad(&self, x: &[f64], g: &mut [f64]) -> f64 {
+        self.with_moved(x, |points| {
+            let mut badness = 0.0;
+            g.fill(0.0);
+            for (el, lpi) in self.local_elements() {
+                let (bad, hderiv) = el.calc_jacobian_badness_gradient(points, lpi);
+                badness += bad;
+                for k in 0..3 {
+                    g[k] += hderiv[k];
+                }
+            }
+            badness
+        })
+    }
+
+    fn func_deriv(&self, x: &[f64], dir: &[f64], deriv: &mut f64) -> f64 {
+        self.with_moved(x, |points| {
+            let mut badness = 0.0;
+            *deriv = 0.0;
+            let vdir = Vec3::new(dir[0], dir[1], dir[2]);
+            for (el, lpi) in self.local_elements() {
+                let (bad, hderiv) = el.calc_jacobian_badness_dir_deriv(points, lpi, &vdir);
+                badness += bad;
+                *deriv += hderiv;
+            }
+            badness
+        })
+    }
+}
+
+/// Smooths the mesh by the elements' Jacobian badness
+/// (`Mesh::ImproveMeshJacobian`): every inner point in turn (with
+/// [`OptimizeGoal::WorstCase`] only the points of elements with badness
+/// above 1) moved by BFGS to minimize the summed badness of its elements.
+///
+/// Upstream's badness has integration points for tets only, so a point of
+/// any other element has a NaN badness and stays where it is (`el not
+/// ok`).
+pub fn improve_mesh_jacobian(mesh: &mut Mesh, _mp: &MeshingParameters, goal: OptimizeGoal) {
+    let np = mesh.points().len();
+
+    let mut badnodes = vec![false; np];
+    for el in mesh.volume_elements() {
+        if el.calc_jacobian_badness(mesh.points()) > 1.0 {
+            for pi in el.pnums() {
+                badnodes[pi.idx().expect("invalid point")] = true;
+            }
+        }
+    }
+
+    let pointh: Vec<f64> = if mesh.has_local_h(1) {
+        mesh.points().iter().map(|p| mesh.get_h(*p.point(), p.layer().max(0) as usize)).collect()
+    } else {
+        let mut ph = vec![0.0; np];
+        for el in mesh.volume_elements() {
+            let h = cbrt(el.volume(mesh.points()));
+            for pi in &el.pnums()[..el.nv()] {
+                let k = pi.idx().expect("invalid point");
+                if h > ph[k] {
+                    ph[k] = h;
+                }
+            }
+        }
+        ph
+    };
+
+    let mut elementsonpoint: Vec<Vec<ElementIndex>> = vec![Vec::new(); np];
+    for (ei, el) in mesh.volume_elements().iter().enumerate() {
+        for pi in el.pnums() {
+            elementsonpoint[pi.idx().expect("invalid point")].push(ElementIndex::from_usize(ei));
+        }
+    }
+
+    let par = OptiParameters { maxit_linsearch: 20, maxit_bfgs: 20, ..OptiParameters::default() };
+    let points = mesh.points().to_vec();
+    let elements = mesh.volume_elements().to_vec();
+    let mut pf = JacobianPointFunction {
+        points: std::cell::RefCell::new(points),
+        elements: &elements,
+        elementsonpoint: &elementsonpoint,
+        actpind: 0,
+    };
+    for k in 0..np {
+        if pf.points.borrow()[k].typ() != PointType::Inner {
+            continue;
+        }
+        if goal == OptimizeGoal::WorstCase && !badnodes[k] {
+            continue;
+        }
+        let par = OptiParameters { typx: pointh[k], ..par };
+        pf.actpind = k;
+        let mut x = [0.0; 3];
+        if pf.func(&x) < 1e10 {
+            bfgs(&mut x, &pf, &par, 1e-8);
+            // `points[pi](i) += x(i)` on the point the evaluations left in
+            // layer 1
+            let mut points = pf.points.borrow_mut();
+            let p = *points[k].point();
+            points[k] = MeshPoint::new(Point3::new(p[0] + x[0], p[1] + x[1], p[2] + x[2]), 1, PointType::Inner);
+        }
+    }
+    let points = pf.points.into_inner();
+    mesh.points_mut().clone_from_slice(&points);
+}

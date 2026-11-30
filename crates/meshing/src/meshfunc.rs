@@ -539,12 +539,8 @@ pub fn mesh_volume(mp: &MeshingParameters, mesh3d: &mut Mesh) -> Meshing3Result 
 /// Optimizes a volume mesh (`OptimizeVolume`): first only elements worse
 /// than 1000 with the split and swap steps of `mp.optimize3d`, then all
 /// elements with every step of `mp.optimize3d` (`c` combine, `d` split,
-/// `D` split2, `s` swap, `t` swap2, `m`/`M` smoothing), `mp.optsteps3d`
-/// times each.
-///
-/// # Panics
-///
-/// On the step `j` (`ImproveMeshJacobian`), which is not ported yet.
+/// `D` split2, `s` swap, `t` swap2, `m`/`M` smoothing, `j` Jacobian
+/// smoothing), `mp.optsteps3d` times each.
 pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
     mesh.calc_surfaces_of_node();
     let mut optmesh = MeshOptimize3d::new(mesh, mp, OptimizeGoal::Quality);
@@ -584,7 +580,7 @@ pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
                 't' => optmesh.swap_improve2(false),
                 // `mesh3d.ImproveMesh(mp)`: default goal, badness cache kept
                 'm' | 'M' => crate::smoothing3::improve_mesh(optmesh.mesh(), mp, OptimizeGoal::Quality),
-                'j' => panic!("ImproveMeshJacobian is not ported"),
+                'j' => crate::smoothing3::improve_mesh_jacobian(optmesh.mesh(), mp, OptimizeGoal::Quality),
                 _ => {}
             }
         }
