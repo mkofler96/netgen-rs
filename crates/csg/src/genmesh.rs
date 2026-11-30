@@ -1,9 +1,9 @@
 //! Mesh generation of CSG geometries (`genmesh.cpp`): special points,
 //! edges, surfaces and volume.
 
-use netgen_gprim::{Box3d, Point3};
+use netgen_gprim::{BBox, Box3d, BoxSphere, Point3, Vec3};
 use netgen_mesh::cpp_io::Ostream;
-use netgen_mesh::element::{Element0d, PointGeomInfo, Segment};
+use netgen_mesh::element::{Element0d, PointGeomInfo, PointType, Segment};
 use netgen_mesh::index::{EdgeRegionIndex, FaceRegionIndex, PointIndex, SurfaceElementIndex, VertexRegionIndex};
 use netgen_mesh::region::FaceRegion;
 use netgen_mesh::Mesh;
@@ -19,7 +19,7 @@ use netgen_meshing::params::MeshingParameters;
 
 use crate::meshsurf::CsgSurfaceChart;
 
-use crate::csgeom::CsGeometry;
+use crate::csgeom::{CsGeometry, SingularEdgeSpec};
 use crate::edgeflw::{EdgeCalculation, EdgeError};
 use crate::specpoin::{LayerPoint, SpecPointError, SpecialPoint, SpecialPointCalculation};
 
@@ -119,11 +119,8 @@ fn find_edges(
     mesh: &mut Mesh,
     st: &mut State,
     mparam: &MeshingParameters,
-    _setmeshsize: bool,
+    setmeshsize: bool,
 ) -> Result<(), CsgMeshError> {
-    if !geom.singedges.is_empty() || !geom.singpoints.is_empty() {
-        return Err(CsgMeshError::Unsupported("singular edges and points".into()));
-    }
     let ideps = geom.id_eps();
     let seg_seginfo = {
         let mut ec = EdgeCalculation::new(geom, &mut st.specpoints, mparam);
@@ -131,6 +128,16 @@ fn find_edges(
         ec.calc(mparam.maxh, mesh)?;
         ec.seg_seginfo
     };
+    for i in 0..geom.singedges.len() {
+        let points = singular_edge_find_points(geom, i, mesh);
+        if setmeshsize {
+            let globalh = 10. * geom.bounding_box().diam();
+            singular_edge_set_mesh_size(&geom.singedges[i], &points, mesh, globalh);
+        }
+    }
+    for i in 0..geom.singpoints.len() {
+        singular_point_find_points(geom, i, mesh);
+    }
     for edi in 0..mesh.edge_descriptors().len() {
         let ed = mesh.edge_descriptors()[edi].clone();
         let surf_rep = ed.index().nr1();
@@ -163,6 +170,92 @@ fn find_edges(
     // seg_seginfo, which `EdgeCalculation::calc` resets to zero.
     debug_assert!(seg_seginfo.iter().all(|&s| s == 0));
     Ok(())
+}
+
+/// `SingularEdge::FindPointsOnEdge`: marks the segments between the two
+/// solids singular and returns their points.
+fn singular_edge_find_points(geom: &CsGeometry, nr: usize, mesh: &mut Mesh) -> Vec<Point3> {
+    let se = &geom.singedges[nr];
+    let rep = |v: Vec<i32>| -> Vec<i32> { v.into_iter().map(|s| geom.surface_class_representant(s)).collect() };
+    let si1 = rep(se.sol1.surface_indices(&geom.prims));
+    let si2 = rep(se.sol2.surface_indices(&geom.prims));
+    let mut points = Vec::new();
+    for si in 0..mesh.segments().len() {
+        let seg = mesh.segments()[si];
+        let ed = mesh.edge_descriptor(seg.index()).expect("edge descriptor").clone();
+        if se.domnr != -1 && se.domnr != ed.domain_in() && se.domnr != ed.domain_out() {
+            continue;
+        }
+        let surfi1 = geom.surface_class_representant(ed.surfnr(0));
+        let surfi2 = geom.surface_class_representant(ed.surfnr(1));
+        if (si1.contains(&surfi1) && si2.contains(&surfi2)) || (si1.contains(&surfi2) && si2.contains(&surfi1)) {
+            let pt = |pi: PointIndex| *mesh.points()[pi.idx().expect("point")].point();
+            points.push(pt(seg[0]));
+            points.push(pt(seg[1]));
+            let edm = mesh.edge_descriptor_mut(seg.index()).expect("edge descriptor");
+            edm.set_sing_edge_left(se.factor);
+            edm.set_sing_edge_right(se.factor);
+        }
+    }
+    points
+}
+
+/// `SingularEdge::SetMeshSize` (with `beta = 1`).
+fn singular_edge_set_mesh_size(se: &SingularEdgeSpec, points: &[Point3], mesh: &mut Mesh, globalh: f64) {
+    let beta: f64 = 1.0;
+    let mut hloc = globalh.powf(1.0 / beta);
+    if se.maxhinit > 0.0 && se.maxhinit < hloc {
+        hloc = se.maxhinit;
+        if points.len() > 1 {
+            for i in 0..points.len() - 1 {
+                mesh.restrict_local_h_line(points[i], points[i + 1], hloc, 1);
+            }
+        } else {
+            for p in points {
+                mesh.restrict_local_h(*p, hloc, 1);
+            }
+        }
+    } else {
+        for p in points {
+            mesh.restrict_local_h(*p, hloc, 1);
+        }
+    }
+}
+
+/// `SingularPoint::FindPoints`: marks fixed points on three solids'
+/// boundaries with at least three surfaces singular.
+fn singular_point_find_points(geom: &mut CsGeometry, nr: usize, mesh: &mut Mesh) {
+    let sols = geom.singpoints[nr].sols.clone();
+    let factor = geom.singpoints[nr].factor;
+    let mut surfk = Vec::new();
+    for k in 0..mesh.points().len() {
+        if mesh.points()[k].typ() != PointType::Fixed {
+            continue;
+        }
+        let p = *mesh.points()[k].point();
+        let prims = &geom.prims;
+        if !sols.iter().all(|s| s.is_in(prims, &p, 1e-6) && !s.is_strict_in(prims, &p, 1e-6)) {
+            continue;
+        }
+        let mut surf: Vec<i32> = Vec::new();
+        for solk in &sols {
+            let Some(tansol) = solk.tangential_solid(&geom.prims, &p, &mut surfk, 1e-3) else {
+                continue;
+            };
+            let d = Vec3::new(1e-3, 1e-3, 1e-3);
+            let b = BoxSphere::new(BBox::new(p - d, p + d));
+            surfk = geom.surface_indices_in_box_raw(&tansol, &b);
+            for s in &surfk {
+                if !surf.contains(s) {
+                    surf.push(*s);
+                }
+            }
+        }
+        if surf.len() < 3 {
+            continue;
+        }
+        mesh.points_mut()[k].set_singularity(factor);
+    }
 }
 
 /// Meshes a CSG geometry up to step `mparam.perfstepsend`

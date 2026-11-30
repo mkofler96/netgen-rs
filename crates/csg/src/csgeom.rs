@@ -515,6 +515,16 @@ impl CsGeometry {
         locsurf
     }
 
+    /// The surfaces of the solid that are active in `box`, without
+    /// removing duplicates (`IterateSolid (rpi)`, `GetSurfaceIndices`,
+    /// `IterateSolid (urpi)`).
+    pub fn surface_indices_in_box_raw(&mut self, sol: &Solid, b: &BoxSphere<3>) -> Vec<i32> {
+        self.reduce_solid(sol, b);
+        let locsurf = sol.surface_indices(&self.prims);
+        self.unreduce_solid(sol);
+        locsurf
+    }
+
     /// The surface classes of the solid that matter in `box`, each once
     /// (`GetIndependentSurfaceIndices (sol, box, locsurf)`).
     pub fn independent_surface_indices_in_box(&mut self, sol: &Solid, b: &BoxSphere<3>) -> Vec<i32> {
