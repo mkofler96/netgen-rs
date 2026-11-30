@@ -295,6 +295,34 @@ static void RunCurved(const std::string &name, double x1, double y1, double z1, 
   for (int order : {2, 3, 4}) {
     mesh->BuildCurvedElements(&geo->GetRefinement(), order);
     WriteFile(name + ".curved" + std::to_string(order) + ".vol", SaveString(*mesh));
+    // the curved segments and surface elements evaluated
+    std::ostringstream ev;
+    char buf[64];
+    auto put = [&](double v) {
+      std::snprintf(buf, sizeof(buf), "%.17g ", v);
+      ev << buf;
+    };
+    auto &ce = mesh->GetCurvedElements();
+    for (int i = 0; i < int(mesh->GetNSeg()); i++)
+      for (double xi : {0.2, 0.7}) {
+        Point<3> x;
+        Vec<3> d;
+        ce.CalcSegmentTransformation(xi, SegmentIndex::FromNr0(i), x, d);
+        for (int k = 0; k < 3; k++) put(x(k));
+        for (int k = 0; k < 3; k++) put(d(k));
+        ev << "\n";
+      }
+    for (int i = 0; i < int(mesh->GetNSE()); i++)
+      for (auto xi : {Point<2>(0.2, 0.3), Point<2>(1.0 / 3, 1.0 / 3), Point<2>(0.6, 0.1)}) {
+        Point<3> x;
+        Mat<3, 2> d;
+        ce.CalcSurfaceTransformation(xi, SurfaceElementIndex::FromNr0(i), x, d);
+        for (int k = 0; k < 3; k++) put(x(k));
+        for (int k = 0; k < 3; k++)
+          for (int l = 0; l < 2; l++) put(d(k, l));
+        ev << "\n";
+      }
+    WriteFile(name + ".eval" + std::to_string(order) + ".txt", ev.str());
   }
   std::printf("%s: %d points, %d tets, result %d, curved\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNE()), res);
 }

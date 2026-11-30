@@ -715,9 +715,54 @@ fn curved_elements_match_cpp() {
         }
     };
     check(&mut mesh, "cube_bump.vol");
+    let mut eval_failures: Vec<String> = Vec::new();
     for order in [2, 3, 4] {
         geo.build_curved_elements(&mut mesh, order, false);
         check(&mut mesh, &format!("cube_bump.curved{order}.vol"));
+        // evaluations of the curved segments and surface elements
+        let ev = netgen_meshing::curvedelems::CurvedEvaluator::new(&mesh);
+        let mut out = String::new();
+        let mut put = |v: f64| {
+            out.push_str(&netgen_mesh::cpp_io::format_general(v, 17, false));
+            out.push(' ');
+        };
+        for i in 0..mesh.segments().len() {
+            for xi in [0.2, 0.7] {
+                let (x, d) = ev.segment_transformation(i, xi);
+                for k in 0..3 {
+                    put(x[k]);
+                }
+                for k in 0..3 {
+                    put(d[k]);
+                }
+                put(f64::NAN);
+            }
+        }
+        for i in 0..mesh.surface_elements().len() {
+            for xi in [[0.2, 0.3], [1.0 / 3.0, 1.0 / 3.0], [0.6, 0.1]] {
+                let (x, d) = ev.surface_transformation(i, xi);
+                for k in 0..3 {
+                    put(x[k]);
+                }
+                for row in d {
+                    for v in row {
+                        put(v);
+                    }
+                }
+                put(f64::NAN);
+            }
+        }
+        let out = out.replace("nan ", "\n");
+        let expected = std::fs::read_to_string(data(&format!("cube_bump.eval{order}.txt"))).expect("golden file");
+        if expected != out {
+            let line = expected.lines().zip(out.lines()).position(|(a, b)| a != b).map_or(0, |l| l + 1);
+            eval_failures.push(format!(
+                "cube_bump.eval{order}.txt: line {line}\n  C++:  {}\n  Rust: {}",
+                expected.lines().nth(line.saturating_sub(1)).unwrap_or(""),
+                out.lines().nth(line.saturating_sub(1)).unwrap_or("")
+            ));
+        }
     }
+    failures.extend(eval_failures);
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }

@@ -888,3 +888,435 @@ fn compress_coefficients(ce: &mut CurvedElements) {
         *l = newbase;
     }
 }
+
+/// The arithmetic the shape functions use, for plain numbers and for
+/// ngcore's `AutoDiff<2>` (`AutoDiffRec`), whose division by a number is a
+/// multiplication by its inverse.
+pub(crate) trait Scalar: Copy {
+    fn cst(v: f64) -> Self;
+    fn add(self, o: Self) -> Self;
+    fn sub(self, o: Self) -> Self;
+    fn mul(self, o: Self) -> Self;
+    /// `s * self`
+    fn smul(self, s: f64) -> Self;
+    /// `self / s`
+    fn sdiv(self, s: f64) -> Self;
+    /// `s - self`
+    fn rsub(self, s: f64) -> Self;
+    /// `self - s`
+    fn subs(self, s: f64) -> Self;
+}
+
+impl Scalar for f64 {
+    fn cst(v: f64) -> Self {
+        v
+    }
+    fn add(self, o: Self) -> Self {
+        self + o
+    }
+    fn sub(self, o: Self) -> Self {
+        self - o
+    }
+    fn mul(self, o: Self) -> Self {
+        self * o
+    }
+    fn smul(self, s: f64) -> Self {
+        s * self
+    }
+    fn sdiv(self, s: f64) -> Self {
+        self / s
+    }
+    fn rsub(self, s: f64) -> Self {
+        s - self
+    }
+    fn subs(self, s: f64) -> Self {
+        self - s
+    }
+}
+
+/// `AutoDiff<2, double>`: a value and its two partial derivatives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ad2 {
+    /// The value.
+    pub v: f64,
+    /// The derivatives.
+    pub d: [f64; 2],
+}
+
+impl Ad2 {
+    /// The variable `diffindex` with value `v`.
+    pub fn var(v: f64, diffindex: usize) -> Self {
+        let mut d = [0.0; 2];
+        d[diffindex] = 1.0;
+        Self { v, d }
+    }
+}
+
+impl Scalar for Ad2 {
+    fn cst(v: f64) -> Self {
+        Self { v, d: [0.0; 2] }
+    }
+    fn add(self, o: Self) -> Self {
+        Self { v: self.v + o.v, d: [self.d[0] + o.d[0], self.d[1] + o.d[1]] }
+    }
+    fn sub(self, o: Self) -> Self {
+        Self { v: self.v - o.v, d: [self.d[0] - o.d[0], self.d[1] - o.d[1]] }
+    }
+    fn mul(self, o: Self) -> Self {
+        Self { v: self.v * o.v, d: [0, 1].map(|k| self.v * o.d[k] + o.v * self.d[k]) }
+    }
+    fn smul(self, s: f64) -> Self {
+        Self { v: s * self.v, d: [s * self.d[0], s * self.d[1]] }
+    }
+    fn sdiv(self, s: f64) -> Self {
+        self.smul(1.0 / s)
+    }
+    fn rsub(self, s: f64) -> Self {
+        Self { v: s - self.v, d: [-self.d[0], -self.d[1]] }
+    }
+    fn subs(self, s: f64) -> Self {
+        Self { v: self.v - s, d: self.d }
+    }
+}
+
+/// `CalcEdgeShapeLambda`.
+fn edge_shape_lambda<T: Scalar>(n: i32, x: T, mut func: impl FnMut(usize, T)) {
+    let (mut p1, mut p2) = (x, T::cst(-1.0));
+    for j in 2..=n {
+        let p3 = p2;
+        p2 = p1;
+        p1 = x.smul((2 * j - 3) as f64).mul(p2).sub(p3.smul((j - 3) as f64)).sdiv(j as f64);
+        func((j - 2) as usize, p1);
+    }
+}
+
+/// `CalcScaledEdgeShapeLambda`.
+fn scaled_edge_shape_lambda<T: Scalar>(n: i32, x: T, t: T, mut func: impl FnMut(usize, T)) {
+    let (mut p1, mut p2) = (x, T::cst(-1.0));
+    let tt = t.mul(t);
+    for j in 0..=n - 2 {
+        let p3 = p2;
+        p2 = p1;
+        let c0 = (2 * j + 1) as f64 / (j + 2) as f64;
+        let c1 = -((j - 1) as f64) / (j + 2) as f64;
+        p1 = x.smul(c0).mul(p2).add(tt.smul(c1).mul(p3));
+        func(j as usize, p1);
+    }
+}
+
+impl JacobiRecPol {
+    /// `EvaluateLambda`.
+    fn evaluate_lambda<T: Scalar>(&self, n: i32, x: T, mut func: impl FnMut(usize, T)) {
+        let (mut p1, mut p2) = (T::cst(1.0), T::cst(0.0));
+        if n >= 0 {
+            p2 = T::cst(1.0);
+            func(0, p2);
+        }
+        if n >= 1 {
+            p1 = T::cst(self.a[0]).add(x.smul(self.b[0]));
+            func(1, p1);
+        }
+        for i in 1..n.max(0) as usize {
+            let p3 = p2;
+            p2 = p1;
+            p1 = T::cst(self.a[i]).add(x.smul(self.b[i])).mul(p2).sub(p3.smul(self.c[i]));
+            func(i + 1, p1);
+        }
+    }
+
+    /// `EvaluateScaledLambda`.
+    fn evaluate_scaled_lambda<T: Scalar>(&self, n: i32, x: T, y: T, mut func: impl FnMut(usize, T)) {
+        let (mut p1, mut p2) = (T::cst(1.0), T::cst(0.0));
+        if n >= 0 {
+            p2 = T::cst(1.0);
+            func(0, p2);
+        }
+        if n >= 1 {
+            p1 = y.smul(self.a[0]).add(x.smul(self.b[0]));
+            func(1, p1);
+        }
+        for i in 1..n.max(0) as usize {
+            let p3 = p2;
+            p2 = p1;
+            p1 = y.smul(self.a[i]).add(x.smul(self.b[i])).mul(p2).sub(y.smul(self.c[i]).mul(y).mul(p3));
+            func(i + 1, p1);
+        }
+    }
+}
+
+/// Evaluates curved elements (`CalcSegmentTransformation`,
+/// `CalcSurfaceTransformation`) of a mesh with an up-to-date topology
+/// numbering.
+pub struct CurvedEvaluator<'m> {
+    mesh: &'m Mesh,
+    topo: Topo,
+    jacpols2: Vec<JacobiRecPol>,
+    jacpol22: JacobiRecPol,
+}
+
+impl<'m> CurvedEvaluator<'m> {
+    /// An evaluator for `mesh` (call [`Mesh::update_topology`] first).
+    pub fn new(mesh: &'m Mesh) -> Self {
+        Self {
+            mesh,
+            topo: Topo::new(mesh),
+            jacpols2: (0..100).map(|i| JacobiRecPol::new(100, i as f64, 2.0)).collect(),
+            jacpol22: JacobiRecPol::new(100, 2.0, 2.0),
+        }
+    }
+
+    fn pt(&self, pi: PointIndex) -> Point3 {
+        *self.mesh.points()[pidx(pi)].point()
+    }
+
+    /// The point of segment `si` at `xi` and its derivative
+    /// (`CalcSegmentTransformation`).
+    pub fn segment_transformation(&self, si: usize, xi: f64) -> (Point3, Vec3) {
+        let ce = &self.mesh.curved;
+        let seg = self.mesh.segments()[si];
+        if ce.order == 1 {
+            let (p0, p1) = (self.pt(seg[0]).to_vector(), self.pt(seg[1]).to_vector());
+            if !seg[2].is_valid() {
+                return ((xi * p0 + (1.0 - xi) * p1).to_point(), p0 - p1);
+            }
+            let p2 = self.pt(seg[2]).to_vector();
+            let x = 2.0 * (xi - 1.0) * (xi - 0.5) * p1 + 4.0 * xi * (1.0 - xi) * p2 + 2.0 * xi * (xi - 0.5) * p0;
+            let d = (4.0 * xi - 1.0) * p0 + (4.0 * xi - 3.0) * p1 + (4.0 - 8.0 * xi) * p2;
+            return (x.to_point(), d);
+        }
+        let edgenr = self.topo.edge(seg[0], seg[1]);
+        let eorder = ce.edgeorder[edgenr];
+        let ndof = 2 + (eorder - 1).max(0) as usize;
+        let mut shapes = vec![0.0; ndof];
+        let mut dshapes = vec![0.0; ndof];
+        shapes[0] = xi;
+        shapes[1] = 1.0 - xi;
+        dshapes[0] = 1.0;
+        dshapes[1] = -1.0;
+        let (mut x2, mut fac) = (xi, 2.0);
+        if seg[0] > seg[1] {
+            x2 = 1.0 - xi;
+            fac *= -1.0;
+        }
+        calc_edge_shape(eorder, 2.0 * x2 - 1.0, &mut shapes[2..]);
+        // CalcEdgeDx
+        {
+            let (mut p1, mut p2) = (2.0 * x2 - 1.0, -1.0);
+            let (mut p1dx, mut p2dx) = (1.0, 0.0);
+            let x = 2.0 * x2 - 1.0;
+            for j in 2..=eorder {
+                let p3 = p2;
+                p2 = p1;
+                let p3dx = p2dx;
+                p2dx = p1dx;
+                p1 = ((2 * j - 3) as f64 * x * p2 - (j - 3) as f64 * p3) / j as f64;
+                p1dx = ((2 * j - 3) as f64 * (x * p2dx + p2) - (j - 3) as f64 * p3dx) / j as f64;
+                dshapes[(j - 2 + 2) as usize] = p1dx;
+            }
+        }
+        for d in dshapes.iter_mut().skip(2) {
+            *d *= fac;
+        }
+        let mut coefs = vec![self.pt(seg[0]).to_vector(), self.pt(seg[1]).to_vector()];
+        let first = ce.edgecoeffsindex[edgenr] as usize;
+        let next = ce.edgecoeffsindex[edgenr + 1] as usize;
+        coefs.extend_from_slice(&ce.edgecoeffs[first..next]);
+        let mut x = [0.0; 3];
+        let mut d = [0.0; 3];
+        for i in 0..ndof {
+            for j in 0..3 {
+                x[j] += shapes[i] * coefs[i][j];
+            }
+        }
+        for i in 0..ndof {
+            for j in 0..3 {
+                d[j] += dshapes[i] * coefs[i][j];
+            }
+        }
+        (Point3::new(x[0], x[1], x[2]), Vec3::new(d[0], d[1], d[2]))
+    }
+
+    /// The point of surface element `sei` at `xi` and its Jacobian
+    /// (`CalcSurfaceTransformation` through `EvaluateMappingAD`).
+    ///
+    /// # Panics
+    ///
+    /// For rational curving and element types other than triangles and
+    /// quads (and their second-order variants).
+    pub fn surface_transformation(&self, sei: usize, xi: [f64; 2]) -> (Point3, [[f64; 2]; 3]) {
+        let m = self.mapping(sei, Ad2::var(xi[0], 0), Ad2::var(xi[1], 1));
+        (Point3::new(m[0].v, m[1].v, m[2].v), [m[0].d, m[1].d, m[2].d])
+    }
+
+    /// `EvaluateMappingAD<3>`.
+    fn mapping<T: Scalar>(&self, sei: usize, x: T, y: T) -> [T; 3] {
+        let ce = &self.mesh.curved;
+        assert!(!(ce.rational && ce.order >= 2), "rational curved elements are not ported");
+        let el = &self.mesh.surface_elements()[sei];
+        let mut mx = [T::cst(0.0); 3];
+        let add_point = |mx: &mut [T; 3], p: Point3, lam: T| {
+            for k in 0..3 {
+                mx[k] = mx[k].add(lam.smul(p[k]));
+            }
+        };
+        let edgenrs = |s: &Self| s.topo.element_edges(el.typ(), el.pnums());
+        match el.typ() {
+            ElementType::Trig6 => {
+                let lam3 = x.rsub(1.0).sub(y);
+                let lami = [
+                    x.mul(x.smul(2.0).subs(1.0)),
+                    y.mul(y.smul(2.0).subs(1.0)),
+                    lam3.mul(lam3.smul(2.0).subs(1.0)),
+                    y.smul(4.0).mul(lam3),
+                    x.smul(4.0).mul(lam3),
+                    x.smul(4.0).mul(y),
+                ];
+                for j in 0..6 {
+                    add_point(&mut mx, self.pt(el[j]), lami[j]);
+                }
+            }
+            ElementType::Trig => {
+                let lami = [x, y, x.rsub(1.0).sub(y)];
+                for j in 0..3 {
+                    add_point(&mut mx, self.pt(el[j]), lami[j]);
+                }
+                if ce.order == 1 {
+                    return mx;
+                }
+                let enrs = edgenrs(self);
+                let edges = ElementType::Trig.edges();
+                for i in 0..3 {
+                    let eorder = ce.edgeorder[enrs[i]];
+                    if eorder >= 2 {
+                        let first = ce.edgecoeffsindex[enrs[i]] as usize;
+                        let (mut vi1, mut vi2) = (edges[i][0] as usize, edges[i][1] as usize);
+                        if el[vi1] > el[vi2] {
+                            std::mem::swap(&mut vi1, &mut vi2);
+                        }
+                        scaled_edge_shape_lambda(
+                            eorder,
+                            lami[vi1].sub(lami[vi2]),
+                            lami[vi1].add(lami[vi2]),
+                            |i, shape| {
+                                for k in 0..3 {
+                                    mx[k] = mx[k].add(shape.smul(ce.edgecoeffs[first + i][k]));
+                                }
+                            },
+                        );
+                    }
+                }
+                let facenr = self.topo.face_of[&Topo::key(el.vertices())];
+                let forder = ce.faceorder[facenr];
+                if forder >= 3 {
+                    let first = ce.facecoeffsindex[facenr] as usize;
+                    let mut fnums = [0usize, 1, 2];
+                    if el[fnums[0]] > el[fnums[1]] {
+                        fnums.swap(0, 1);
+                    }
+                    if el[fnums[1]] > el[fnums[2]] {
+                        fnums.swap(1, 2);
+                    }
+                    if el[fnums[0]] > el[fnums[1]] {
+                        fnums.swap(0, 1);
+                    }
+                    // CalcScaledTrigShapeLambda (forder, x, y, t = 1)
+                    let (sx, sy, t) = (lami[fnums[1]].sub(lami[fnums[0]]), lami[fnums[2]], T::cst(1.0));
+                    let bub = t.add(sx).sub(sy).mul(sy).mul(t.sub(sx).sub(sy));
+                    let mut ii = 0;
+                    self.jacpols2[2].evaluate_scaled_lambda(forder - 3, sx, t.sub(sy), |ix, valx| {
+                        self.jacpols2[2 * ix + 5].evaluate_scaled_lambda(
+                            forder - 3 - ix as i32,
+                            sy.smul(2.0).subs(1.0),
+                            t,
+                            |_iy, valy| {
+                                let shape = bub.mul(valx).mul(valy);
+                                for k in 0..3 {
+                                    mx[k] = mx[k].add(shape.smul(ce.facecoeffs[first + ii][k]));
+                                }
+                                ii += 1;
+                            },
+                        );
+                    });
+                }
+            }
+            ElementType::Quad => {
+                let lami = [x.rsub(1.0).mul(y.rsub(1.0)), x.mul(y.rsub(1.0)), x.mul(y), x.rsub(1.0).mul(y)];
+                let mui = [x.rsub(1.0).add(y.rsub(1.0)), x.add(y.rsub(1.0)), x.add(y), x.rsub(1.0).add(y)];
+                for j in 0..4 {
+                    add_point(&mut mx, self.pt(el[j]), lami[j]);
+                }
+                if ce.order == 1 {
+                    return mx;
+                }
+                let enrs = edgenrs(self);
+                let edges = ElementType::Quad.edges();
+                for i in 0..4 {
+                    let eorder = ce.edgeorder[enrs[i]];
+                    if eorder >= 2 {
+                        let first = ce.edgecoeffsindex[enrs[i]] as usize;
+                        let (mut vi1, mut vi2) = (edges[i][0] as usize, edges[i][1] as usize);
+                        if el[vi1] > el[vi2] {
+                            std::mem::swap(&mut vi1, &mut vi2);
+                        }
+                        let lame = lami[vi1].add(lami[vi2]);
+                        edge_shape_lambda(eorder, mui[vi1].sub(mui[vi2]), |i, shape| {
+                            let s = lame.mul(shape);
+                            for k in 0..3 {
+                                mx[k] = mx[k].add(s.smul(ce.edgecoeffs[first + i][k]));
+                            }
+                        });
+                    }
+                }
+                let facenr = self.topo.face_of[&Topo::key(el.vertices())];
+                let forder = ce.faceorder[facenr];
+                if forder >= 2 {
+                    let first = ce.facecoeffsindex[facenr] as usize;
+                    let mut fmin = 0;
+                    for j in 1..4 {
+                        if el[j] < el[fmin] {
+                            fmin = j;
+                        }
+                    }
+                    let mut fnums = [fmin, (fmin + 1) % 4, (fmin + 2) % 4, (fmin + 3) % 4];
+                    if el[fnums[3]] < el[fnums[1]] {
+                        fnums.swap(1, 3);
+                    }
+                    let (qx, qy) = (mui[fnums[1]].sub(mui[fnums[0]]), mui[fnums[3]].sub(mui[fnums[0]]));
+                    let bub = qx.mul(qx).rsub(1.0).mul(qy.mul(qy).rsub(1.0));
+                    let mut ii = 0;
+                    self.jacpol22.evaluate_lambda(forder - 2, qx, |_ix, valx| {
+                        self.jacpol22.evaluate_lambda(forder - 2, qy, |_iy, valy| {
+                            let shape = bub.mul(valx).mul(valy);
+                            for k in 0..3 {
+                                mx[k] = mx[k].add(shape.smul(ce.facecoeffs[first + ii][k]));
+                            }
+                            ii += 1;
+                        });
+                    });
+                }
+            }
+            ElementType::Quad8 => {
+                let (omx, omy) = (x.rsub(1.0), y.rsub(1.0));
+                let mut lami = [
+                    omx.mul(omy),
+                    x.mul(omy),
+                    x.mul(y),
+                    omx.mul(y),
+                    omx.smul(4.0).mul(x).mul(omy),
+                    omx.smul(4.0).mul(x).mul(y),
+                    omy.smul(4.0).mul(y).mul(omx),
+                    omy.smul(4.0).mul(y).mul(x),
+                ];
+                lami[0] = lami[0].sub(lami[4].add(lami[6]).smul(0.5));
+                lami[1] = lami[1].sub(lami[4].add(lami[7]).smul(0.5));
+                lami[2] = lami[2].sub(lami[5].add(lami[7]).smul(0.5));
+                lami[3] = lami[3].sub(lami[5].add(lami[6]).smul(0.5));
+                for j in 0..8 {
+                    add_point(&mut mx, self.pt(el[j]), lami[j]);
+                }
+            }
+            t => panic!("curved surface element of type {t:?} not handled"),
+        }
+        mx
+    }
+}
