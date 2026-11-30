@@ -11,6 +11,7 @@
 #include <meshing.hpp>
 #include <csg/csg.hpp>
 #include <geometry2d.hpp>
+#include <meshing/validate.hpp>
 
 #include <cstdio>
 #include <fstream>
@@ -76,6 +77,39 @@ static void Dump(const std::string &name, Mesh &mesh) {
   WriteFile(name, os.str());
 }
 
+// GetPureBadness and Validate after a bisection: <name>.validate.txt.
+static void DumpValidate(const std::string &name, Mesh &mesh) {
+  if (mesh.GetNE() == 0) return;
+  std::ostringstream os;
+  char buf[64];
+  auto put = [&](double v) {
+    std::snprintf(buf, sizeof(buf), "%.17g ", v);
+    os << buf;
+  };
+  TBitArray<PointIndex> isnew(mesh.GetNP());
+  isnew.Clear();
+  for (auto pi : mesh.Points().Range())
+    if (mesh.mlbetweennodes.Range().Contains(pi) && mesh.mlbetweennodes[pi][0].IsValid()) isnew.SetBit(pi);
+  Array<double, PointIndex> pure;
+  GetPureBadness(mesh, pure, isnew);
+  for (auto v : pure) put(v);
+  os << "\n";
+  for (auto [mw, local] : {std::pair{1.2, false}, std::pair{1.2, true}, std::pair{-1.0, false}}) {
+    Array<ElementIndex> bad;
+    Array<double, ElementIndex> qloss;
+    double w = Validate(mesh, bad, pure, mw, local, &qloss);
+    put(w);
+    os << bad.Size() << ":";
+    for (auto e : bad) os << " " << e.Nr0();
+    os << "\n";
+    if (mw > 0) {
+      for (auto v : qloss) put(v);
+      os << "\n";
+    }
+  }
+  WriteFile(name, os.str());
+}
+
 static void Bisect2(const std::string &name, Mesh &mesh, const Refinement &ref, double xmax1, double xmax2,
                     bool hp) {
   WriteFile(name + ".vol", SaveString(mesh));
@@ -86,6 +120,7 @@ static void Bisect2(const std::string &name, Mesh &mesh, const Refinement &ref, 
   ref.Bisect(mesh, opt);
   WriteFile(name + ".b1.vol", SaveString(mesh));
   Dump(name + ".b1.txt", mesh);
+  DumpValidate(name + ".validate.txt", mesh);
   Mark(mesh, xmax2);
   ref.Bisect(mesh, opt);
   WriteFile(name + ".b2.vol", SaveString(mesh));

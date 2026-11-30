@@ -35,3 +35,4 @@ pub mod secondorder;
 pub mod smoothing2;
 pub mod smoothing3;
 pub mod surfacechart;
+pub mod validate;

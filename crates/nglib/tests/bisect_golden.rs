@@ -81,6 +81,30 @@ fn dump(mesh: &Mesh) -> String {
     os
 }
 
+fn dump_validate(mesh: &mut Mesh) -> String {
+    use netgen_meshing::validate::{get_pure_badness, validate};
+    let g = |v: f64| netgen_mesh::cpp_io::format_general(v, 17, false) + " ";
+    let isnew: Vec<bool> =
+        (0..mesh.points().len()).map(|i| mesh.mlbetweennodes.get(i).is_some_and(|b| b[0].is_valid())).collect();
+    let pure = get_pure_badness(mesh, &isnew);
+    let mut os: String = pure.iter().map(|&v| g(v)).collect();
+    os += "\n";
+    for (mw, local) in [(1.2, false), (1.2, true), (-1.0, false)] {
+        let v = validate(mesh, &pure, mw, local);
+        os += &g(v.worsening);
+        os += &format!("{}:", v.bad_elements.len());
+        for e in &v.bad_elements {
+            os += &format!(" {e}");
+        }
+        os += "\n";
+        if mw > 0.0 {
+            os += &v.quality_loss.iter().map(|&q| g(q)).collect::<String>();
+            os += "\n";
+        }
+    }
+    os
+}
+
 fn bisect2(
     failures: &mut Vec<String>,
     name: &str,
@@ -112,6 +136,13 @@ fn bisect2(
         if let Some(d) = first_diff(&format!("{f}.txt"), &read(&format!("{f}.txt")), &dump(mesh)) {
             failures.push(d);
             return;
+        }
+        if step == 0 && !mesh.volume_elements().is_empty() {
+            let file = format!("{name}.validate.txt");
+            if let Some(d) = first_diff(&file, &read(&file), &dump_validate(mesh)) {
+                failures.push(d);
+                return;
+            }
         }
     }
 }
