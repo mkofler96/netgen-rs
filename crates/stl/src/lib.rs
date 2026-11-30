@@ -19,7 +19,8 @@ mod tool;
 mod topology;
 
 pub use geom::StlGeometry;
+pub use geom::StlStatus;
 pub use line::{StlEdge, StlLine, ED_CANDIDATE, ED_CONFIRMED, ED_EXCLUDED, ED_UNDEFINED};
-pub use surface::{generate_mesh, stl_meshing, StlMeshingResult};
+pub use surface::{generate_mesh, stl_meshing, stl_surface_meshing, stl_surface_optimization, StlMeshingResult};
 pub use tool::{StlChart, StlParameters};
-pub use topology::{LoadError, StlTopEdge, StlTriangle};
+pub use topology::{LoadError, ReadTriangle, StlTopEdge, StlTriangle};

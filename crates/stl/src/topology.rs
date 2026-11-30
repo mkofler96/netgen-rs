@@ -321,9 +321,18 @@ impl std::error::Error for LoadError {}
 
 /// A triangle as read (`STLReadTriangle`).
 #[derive(Clone, Copy, Debug)]
-struct ReadTriangle {
-    pts: [Point3; 3],
-    normal: Vec3,
+pub struct ReadTriangle {
+    /// The corners.
+    pub pts: [Point3; 3],
+    /// The normal as given.
+    pub normal: Vec3,
+}
+
+impl ReadTriangle {
+    /// A triangle with its normal.
+    pub fn new(pts: [Point3; 3], normal: Vec3) -> Self {
+        Self { pts, normal }
+    }
 }
 
 fn is_blank(c: u8) -> bool {
@@ -366,6 +375,69 @@ impl StlGeometry {
         geo.clear();
         geo.init_stl_geometry(&readtrigs);
         Ok(geo)
+    }
+
+    /// Loads an STL file, binary if `binary`, else ASCII or binary as the
+    /// contents say (`STLTopology::LoadBinary` / `Load`).
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be read or is malformed.
+    pub fn load_as(path: impl AsRef<Path>, binary: bool) -> Result<Self, LoadError> {
+        let bytes = std::fs::read(path).map_err(LoadError::Io)?;
+        if !binary {
+            return Self::load_bytes(&bytes, false);
+        }
+        let readtrigs = Self::read_binary(&bytes)?;
+        let mut geo = StlGeometry::default();
+        geo.clear();
+        geo.init_stl_geometry(&readtrigs);
+        Ok(geo)
+    }
+
+    /// Builds the geometry from read triangles, replacing what it had
+    /// (`STLGeometry::InitSTLGeometry(readtrias)`).
+    pub fn init_from_triangles(&mut self, readtrigs: &[ReadTriangle]) {
+        self.init_stl_geometry(readtrigs);
+    }
+
+    /// Confirms the edges between the given pairs of points
+    /// (`STLGeometry::AddEdges`): each point must be a geometry point
+    /// (within the bounding box diameter times 1e-10), else nothing is
+    /// changed.
+    pub fn add_edges(&mut self, eps: &[Point3]) {
+        let ne = eps.len() / 2;
+        let mut bb = self.boundingbox;
+        bb.increase(1.0);
+        let mut ptree: PointTree3<i32> = PointTree3::new(bb.pmin(), bb.pmax());
+        let gtol = self.boundingbox.diam() / 1.0e10;
+        for i in 1..=self.np() {
+            ptree.insert(&self.point(i), i);
+        }
+        let mut epsi = Vec::new();
+        let mut error = false;
+        let tol = Vec3::splat(gtol);
+        for p in &eps[..2 * ne] {
+            let pintersect = ptree.get_intersecting(&(*p - tol), &(*p + tol));
+            if pintersect.len() == 1 {
+                epsi.push(pintersect[0]);
+            } else {
+                error = true;
+            }
+        }
+        if error {
+            return;
+        }
+        for i in 0..ne {
+            let (a, b) = (epsi[2 * i], epsi[2 * i + 1]);
+            if a != b {
+                // upstream indexes out of bounds for points without an edge
+                let en = self.top_edge_num(a, b);
+                if en > 0 {
+                    self.top_edge_mut(en).status = crate::line::ED_CONFIRMED;
+                }
+            }
+        }
     }
 
     fn read_binary(bytes: &[u8]) -> Result<Vec<ReadTriangle>, LoadError> {

@@ -520,6 +520,28 @@ pub fn mesh_from_spline_2d(
     for &(pnt, h) in &geometry.restricted_h {
         mp.meshsize_points.push(MeshSizePoint { pnt, h, layer: 1 });
     }
+    mesh_from_spline_2d_with(geometry, mesh, &mp, geometry)
+}
+
+/// `MeshFromSpline2D` itself, as nglib calls it: without the geometry's
+/// restricted mesh sizes, and optimized with `optgeo`, the mesh's geometry
+/// upstream (for a mesh without one, the base geometry, whose zero normals
+/// and failing projections leave the mesh unchanged).
+///
+/// # Errors
+///
+/// As [`mesh_from_spline_2d`].
+///
+/// # Panics
+///
+/// As [`mesh_from_spline_2d`].
+pub fn mesh_from_spline_2d_with(
+    geometry: &SplineGeometry2d,
+    mesh: &mut Mesh,
+    mparam: &MeshingParameters,
+    optgeo: &dyn netgen_meshing::geometry::SurfaceGeometry,
+) -> Result<(), MeshFromSpline2dError> {
+    let mut mp = mparam.clone();
 
     let (mut bmin, mut bmax) = geometry.bounding_box();
     let inc = 1e-2 * dist(&bmin, &bmax);
@@ -668,10 +690,10 @@ pub fn mesh_from_spline_2d(
     let hsteps = mp.optsteps2d;
     mp.optimize2d = "smcm".into();
     mp.optsteps2d = hsteps / 2;
-    optimize_2d(mesh, geometry, &mp, FaceRegionIndex::INVALID);
+    optimize_2d(mesh, optgeo, &mp, FaceRegionIndex::INVALID);
     mp.optimize2d = "Smcm".into();
     mp.optsteps2d = (hsteps + 1) / 2;
-    optimize_2d(mesh, geometry, &mp, FaceRegionIndex::INVALID);
+    optimize_2d(mesh, optgeo, &mp, FaceRegionIndex::INVALID);
 
     finalize_boundary_layers_2d(mesh, &bl_infos);
 

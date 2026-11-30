@@ -1,0 +1,18 @@
+[package]
+name = "netgen-nglib"
+description = "The nglib interface of netgen as a safe Rust API (port of nglib/nglib.cpp)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+netgen-gprim = { path = "../gprim" }
+netgen-mesh = { path = "../mesh" }
+netgen-meshing = { path = "../meshing" }
+netgen-geom2d = { path = "../geom2d" }
+netgen-stl = { path = "../stl" }
+netgen-csg = { path = "../csg" }
+
+[lints]
+workspace = true

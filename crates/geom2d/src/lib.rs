@@ -20,7 +20,7 @@ use netgen_gprim::{Point2, Point3, Vec3};
 use netgen_mesh::{EdgePointGeomInfo, PointGeomInfo};
 use netgen_meshing::geometry::{RefinementGeometry, SurfaceGeometry};
 
-pub use genmesh2d::{mesh_from_spline_2d, MeshFromSpline2dError};
+pub use genmesh2d::{mesh_from_spline_2d, mesh_from_spline_2d_with, MeshFromSpline2dError};
 pub use load::LoadError;
 
 /// A curve of the geometry with its domains and hints (`SplineSegExt`).

@@ -389,7 +389,7 @@ fn open_segment_set(mesh: &Mesh) -> HashSet<(PointIndex, PointIndex)> {
 /// Meshes the surface: repeated face meshing with repairs until the mesh
 /// is closed, refining open segments where it fails, then removing
 /// overlapping and inverted elements (`STLSurfaceMeshing`).
-pub(crate) fn stl_surface_meshing(
+pub fn stl_surface_meshing(
     geom: &mut StlGeometry,
     mesh: &mut Mesh,
     mparam: &MeshingParameters,
@@ -511,7 +511,7 @@ pub(crate) fn stl_surface_meshing(
 
 /// Optimizes the surface mesh: `mp.optsteps2d` times the steps of
 /// `mp.optimize2d` on all faces at once (`STLSurfaceOptimization`).
-pub(crate) fn stl_surface_optimization(geom: &mut StlGeometry, mesh: &mut Mesh, mparam: &MeshingParameters) {
+pub fn stl_surface_optimization(geom: &mut StlGeometry, mesh: &mut Mesh, mparam: &MeshingParameters) {
     {
         let g: &StlGeometry = geom;
         let mut optmesh = MeshOptimize2d::new(mesh, g);

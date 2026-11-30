@@ -937,3 +937,275 @@ fn match_legacy_segments(mesh: &mut Mesh, seg_surfnrs: &[(i32, i32)], seg_edgenr
         }
     }
 }
+
+impl Mesh {
+    /// Merges a `.vol` file into this mesh (`Mesh::Merge(filename,
+    /// surfindex_offset)`): its points, elements and descriptors are
+    /// appended, surface numbers shifted past this mesh's (at least to
+    /// `surfindex_offset`), domains past this mesh's domains.
+    ///
+    /// # Errors
+    ///
+    /// If the file cannot be read.
+    pub fn merge_vol(&mut self, path: impl AsRef<Path>, surfindex_offset: i32) -> Result<(), VolError> {
+        let path = path.as_ref();
+        check_plain_vol(path)?;
+        merge(self, &std::fs::read_to_string(path)?, surfindex_offset);
+        Ok(())
+    }
+}
+
+/// `Mesh::Merge(istream&, surfindex_offset)`. Like upstream, reading stops
+/// at the first malformed number, keeping what was read.
+pub fn merge(mesh: &mut Mesh, text: &str, surfindex_offset: i32) {
+    use crate::region::EdgeRegion;
+    let is = &mut Istream::new(text);
+    let first_new_seg = mesh.segments().len();
+    // per-segment data of the merged segments, aligned with the segments
+    let mut seg_surfnrs: Vec<(i32, i32)> = vec![(-1, -1); first_new_seg];
+    let mut seg_edgenrs: Vec<i32> = vec![-1; first_new_seg];
+    let mut seg_sis: Vec<i32> = vec![-1; first_new_seg];
+
+    let oldnp = mesh.points().len() as i32;
+    let oldne = mesh.segments().len() as i32;
+    let oldnd = mesh.n_domains();
+    let oldned = mesh.edge_descriptors().len() as i32;
+    let mut has_gi2 = false;
+
+    let mut max_surfnr = mesh.face_descriptors().iter().map(|fd| fd.surfnr()).fold(0, i32::max);
+    max_surfnr += 1;
+    max_surfnr = max_surfnr.max(surfindex_offset);
+    let pshift =
+        |is: &mut Istream<'_>| -> Result<PointIndex, ParseError> { Ok(PointIndex::from_nr1(is.int()? + oldnp)) };
+
+    let mut section = |mesh: &mut Mesh, tok: &str, is: &mut Istream<'_>| -> Result<bool, ParseError> {
+        match tok {
+            "surfaceelementsgi" | "surfaceelements" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let (mut surfnr, bcp, mut domin, mut domout) = (is.int()?, is.int()?, is.int()?, is.int()?);
+                    surfnr -= 1;
+                    if domin > 0 {
+                        domin += oldnd;
+                    }
+                    if domout > 0 {
+                        domout += oldnd;
+                    }
+                    surfnr += max_surfnr;
+                    // the last matching face descriptor
+                    let found = mesh.face_descriptors().iter().rposition(|fd| {
+                        fd.surfnr() == surfnr
+                            && fd.bcproperty() == bcp
+                            && fd.domain_in() == domin
+                            && fd.domain_out() == domout
+                    });
+                    let faceind = match found {
+                        Some(k) => FaceRegionIndex::from_usize(k),
+                        None => {
+                            let mut fd = FaceRegion::new(surfnr, domin, domout, 0);
+                            fd.set_bcproperty(if mesh.dimension() == 2 { bcp + 1 } else { bcp });
+                            mesh.add_face_descriptor(fd)
+                        }
+                    };
+                    let mut nep = is.int()?;
+                    if nep == 0 {
+                        nep = 3;
+                    }
+                    let nep = usize::try_from(nep).map_err(|_| is.error("negative count"))?;
+                    let mut tri = Element2d::from_np(nep).map_err(|e| is.error(e.to_string()))?;
+                    tri.set_index(faceind);
+                    for j in 0..nep {
+                        tri[j] = pshift(is)?;
+                    }
+                    if tok == "surfaceelementsgi" {
+                        for j in 0..nep {
+                            is.int()?;
+                            tri.geominfo_mut()[j].trignum = -1;
+                        }
+                    }
+                    mesh.add_surface_element(tri);
+                }
+            }
+            "edgesegments" | "edgesegmentsgi" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut seg = Segment::default();
+                    let si = is.int()?;
+                    is.int()?;
+                    seg[0] = pshift(is)?;
+                    seg[1] = pshift(is)?;
+                    if tok == "edgesegmentsgi" {
+                        seg.geominfo_mut(0).trignum = is.int()?;
+                        seg.geominfo_mut(1).trignum = is.int()?;
+                    }
+                    seg.set_index(EdgeRegionIndex::from_nr1(si));
+                    mesh.add_segment(seg);
+                }
+            }
+            "edgesegmentsgi2" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut seg = Segment::default();
+                    let si = is.int()?;
+                    is.int()?;
+                    seg[0] = pshift(is)?;
+                    seg[1] = pshift(is)?;
+                    seg.geominfo_mut(0).trignum = is.int()?;
+                    seg.geominfo_mut(1).trignum = is.int()?;
+                    let (mut s1, mut s2, edgenr) = (is.int()? - 1, is.int()? - 1, is.int()?);
+                    seg.epgeominfo_mut(0).dist = is.double()?;
+                    is.int()?;
+                    seg.epgeominfo_mut(1).dist = is.double()?;
+                    seg.set_index(EdgeRegionIndex::from_nr1(si));
+                    if s1 >= 0 {
+                        s1 += max_surfnr;
+                    }
+                    if s2 >= 0 {
+                        s2 += max_surfnr;
+                    }
+                    seg_edgenrs.push(edgenr + oldne);
+                    seg_surfnrs.push((s1, s2));
+                    seg_sis.push(si);
+                    mesh.add_segment(seg);
+                    has_gi2 = true;
+                }
+            }
+            "edgesegmentsgi3" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut seg = Segment::default();
+                    seg[0] = pshift(is)?;
+                    seg[1] = pshift(is)?;
+                    seg.geominfo_mut(0).trignum = is.int()?;
+                    seg.geominfo_mut(1).trignum = is.int()?;
+                    seg.epgeominfo_mut(0).dist = is.double()?;
+                    seg.epgeominfo_mut(1).dist = is.double()?;
+                    // the merged file's edge descriptors are appended below
+                    seg.set_index(EdgeRegionIndex::from_nr1(is.int()? + 1 + oldned));
+                    mesh.add_segment(seg);
+                }
+            }
+            "edgedescriptors" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut ed = EdgeRegion::default();
+                    let (mut ednr, mut s0, mut s1) = (is.int()?, is.int()?, is.int()?);
+                    let (sl, sr) = (is.double()?, is.double()?);
+                    let tlo = is.int()?;
+                    if ednr >= 0 {
+                        ednr += oldne;
+                    }
+                    if s0 >= 0 {
+                        s0 += max_surfnr;
+                    }
+                    if s1 >= 0 {
+                        s1 += max_surfnr;
+                    }
+                    ed.set_edgenr(ednr);
+                    ed.set_surfnr(0, s0);
+                    ed.set_surfnr(1, s1);
+                    ed.set_sing_edge_left(sl);
+                    ed.set_sing_edge_right(sr);
+                    ed.set_tlosurface(tlo);
+                    let name = match is.try_int() {
+                        Some(di) => {
+                            let dout = is.int()?;
+                            let name = is.word().unwrap_or("");
+                            ed.set_domain_in(if di > 0 { di + oldnd } else { di });
+                            ed.set_domain_out(if dout > 0 { dout + oldnd } else { dout });
+                            let _rest = is.line();
+                            name
+                        }
+                        None => is.word().unwrap_or(""),
+                    };
+                    ed.name.set(Some(name.to_owned()));
+                    mesh.edge_descriptors_mut().push(ed);
+                }
+            }
+            "volumeelements" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut el = Element::new(ElementType::Tet).unwrap_or_else(|_| unreachable!());
+                    let mut hi = is.int()?;
+                    if hi == 0 {
+                        hi = 1;
+                    }
+                    el.set_index(VolumeRegionIndex::from_nr1(hi + oldnd));
+                    let nep = usize::try_from(is.int()?).map_err(|_| is.error("negative count"))?;
+                    el.set_np(nep).map_err(|e| is.error(e.to_string()))?;
+                    for j in 0..nep {
+                        el[j] = pshift(is)?;
+                    }
+                    mesh.add_volume_element(el);
+                }
+            }
+            "points" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let p = Point3::new(is.double()?, is.double()?, is.double()?);
+                    mesh.add_point(p);
+                }
+            }
+            "endmesh" => return Ok(true),
+            "materials" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let nr = is.int()?;
+                    let mat = is.word().unwrap_or("");
+                    mesh.set_material(nr + oldnd, mat);
+                }
+            }
+            _ => {}
+        }
+        Ok(false)
+    };
+    while let Some(tok) = is.word() {
+        match section(mesh, tok, is) {
+            Ok(false) => {}
+            Ok(true) | Err(_) => break,
+        }
+    }
+
+    mesh.calc_surfaces_of_node();
+    mesh.update_topology();
+    if mesh.edge_descriptors().is_empty() {
+        mesh.reconstruct_edge_descriptors(Some(&seg_surfnrs), Some(&seg_edgenrs));
+    } else if has_gi2 {
+        let (s, e, i) = (&seg_surfnrs[first_new_seg..], &seg_edgenrs[first_new_seg..], &seg_sis[first_new_seg..]);
+        match_new_segments(mesh, first_new_seg, s, e, i);
+    }
+    mesh.rebuild_fd_indices();
+}
+
+/// Matches the merged `edgesegmentsgi2` segments from `first` on to edge
+/// descriptors, like [`match_legacy_segments`].
+fn match_new_segments(mesh: &mut Mesh, first: usize, seg_surfnrs: &[(i32, i32)], seg_edgenrs: &[i32], seg_sis: &[i32]) {
+    for segi in first..mesh.segments().len() {
+        let k = segi - first;
+        let seg_edgenr = seg_edgenrs.get(k).copied().unwrap_or(-1);
+        let (snr1, snr2) = seg_surfnrs.get(k).copied().unwrap_or((-1, -1));
+        let mut best: Option<usize> = None;
+        let mut best_no_fdi: Option<usize> = None;
+        for (j, ed) in mesh.edge_descriptors().iter().enumerate() {
+            if ed.edgenr() == seg_edgenr {
+                if ed.surfnr(0) == snr1 && ed.surfnr(1) == snr2 {
+                    let seg_si = seg_sis.get(k).copied().unwrap_or(-1);
+                    if ed.index().is_valid() && ed.index().nr1() == seg_si {
+                        best = Some(j);
+                        break;
+                    }
+                    if best_no_fdi.is_none() {
+                        best_no_fdi = Some(j);
+                    }
+                }
+                if best.is_none() && best_no_fdi.is_none() {
+                    best_no_fdi = Some(j);
+                }
+            }
+        }
+        if let Some(j) = best.or(best_no_fdi) {
+            let seg = mesh.segment_mut(SegmentIndex::from_usize(segi)).unwrap_or_else(|| unreachable!());
+            seg.set_index(EdgeRegionIndex::from_usize(j));
+        }
+    }
+}

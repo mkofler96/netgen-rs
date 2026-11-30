@@ -127,6 +127,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "netgen-nglib"
+version = "0.1.0"
+dependencies = [
+ "netgen-csg",
+ "netgen-geom2d",
+ "netgen-gprim",
+ "netgen-mesh",
+ "netgen-meshing",
+ "netgen-stl",
+]
+
+[[package]]
 name = "netgen-solidcore"
 version = "0.1.0"
 dependencies = [
