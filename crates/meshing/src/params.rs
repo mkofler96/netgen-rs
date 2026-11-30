@@ -97,6 +97,19 @@ pub struct MeshingParameters {
     pub parallel_meshing: bool,
     /// Number of threads.
     pub nthreads: i32,
+    /// Points with a restricted mesh size (`meshsize_points`).
+    pub meshsize_points: Vec<MeshSizePoint>,
+}
+
+/// A mesh size restriction at a point (`MeshingParameters::MeshSizePoint`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshSizePoint {
+    /// The point.
+    pub pnt: netgen_gprim::Point3,
+    /// The mesh size.
+    pub h: f64,
+    /// The mesh layer (1-based).
+    pub layer: usize,
 }
 
 impl Default for MeshingParameters {
@@ -147,6 +160,7 @@ impl Default for MeshingParameters {
             autozrefine: false,
             parallel_meshing: true,
             nthreads: 4,
+            meshsize_points: Vec::new(),
         }
     }
 }

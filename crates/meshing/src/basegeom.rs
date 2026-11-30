@@ -9,8 +9,7 @@
 //!
 //! Faces identified by a transformation (periodic boundaries and close
 //! surfaces, [`crate::identify`]) are meshed once and mapped; faces
-//! connecting close surfaces get quads. Not ported yet: boundary layers,
-//! 1D/2D geometries, `meshsize_points` and mesh size files.
+//! connecting close surfaces get quads. Not ported yet: mesh size files.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -584,6 +583,9 @@ impl NetgenGeometry {
     pub fn analyse(&self, mesh: &mut Mesh, mp: &MeshingParameters) {
         if self.face_meshing == FaceMeshing::Occ {
             self.occ_set_local_mesh_size(mesh, mp);
+            for mspnt in &mp.meshsize_points {
+                mesh.restrict_local_h(mspnt.pnt, mspnt.h, mspnt.layer);
+            }
             return;
         }
         mesh.set_global_h(mp.maxh);
@@ -679,6 +681,9 @@ impl NetgenGeometry {
                     mesh.restrict_local_h_line(line.p0, line.p1, mindist, 1);
                 }
             }
+        }
+        for mspnt in &mp.meshsize_points {
+            mesh.restrict_local_h(mspnt.pnt, mspnt.h, mspnt.layer);
         }
     }
 

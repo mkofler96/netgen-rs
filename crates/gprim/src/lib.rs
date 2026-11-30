@@ -40,6 +40,7 @@ pub mod geomtest3d;
 pub mod mat;
 pub mod math;
 pub mod point;
+pub mod spline;
 pub mod transform;
 
 pub use adtree::{BoxTree, PointTree3};

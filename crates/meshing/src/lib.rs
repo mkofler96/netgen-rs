@@ -16,6 +16,7 @@ pub mod improve3;
 pub mod index;
 pub mod linalg;
 pub mod meshfunc;
+pub mod meshfunc2d;
 pub mod meshing2;
 pub mod meshing3;
 pub mod meshtool;

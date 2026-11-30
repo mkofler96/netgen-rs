@@ -1,0 +1,31 @@
+# circular arcs (type 4), two domains, a quad-meshed domain
+splinecurves2dv2
+1.5
+
+points
+1   0     0
+2   2     0
+3   2     1
+4   0     1
+5   0.7   0.5
+6   0.7   0.3
+7   0.9   0.3
+8   1.1   0.3
+9   1.1   0.5
+10  1.1   0.7
+11  0.9   0.7
+12  0.7   0.7
+
+segments
+1   0   2   1   2   -bc=1
+1   0   2   2   3   -bc=2
+1   0   2   3   4   -bc=1
+1   0   2   4   1   -bc=3   -bcname=inlet
+2   1   4   5   6   7   -bc=4
+2   1   4   7   8   9   -bc=4
+2   1   4   9   10  11  -bc=4
+2   1   4   11  12  5   -bc=4
+
+materials
+1   outer   -maxh=0.25
+2   inner   -maxh=0.1   -quad

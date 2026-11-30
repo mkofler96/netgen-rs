@@ -1,0 +1,16 @@
+# splinecurves2dnew: numbered points, optional refinement, domains last
+splinecurves2dnew
+1
+5
+1  0    0
+2  1    0
+3  1    1    -ref=2
+4  0    1
+5  0.5  1.4
+4
+1  0  2  1  2  -bc=1
+1  0  2  2  3  -bc=1  -maxh=0.1
+1  0  3  3  5  4  -bc=2
+1  0  2  4  1  -bc=1  -bcname=left
+1
+1  dom  -maxh=0.3
