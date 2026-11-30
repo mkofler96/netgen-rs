@@ -15,6 +15,7 @@ pub mod diffpack;
 pub mod elmer;
 pub mod feap_fluent;
 pub mod gmsh;
+pub mod jcm;
 pub mod medit;
 pub mod permas_tochnog;
 pub mod writeuser;
@@ -89,6 +90,7 @@ pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
         ("Fluent Format", ".mesh", feap_fluent::write_fluent_format),
         ("Gmsh Format", ".gmsh", gmsh::write_gmsh_format),
         ("Gmsh2 Format", ".gmsh2", gmsh::write_gmsh2_format),
+        ("JCMwave Format", ".jcm", jcm::write_jcm_format),
         ("Medit Format", ".mesh", medit::write_medit_format),
         ("Neutral Format", ".mesh", writeuser::write_neutral_format),
         ("Permas Format", ".mesh", permas_tochnog::write_permas_format),
