@@ -86,7 +86,7 @@ pub fn auto_colour_user_profile(mesh: &mut Mesh, profile: &str) -> Result<(), Co
         }
         if let Some(c) = bc_colours.get_mut((bcnum - 1) as usize) {
             for k in 0..3 {
-                c[k] = c[k].min(1.0).max(0.0);
+                c[k] = c[k].clamp(0.0, 1.0);
             }
         }
     }
