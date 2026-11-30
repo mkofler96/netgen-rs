@@ -572,3 +572,112 @@ pub fn improve_mesh_jacobian(mesh: &mut Mesh, _mp: &MeshingParameters, goal: Opt
     let points = pf.points.into_inner();
     mesh.points_mut().clone_from_slice(&points);
 }
+
+/// `MeshOptimize2d::ProjectBoundaryPoints`: `dest[i]` becomes `from[i]`
+/// projected onto surface `surfaceindex[i]`, where that is not negative.
+pub fn project_boundary_points(
+    geo: &dyn crate::geometry::SurfaceGeometry,
+    surfaceindex: &[i32],
+    from: &[Point3],
+    dest: &mut [Point3],
+) {
+    for i in 0..surfaceindex.len() {
+        if surfaceindex[i] >= 0 {
+            dest[i] = from[i];
+            geo.project_point(surfaceindex[i], &mut dest[i]);
+        }
+    }
+}
+
+/// `MeshOptimize2d::ImproveVolumeMesh`: the surface points of face
+/// `faceindex` (all faces for an invalid index) moved by BFGS to minimize
+/// the Jacobian badness of their volume elements, projected back onto the
+/// surface (halving the step up to five times). Upstream has no callers.
+///
+/// Like upstream, evaluating the badness turns a point into an inner point
+/// in layer 1 (through `MeshPoint`'s converting constructor), and so does
+/// restoring a point after a failed projection.
+pub fn improve_volume_mesh(
+    mesh: &mut Mesh,
+    geo: &dyn crate::geometry::SurfaceGeometry,
+    faceindex: netgen_mesh::index::FaceRegionIndex,
+) {
+    use netgen_mesh::index::{FaceRegionIndex, SurfaceElementIndex};
+    if !faceindex.is_valid() {
+        for fi in 0..mesh.nfd() {
+            improve_volume_mesh(mesh, geo, FaceRegionIndex::from_usize(fi));
+        }
+        return;
+    }
+    let np = mesh.points().len();
+    let seia = mesh.surface_elements_of_face(faceindex);
+    let mut elementsonsurface: Vec<Vec<SurfaceElementIndex>> = vec![Vec::new(); np];
+    for &sei in &seia {
+        let el = &mesh.surface_elements()[sei.idx().expect("element")];
+        for p in el.pnums() {
+            elementsonsurface[p.idx().expect("valid point")].push(sei);
+        }
+    }
+    let mut elementsonpoint: Vec<Vec<ElementIndex>> = vec![Vec::new(); np];
+    for (ei, el) in mesh.volume_elements().iter().enumerate() {
+        for pi in el.pnums() {
+            elementsonpoint[pi.idx().expect("invalid point")].push(ElementIndex::from_usize(ei));
+        }
+    }
+    let base = OptiParameters { maxit_linsearch: 8, maxit_bfgs: 5, ..OptiParameters::default() };
+    let elements = mesh.volume_elements().to_vec();
+    let mut pf = JacobianPointFunction {
+        points: std::cell::RefCell::new(mesh.points().to_vec()),
+        elements: &elements,
+        elementsonpoint: &elementsonpoint,
+        actpind: 0,
+    };
+    for k in 0..np {
+        if pf.points.borrow()[k].typ() != PointType::Surface || elementsonsurface[k].is_empty() {
+            continue;
+        }
+        let pi = PointIndex::from_usize(k);
+        let first = mesh.surface_elements()[elementsonsurface[k][0].idx().expect("element")];
+        if first.index() != faceindex {
+            continue;
+        }
+        let hpi = first.pnums().iter().position(|&p| p == pi).unwrap_or(0);
+        let gi1 = first.geominfo()[hpi];
+        let mut locelements = Vec::new();
+        let mut surfi = -1;
+        for &sei in &elementsonsurface[k] {
+            let bel = &mesh.surface_elements()[sei.idx().expect("element")];
+            surfi = mesh.face_descriptor(bel.index()).expect("face descriptor").surfnr();
+            if let Some(r) = bel.pnums().iter().position(|&p| p == pi) {
+                locelements.push((sei, r));
+            }
+        }
+        let lh = mesh.get_h(*pf.points.borrow()[k].point(), 1);
+        let par = OptiParameters { typx: lh, ..base };
+        pf.actpind = k;
+        let mut x = [0.0; 3];
+        if pf.func(&x) >= 1e10 {
+            continue;
+        }
+        bfgs(&mut x, &pf, &par, 1e-8);
+        let origp = *pf.points.borrow()[k].point();
+        let mut fact = 1.0;
+        for _ in 1..=5 {
+            let moved = Point3::new(origp[0] + x[0] * fact, origp[1] + x[1] * fact, origp[2] + x[2] * fact);
+            fact /= 2.;
+            let mut ngi = gi1;
+            let mut p = moved;
+            let moveisok = geo.project_point_gi(surfi, &mut p, &mut ngi);
+            if moveisok {
+                pf.points.borrow_mut()[k].set_point(p);
+                for &(sei, r) in &locelements {
+                    mesh.surface_element_mut(sei).expect("element").geominfo_mut()[r] = ngi;
+                }
+                break;
+            }
+            pf.points.borrow_mut()[k] = MeshPoint::new(origp, 1, PointType::Inner);
+        }
+    }
+    let points = pf.points.into_inner();
+    mesh.points_mut().clone_from_slice(&points);
+}

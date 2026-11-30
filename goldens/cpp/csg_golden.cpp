@@ -338,6 +338,60 @@ static void RunClusters(const std::string &name, double maxh, bool zref) {
   WriteFile(name + (zref ? ".zref" : "") + ".clusters.txt", os.str());
 }
 
+// The volume mesh's surface points smoothed by the Jacobian badness of
+// their volume elements (MeshOptimize2d::ImproveVolumeMesh, no callers
+// upstream): <case>.improvevol.vol.
+static void RunImproveVolume(const std::string &name, double maxh) {
+  auto geo = LoadGeo(name);
+  auto mesh = make_shared<Mesh>();
+  mesh->SetGeometry(geo);
+  MeshingParameters mp;
+  mp.maxh = maxh;
+  mp.parallel_meshing = false;
+  geo->GenerateMesh(mesh, mp);
+  MeshOptimize2d opt(*mesh);
+  opt.ImproveVolumeMesh();
+  std::ostringstream os;
+  mesh->Save(os);
+  WriteFile(name + ".improvevol.vol", os.str());
+}
+
+// specials.cpp: the cube mesh cut off around the sphere's surface mesh
+// (CutOffAndCombine, cutoff.vol) and the sphere mesh mapped radially
+// (HelmholtzMesh with ri 0.5, ra 0.8, rinf 2, helmholtz.vol).
+static void RunSpecials() {
+  auto mesh_of = [&](const std::string &name, double maxh, int end) {
+    auto geo = LoadGeo(name);
+    auto mesh = make_shared<Mesh>();
+    mesh->SetGeometry(geo);
+    MeshingParameters mp;
+    mp.maxh = maxh;
+    mp.perfstepsend = end;
+    mp.parallel_meshing = false;
+    geo->GenerateMesh(mesh, mp);
+    return mesh;
+  };
+  auto save = [&](const std::string &file, Mesh &mesh) {
+    std::ostringstream os;
+    mesh.Save(os);
+    WriteFile(file, os.str());
+  };
+  auto cube = mesh_of("cube", 0.3, MESHCONST_OPTVOLUME);
+  auto sphere = mesh_of("sphere", 0.3, MESHCONST_OPTSURFACE);
+  CutOffAndCombine(*cube, *sphere);
+  save("cutoff.vol", *cube);
+  auto sv = mesh_of("sphere", 1e10, MESHCONST_OPTVOLUME);
+  // HelmholtzMesh reads the radii from the console
+  std::istringstream radii("0.5 0.8 2");
+  auto *old = std::cin.rdbuf(radii.rdbuf());
+  std::ostringstream sink;
+  auto *oldout = std::cout.rdbuf(sink.rdbuf());
+  HelmholtzMesh(*sv);
+  std::cin.rdbuf(old);
+  std::cout.rdbuf(oldout);
+  save("helmholtz.vol", *sv);
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
@@ -388,6 +442,9 @@ int main(int argc, char **argv) {
                  "revolution", "extrusion", "twocubes", "cubemsphere"})
     RunTriApprox(n);
   RunGenCyl();
+  RunSpecials();
+  RunImproveVolume("sphere", 1e10);
+  RunImproveVolume("cylinder", 1e10);
   RunClusters("cube", 0.3, false);
   RunClusters("closelayer", 0.3, false);
   RunClusters("zreflevels", 0.4, true);
