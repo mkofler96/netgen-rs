@@ -120,3 +120,23 @@ for m in "$repo"/crates/interface/tests/data/vol/*.vol; do
 done
 rm -rf "$work"
 echo "wrote $dest (netgen $rev)"
+
+# readers: each input read by its format and saved as .vol (the TET and
+# FEPP 2D readers crash upstream, Olaf's reads uninitialized data: none)
+read_dest="$repo/crates/interface/tests/data/readvol"
+rm -rf "$read_dest" && mkdir -p "$read_dest"
+rd="$repo/crates/interface/tests/data/read"
+while read -r name format input; do
+  [ "$format" = "-" ] && format=""
+  format="${format//_/ }"
+  "$out/interface_golden" read "$format" "$rd/$input" "$read_dest/$name.vol" > /dev/null
+done <<'CASES'
+twobricks_neutral Neutral_Format twobricks_neutral.mesh
+twobricks_medit Medit_Format twobricks_medit.mesh
+squarecircle_medit Medit_Format squarecircle_medit.mesh
+twobricks_surf - twobricks.surf
+twobricks_stl - twobricks.stl
+cube_unv - cube.unv
+tet_fnf - tet.fnf
+CASES
+echo "wrote $read_dest (netgen $rev)"

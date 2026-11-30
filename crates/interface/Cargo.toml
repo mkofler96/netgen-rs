@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 netgen-gprim = { path = "../gprim" }
 netgen-mesh = { path = "../mesh" }
+netgen-stl = { path = "../stl" }
 
 [lints]
 workspace = true

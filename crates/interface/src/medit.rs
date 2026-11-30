@@ -49,3 +49,124 @@ pub fn write_medit_format(mesh: &Mesh, path: &Path, _opts: &WriteOptions) -> Res
     o.s("End").endl();
     save(path, o)
 }
+
+/// `ReadMeditFormat`: vertices, edges, triangles and tetrahedra (inverted
+/// to netgen's orientation); the other sections are skipped.
+///
+/// # Errors
+///
+/// If the file cannot be read or is malformed.
+pub fn read_medit_format(mesh: &mut Mesh, path: &Path) -> Result<(), FormatError> {
+    use std::collections::HashMap;
+
+    use netgen_gprim::Point3;
+    use netgen_mesh::cpp_io::Istream;
+    use netgen_mesh::element::{Element, Element2d, Segment};
+    use netgen_mesh::index::{EdgeRegionIndex, FaceRegionIndex, PointIndex, VolumeRegionIndex};
+    use netgen_mesh::region::FaceRegion;
+
+    let text = std::fs::read_to_string(path)?;
+    let mut is = Istream::new(&text);
+    mesh.clear_face_descriptors();
+    let mut index_cnt = [0i32; 4];
+    let mut index_map: HashMap<(usize, i32), i32> = HashMap::new();
+    let mut get_index = |mesh: &mut Mesh, eldim: usize, index: i32| -> i32 {
+        if let Some(&n) = index_map.get(&(eldim, index)) {
+            return n;
+        }
+        index_cnt[eldim] += 1;
+        let n = index_cnt[eldim];
+        index_map.insert((eldim, index), n);
+        if eldim == 1 {
+            mesh.add_edge_descriptor(EdgeRegion::default());
+        }
+        if eldim == 2 {
+            let mut fd = FaceRegion::new(n - 1, 1, 0, 0);
+            fd.set_bcproperty(n);
+            mesh.add_face_descriptor(fd);
+        }
+        n
+    };
+    let pi = |v: i32| PointIndex::from_nr1(v);
+    let mut dim = 3;
+    while let Some(token) = is.word() {
+        match token {
+            "End" => break,
+            "MeshVersionFormatted" => {
+                is.int()?;
+            }
+            "Dimension" => {
+                dim = is.int()?;
+                mesh.set_dimension(dim);
+            }
+            "Vertices" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut p = Point3::new(0., 0., 0.);
+                    for i in 0..dim as usize {
+                        p[i] = is.double()?;
+                    }
+                    is.int()?;
+                    mesh.add_point(p);
+                }
+            }
+            "Edges" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut seg = Segment::new(pi(is.int()?), pi(is.int()?));
+                    let idx = is.int()?;
+                    let e = get_index(mesh, 1, idx);
+                    seg.set_index(EdgeRegionIndex::from_nr1(e));
+                    mesh.add_segment(seg);
+                }
+            }
+            "Triangles" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut sel = Element2d::trig([pi(is.int()?), pi(is.int()?), pi(is.int()?)]);
+                    let idx = is.int()?;
+                    let f = get_index(mesh, 2, idx);
+                    sel.set_index(FaceRegionIndex::from_nr1(f));
+                    mesh.add_surface_element(sel);
+                }
+            }
+            "Tetrahedra" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    let mut el = Element::tet([pi(is.int()?), pi(is.int()?), pi(is.int()?), pi(is.int()?)]);
+                    let idx = is.int()?;
+                    let d = get_index(mesh, 3, idx);
+                    el.set_index(VolumeRegionIndex::from_nr1(d));
+                    el.invert();
+                    mesh.add_volume_element(el);
+                }
+            }
+            "Corners" | "RequiredVertices" | "Ridges" => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    is.int()?;
+                }
+            }
+            "Normals" | "Tangents" => {
+                let n = is.int()?;
+                for _ in 0..n * 3 {
+                    is.double()?;
+                }
+            }
+            "NormalAtVertices" | "TangentAtVertices" => {
+                let n = is.int()?;
+                for _ in 0..n * 2 {
+                    is.int()?;
+                }
+            }
+            _ => {
+                let n = is.int()?;
+                for _ in 0..n {
+                    is.word();
+                }
+            }
+        }
+    }
+    mesh.reconstruct_edge_descriptors(None, None);
+    Ok(())
+}

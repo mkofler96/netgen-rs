@@ -1,6 +1,7 @@
 // Golden-data generator for the mesh file formats (crates/interface).
 //
-// Loads a .vol mesh and writes it in one registered user format (or, with
+// With "read", reads a mesh file in a user format and saves it as .vol.
+// Otherwise loads a .vol mesh and writes it in one registered user format (or, with
 // "list", prints the slugs of the writable formats): for mesh <name> and
 // format <slug> the files go to <out>/<name>/<slug>/, named
 // mesh<extension>. Formats that throw leave an error.txt there; some
@@ -35,6 +36,17 @@ int main(int argc, char **argv) {
   if (argc == 2 && std::string(argv[1]) == "list") {
     for (auto &[key, e] : UserFormatRegister::getFormats())
       if (e.write) std::printf("%s\n", Slug(e.format).c_str());
+    return 0;
+  }
+  if (argc == 5 && std::string(argv[1]) == "read") {
+    // read <format or ""> <input> <output.vol>
+    Mesh mesh;
+    try {
+      ReadUserFormat(mesh, fs::absolute(argv[3]), argv[2]);
+      mesh.Save(argv[4]);
+    } catch (const std::exception &ex) {
+      std::ofstream(std::string(argv[4]) + ".txt") << ex.what() << "\n";
+    }
     return 0;
   }
   if (argc != 4) {

@@ -19,6 +19,9 @@ pub mod jcm;
 pub mod medit;
 pub mod openfoam;
 pub mod permas_tochnog;
+pub mod readfnf;
+pub mod readtet;
+pub mod readuser;
 pub mod tecplot;
 pub mod tet;
 pub mod writeuser;
@@ -108,6 +111,39 @@ pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
         ("VRML Format", ".*", writeuser::write_vrml_lineset),
         ("VRML Format Faces", ".*", writeuser::write_vrml_faceset),
     ]
+}
+
+/// A reader function.
+pub type Reader = fn(&mut Mesh, &Path) -> Result<(), FormatError>;
+
+/// The readable formats: upstream's name, first extension and reader.
+pub fn read_formats() -> Vec<(&'static str, &'static str, Reader)> {
+    vec![
+        ("Medit Format", ".mesh", medit::read_medit_format),
+        ("Neutral Format", ".mesh", readuser::read_file),
+        ("Olaf Format", ".emt", readuser::read_file),
+        ("Pro/ENGINEER Format", ".fnf", readfnf::read_fnf_format),
+        ("STL Format", ".stl", readuser::read_file),
+        ("Surface Mesh Format", ".mesh", readuser::read_file),
+        ("TET Format", ".tet", readtet::read_tet_format),
+        ("Universial Format", ".unv", readuser::read_file),
+    ]
+}
+
+/// Reads `path` into `mesh` in the format named `format`, or by its
+/// extension for an empty name (`ReadUserFormat`).
+///
+/// # Errors
+///
+/// For unknown formats and unreadable files.
+pub fn read_user_format(mesh: &mut Mesh, path: &Path, format: &str) -> Result<(), FormatError> {
+    if format.is_empty() {
+        return readuser::read_file(mesh, path);
+    }
+    match read_formats().into_iter().find(|(n, _, _)| *n == format) {
+        Some((_, _, r)) => r(mesh, path),
+        None => Err(FormatError::Unsupported(format!("Unknown format: {format}"))),
+    }
 }
 
 /// Writes `mesh` in the format named `format` (`WriteUserFormat`); `None`
