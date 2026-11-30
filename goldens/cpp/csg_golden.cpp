@@ -288,6 +288,25 @@ static void RunGenCyl() {
   WriteFile("gencyl.txt", os.str());
 }
 
+// The volume mesh Z-refined (ZRefinement, as the Python binding calls it):
+// <case>.zref.vol.
+static void RunZRefine(const std::string &name, double maxh) {
+  auto geo = LoadGeo(name);
+  auto mesh = make_shared<Mesh>();
+  mesh->SetGeometry(geo);
+  MeshingParameters mp;
+  mp.maxh = maxh;
+  mp.parallel_meshing = false;
+  geo->GenerateMesh(mesh, mp);
+  ZRefinementOptions opt;
+  opt.minref = 5;
+  ZRefinement(*mesh, geo.get(), opt);
+  std::ostringstream os;
+  mesh->Save(os);
+  WriteFile(name + ".zref.vol", os.str());
+  std::printf("%s zref: %d points, %d elements\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNE()));
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
@@ -338,6 +357,8 @@ int main(int argc, char **argv) {
                  "revolution", "extrusion", "twocubes", "cubemsphere"})
     RunTriApprox(n);
   RunGenCyl();
+  RunZRefine("zreflevels", 0.4);
+  RunZRefine("zrefslices", 0.4);
   RunSplineSurface("splinesurf_lines", false);
   RunSplineSurface("splinesurf_spline", true);
   RunRefine("sphere", 1e10, true);

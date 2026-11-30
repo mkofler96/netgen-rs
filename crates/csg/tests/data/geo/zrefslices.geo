@@ -1,0 +1,12 @@
+#
+## A thin layer refined by slices (Z-refinement)
+#
+algebraic3d
+solid cube = orthobrick (0, 0, 0; 1, 1, 1);
+solid bot = plane (0, 0, 0.45; 0, 0, -1);
+solid top = plane (0, 0, 0.5; 0, 0, 1);
+solid layer = cube and bot and top;
+solid rest = cube and not layer;
+tlo layer -col=[1,0,0];
+tlo rest;
+identify closesurfaces bot top -slices=[0.3,0.7];
