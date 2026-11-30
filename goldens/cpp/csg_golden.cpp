@@ -113,5 +113,11 @@ int main(int argc, char **argv) {
   Run("extrusion", "extrusion", 1e10);
   Run("polytet", "polytet", 1e10);
   Run("polypyramid", "polypyramid", 0.4);
+  Run("boundarycondition", "boundarycondition", 1e10);
+  Run("circle_on_cube", "circle_on_cube", 1e10);
+  Run("cubeandring", "cubeandring", 1e10);
+  Run("cylsphere", "cylsphere", 1e10);
+  Run("twobricks", "twobricks", 1e10);
+  Run("twocyl", "twocyl", 1e10);
   return 0;
 }
