@@ -9,31 +9,39 @@ fn data(f: &str) -> String {
     format!("{}/tests/data/{f}", env!("CARGO_MANIFEST_DIR"))
 }
 
-/// (case, input file, maxh, quad, optsteps2d, grading), as in the generator.
-const CASES: &[(&str, &str, f64, bool, i32, f64)] = &[
-    ("square", "square", 1e10, false, 3, 0.3),
-    ("square_h01", "square", 0.1, false, 3, 0.3),
-    ("squarecircle", "squarecircle", 1e10, false, 3, 0.3),
-    ("squarehole", "squarehole", 1e10, false, 3, 0.3),
-    ("squarehole_quad", "squarehole", 1e10, true, 3, 0.3),
-    ("lense", "lense", 1e10, false, 3, 0.3),
-    ("arcs", "arcs", 1e10, false, 3, 0.3),
-    ("oldformat", "oldformat", 0.2, false, 3, 0.3),
-    ("newformat", "newformat", 1e10, false, 3, 0.3),
-    ("tensor", "tensor", 1e10, false, 3, 0.3),
-    ("periodic", "periodic", 1e10, false, 3, 0.3),
-    ("discrete", "discrete", 1e10, false, 3, 0.3),
-    ("square_noopt", "square", 0.2, false, 0, 0.3),
-    ("square_graded", "square", 1e10, false, 3, 0.6),
+/// (case, input file, maxh, quad, optsteps2d, grading, delaunay2d), as in
+/// the generator.
+const CASES: &[(&str, &str, f64, bool, i32, f64, bool)] = &[
+    ("square", "square", 1e10, false, 3, 0.3, false),
+    ("square_h01", "square", 0.1, false, 3, 0.3, false),
+    ("squarecircle", "squarecircle", 1e10, false, 3, 0.3, false),
+    ("squarehole", "squarehole", 1e10, false, 3, 0.3, false),
+    ("squarehole_quad", "squarehole", 1e10, true, 3, 0.3, false),
+    ("lense", "lense", 1e10, false, 3, 0.3, false),
+    ("arcs", "arcs", 1e10, false, 3, 0.3, false),
+    ("oldformat", "oldformat", 0.2, false, 3, 0.3, false),
+    ("newformat", "newformat", 1e10, false, 3, 0.3, false),
+    ("tensor", "tensor", 1e10, false, 3, 0.3, false),
+    ("periodic", "periodic", 1e10, false, 3, 0.3, false),
+    ("discrete", "discrete", 1e10, false, 3, 0.3, false),
+    ("square_noopt", "square", 0.2, false, 0, 0.3, false),
+    ("square_graded", "square", 1e10, false, 3, 0.6, false),
+    ("square_del", "square", 1e10, false, 3, 0.3, true),
+    ("square_h01_del", "square", 0.1, false, 3, 0.3, true),
+    ("squarecircle_del", "squarecircle", 1e10, false, 3, 0.3, true),
+    ("squarehole_del", "squarehole", 1e10, false, 3, 0.3, true),
+    ("lense_del", "lense", 1e10, false, 3, 0.3, true),
+    ("arcs_del", "arcs", 1e10, false, 3, 0.3, true),
+    ("square_del_noopt", "square", 0.2, false, 0, 0.3, true),
 ];
 
 #[test]
 fn in2d_meshes_match_cpp() {
     let mut failures = Vec::new();
-    for &(name, file, maxh, quad, optsteps2d, grading) in CASES {
+    for &(name, file, maxh, quad, optsteps2d, grading, delaunay2d) in CASES {
         let geo = SplineGeometry2d::load(data(&format!("in2d/{file}.in2d"))).expect("geometry");
         let mut mesh = Mesh::new();
-        let mp = MeshingParameters { maxh, quad, optsteps2d, grading, ..MeshingParameters::default() };
+        let mp = MeshingParameters { maxh, quad, optsteps2d, grading, delaunay2d, ..MeshingParameters::default() };
         let res = mesh_from_spline_2d(&geo, &mut mesh, &mp);
         let expected = match std::fs::read_to_string(data(&format!("vol/{name}.vol"))) {
             Ok(e) => e,

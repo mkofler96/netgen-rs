@@ -71,7 +71,7 @@ fn add_direction(a: &mut Vec3, b: Vec3) {
 
 /// Segment intersection types (`IntersectionType` of `csg2d.hpp`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Intersection {
+pub(crate) enum Intersection {
     None,
     X,
     TQ,
@@ -153,7 +153,14 @@ fn classify_overlapping(alpha: f64, beta: f64) -> Intersection {
 
 /// Intersection of segments `p1 p2` and `q1 q2` at `p1 + alpha (p2 - p1)`
 /// and `q1 + beta (q2 - q1)` (`intersect` of `csg2d.cpp`).
-fn intersect(p1: Point2, p2: Point2, q1: Point2, q2: Point2, alpha: &mut f64, beta: &mut f64) -> Intersection {
+pub(crate) fn intersect(
+    p1: Point2,
+    p2: Point2,
+    q1: Point2,
+    q2: Point2,
+    alpha: &mut f64,
+    beta: &mut f64,
+) -> Intersection {
     let ap1 = area(p1, q1, q2);
     let ap2 = area(p2, q1, q2);
     if (ap1 - ap2).abs() > EPSILON {

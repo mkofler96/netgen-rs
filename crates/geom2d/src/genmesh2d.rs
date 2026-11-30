@@ -30,8 +30,10 @@ pub enum MeshFromSpline2dError {
     },
     /// Inserting a boundary layer failed.
     BoundaryLayer(String),
-    /// Delaunay meshing of domains (`mp.delaunay2d`) is not ported.
-    Delaunay2dNotPorted,
+    /// Delaunay meshing (`mp.delaunay2d`) found a point in no circumcircle
+    /// (upstream's "point not in any circle", with the 1-based number of
+    /// the point in the temporary mesh).
+    PointNotInAnyCircle(i32),
 }
 
 impl fmt::Display for MeshFromSpline2dError {
@@ -39,7 +41,7 @@ impl fmt::Display for MeshFromSpline2dError {
         match self {
             Self::MeshingFailed { domain } => write!(f, "meshing failed (domain {domain})"),
             Self::BoundaryLayer(s) => f.write_str(s),
-            Self::Delaunay2dNotPorted => f.write_str("2D Delaunay meshing is not ported"),
+            Self::PointNotInAnyCircle(p) => write!(f, "point not in any circle {p}"),
         }
     }
 }
@@ -504,7 +506,7 @@ fn tensor_mesh_domain(geometry: &SplineGeometry2d, mesh: &mut Mesh, domnr: i32, 
 /// # Errors
 ///
 /// If the advancing front gives up on a domain, a boundary layer fails, or
-/// `mp.delaunay2d` is set.
+/// Delaunay meshing (`mp.delaunay2d`) finds a point in no circle.
 ///
 /// # Panics
 ///
@@ -647,9 +649,8 @@ pub fn mesh_from_spline_2d(
         }
 
         if mp.delaunay2d && cnt > 1 {
-            return Err(MeshFromSpline2dError::Delaunay2dNotPorted);
-        }
-        if meshing.generate_mesh(mesh, &mp, h, domnr, 1) != Meshing2Result::Ok {
+            meshing.delaunay(mesh, domnr, &mp).map_err(|e| MeshFromSpline2dError::PointNotInAnyCircle(e.0.nr1()))?;
+        } else if meshing.generate_mesh(mesh, &mp, h, domnr, 1) != Meshing2Result::Ok {
             return Err(MeshFromSpline2dError::MeshingFailed { domain: domnr });
         }
         for sei in oldnf..mesh.surface_elements().len() {

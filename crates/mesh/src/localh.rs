@@ -19,7 +19,7 @@
 //!
 //! The 2D `FindInnerBoxes` (it comes with `AdFront2`), `DoArchive`.
 
-use netgen_gprim::{max2, min2, BBox, Box3d, Point3, Vec3};
+use netgen_gprim::{max2, min2, BBox, Box3d, Point2, Point3, Vec2, Vec3};
 
 /// What [`LocalH::find_inner_boxes`] needs of a closed 3D front
 /// (implemented by the volume mesher's advancing front).
@@ -31,6 +31,38 @@ pub trait Front3Inside {
     /// Are the points on the same side of the front, counting crossings of
     /// the faces `testfaces` (all faces, via a search tree, for `None`)?
     fn same_side(&self, p1: &Point3, p2: &Point3, testfaces: Option<&[i32]>) -> bool;
+}
+
+/// The 2D advancing front as [`LocalH::find_inner_boxes_2d`] sees it.
+pub trait Front2Inside {
+    /// Number of lines (`GetNFL`); lines `0..n` are the front.
+    fn n_lines(&self) -> usize;
+    /// End points of line `i`.
+    fn line_points(&self, i: usize) -> (Point3, Point3);
+    /// Are the points on the same side of the front, counting crossings of
+    /// the lines `testlines` (all for `None`)? (`SameSide`)
+    fn same_side(&self, p1: &Point2, p2: &Point2, testlines: Option<&[usize]>) -> bool;
+}
+
+/// Moves the entries of `inds` whose box meets `b` to the front, Hoare
+/// style like upstream, and returns their number.
+fn reorder_by_box(inds: &mut [usize], boxes: &[BBox<2>], b: &BBox<2>) -> usize {
+    let mut iused: isize = 0;
+    let mut inotused: isize = inds.len() as isize - 1;
+    while iused <= inotused {
+        while iused <= inotused && b.intersects(&boxes[inds[iused as usize]]) {
+            iused += 1;
+        }
+        while iused <= inotused && !b.intersects(&boxes[inds[inotused as usize]]) {
+            inotused -= 1;
+        }
+        if iused < inotused {
+            inds.swap(iused as usize, inotused as usize);
+            iused += 1;
+            inotused -= 1;
+        }
+    }
+    iused as usize
 }
 
 /// Index of a box in a [`LocalH`] tree.
@@ -477,6 +509,78 @@ impl LocalH {
         let nf = faceused.len();
         for c in self.b(id).childs.into_iter().flatten() {
             self.find_inner_boxes_rec2(c, front, faceboxes, faceinds, nf);
+        }
+    }
+
+    /// Marks the boxes inside the closed 2D front `front` (`FindInnerBoxes`
+    /// for `AdFront2`): like the 3D version, with the lines between a box
+    /// centre and its father's centre counted.
+    pub fn find_inner_boxes_2d(&mut self, front: &impl Front2Inside) {
+        let root = self.root;
+        let r = self.b(root);
+        let rpmid = Point2::from([r.pmid()[0], r.pmid()[1]]);
+        let rh2 = f64::from(r.h2);
+        let rx2 = rpmid + Vec2::from([rh2, rh2]);
+        let pinner = !front.same_side(&rpmid, &rx2, None);
+        let r = self.b_mut(root);
+        r.flags.isinner = false;
+        r.flags.cutboundary = true;
+        r.flags.pinner = pinner;
+
+        let nf = front.n_lines();
+        let mut faceinds: Vec<usize> = (0..nf).collect();
+        let faceboxes: Vec<BBox<2>> = (0..nf)
+            .map(|i| {
+                let (p1, p2) = front.line_points(i);
+                BBox::new(Point2::from([p1[0], p1[1]]), Point2::from([p2[0], p2[1]]))
+            })
+            .collect();
+        for c in self.b(root).childs.into_iter().flatten() {
+            self.find_inner_boxes_rec2_2d(c, front, &faceboxes, &mut faceinds);
+        }
+    }
+
+    fn find_inner_boxes_rec2_2d(
+        &mut self,
+        id: BoxId,
+        front: &impl Front2Inside,
+        faceboxes: &[BBox<2>],
+        faceinds: &mut [usize],
+    ) {
+        let b = self.b(id);
+        let father = self.b(b.father.unwrap_or_else(|| unreachable!()));
+        let ff = father.flags;
+        let c = Point2::from([b.pmid()[0], b.pmid()[1]]);
+        let mut flags = b.flags;
+        if !ff.cutboundary {
+            flags.isinner = ff.isinner;
+            flags.pinner = ff.pinner;
+            flags.cutboundary = false;
+        } else {
+            if ff.isinner {
+                // upstream prints "how is this possible ???"
+                flags.pinner = true;
+            } else {
+                let fc = Point2::from([father.pmid()[0], father.pmid()[1]]);
+                let boxcfc = BBox::new(c, fc);
+                let iused = reorder_by_box(faceinds, faceboxes, &boxcfc);
+                let sameside = front.same_side(&c, &fc, Some(&faceinds[..iused]));
+                flags.pinner = if sameside { ff.pinner } else { !ff.pinner };
+            }
+            flags.isinner = if flags.cutboundary { false } else { flags.pinner };
+        }
+        let mut iused = 0;
+        if !faceinds.is_empty() {
+            let h2 = f64::from(self.b(id).h2);
+            let v = Vec2::from([h2, h2]);
+            let boxc = BBox::new(c - v, c + v);
+            iused = reorder_by_box(faceinds, faceboxes, &boxc);
+        }
+        self.b_mut(id).flags = flags;
+        if flags.isinner || flags.cutboundary {
+            for ch in self.b(id).childs.into_iter().flatten() {
+                self.find_inner_boxes_rec2_2d(ch, front, faceboxes, &mut faceinds[..iused]);
+            }
         }
     }
 

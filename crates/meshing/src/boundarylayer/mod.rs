@@ -19,7 +19,7 @@
 
 mod insert;
 mod interpolate;
-mod layer2d;
+pub(crate) mod layer2d;
 mod limiter;
 
 pub use layer2d::{

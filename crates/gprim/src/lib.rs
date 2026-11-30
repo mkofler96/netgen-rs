@@ -43,7 +43,7 @@ pub mod point;
 pub mod spline;
 pub mod transform;
 
-pub use adtree::{BoxTree, PointTree3};
+pub use adtree::{BoxTree, DelaunayTree2, PointTree3};
 pub use bbox::{BBox, BoxSphere};
 pub use box3d::Box3d;
 pub use mat::{Inverse, Mat, Mat2, Mat3};

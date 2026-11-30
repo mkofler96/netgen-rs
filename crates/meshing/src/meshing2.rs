@@ -158,7 +158,7 @@ impl Meshing2Chart for TangentPlaneChart<'_> {
 
 /// The surface mesher (`Meshing2`).
 pub struct Meshing2<'g> {
-    adfront: AdFront2,
+    pub(crate) adfront: AdFront2,
     glob2front: Vec<Front2PointIndex>,
     rules: Vec<NetRule>,
     ruleused: Vec<i32>,

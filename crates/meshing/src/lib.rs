@@ -7,6 +7,7 @@ pub mod basegeom;
 pub mod boundarylayer;
 pub mod curvedelems;
 pub mod delaunay;
+pub mod delaunay2d;
 pub mod findip;
 pub mod geometry;
 pub mod identify;

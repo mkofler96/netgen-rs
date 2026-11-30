@@ -24,7 +24,7 @@ static void WriteFile(const std::string &name, const std::string &text) {
 }
 
 static void Run(const std::string &name, const std::string &file, double maxh, bool quad = false,
-                int optsteps2d = 3, double grading = 0.3) {
+                int optsteps2d = 3, double grading = 0.3, bool delaunay2d = false) {
   auto geo = make_shared<SplineGeometry2d>();
   geo->Load(indir + "/" + file + ".in2d");
   auto mesh = make_shared<Mesh>();
@@ -34,6 +34,7 @@ static void Run(const std::string &name, const std::string &file, double maxh, b
   mp.quad = quad;
   mp.optsteps2d = optsteps2d;
   mp.grading = grading;
+  mp.delaunay2d = delaunay2d;
   try {
     geo->GenerateMesh(mesh, mp);
     std::ostringstream os;
@@ -70,5 +71,13 @@ int main(int argc, char **argv) {
   Run("discrete", "discrete", 1e10);
   Run("square_noopt", "square", 0.2, false, 0);
   Run("square_graded", "square", 1e10, false, 3, 0.6);
+  // Delaunay instead of the advancing front
+  Run("square_del", "square", 1e10, false, 3, 0.3, true);
+  Run("square_h01_del", "square", 0.1, false, 3, 0.3, true);
+  Run("squarecircle_del", "squarecircle", 1e10, false, 3, 0.3, true);
+  Run("squarehole_del", "squarehole", 1e10, false, 3, 0.3, true);
+  Run("lense_del", "lense", 1e10, false, 3, 0.3, true);
+  Run("arcs_del", "arcs", 1e10, false, 3, 0.3, true);
+  Run("square_del_noopt", "square", 0.2, false, 0, 0.3, true);
   return 0;
 }
