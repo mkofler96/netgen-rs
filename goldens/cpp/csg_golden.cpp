@@ -110,5 +110,6 @@ int main(int argc, char **argv) {
   Run("manyholes", "manyholes", 1e10);
   Run("sculpture", "sculpture", 1e10);
   Run("revolution", "revolution", 1e10);
+  Run("extrusion", "extrusion", 1e10);
   return 0;
 }

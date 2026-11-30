@@ -204,6 +204,8 @@ pub struct CsGeometry {
     pub bcmodifications: Vec<BcModification>,
     /// Named 2D spline curves (`splinecurves2d`).
     pub splinecurves2d: Vec<(String, std::rc::Rc<Vec<netgen_gprim::spline::SplineSeg>>)>,
+    /// Named 3D spline curves (`splinecurves3d`).
+    pub splinecurves3d: Vec<(String, std::rc::Rc<Vec<netgen_gprim::spline3d::SplineSeg3dEnum>>)>,
     cntsurfs: usize,
 }
 
@@ -235,6 +237,7 @@ impl CsGeometry {
             singpoints: Vec::new(),
             bcmodifications: Vec::new(),
             splinecurves2d: Vec::new(),
+            splinecurves3d: Vec::new(),
             cntsurfs: 0,
         }
     }
@@ -252,6 +255,21 @@ impl CsGeometry {
     /// The 2D spline curve named `name` (`GetSplineCurve2d`).
     pub fn spline_curve2d(&self, name: &str) -> Option<std::rc::Rc<Vec<netgen_gprim::spline::SplineSeg>>> {
         self.splinecurves2d.iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
+    }
+
+    /// Defines a named 3D spline curve (`SetSplineCurve`).
+    pub fn set_spline_curve3d(&mut self, name: &str, spl: Vec<netgen_gprim::spline3d::SplineSeg3dEnum>) {
+        let spl = std::rc::Rc::new(spl);
+        if let Some(e) = self.splinecurves3d.iter_mut().find(|(n, _)| n == name) {
+            e.1 = spl;
+        } else {
+            self.splinecurves3d.push((name.to_owned(), spl));
+        }
+    }
+
+    /// The 3D spline curve named `name` (`GetSplineCurve3d`).
+    pub fn spline_curve3d(&self, name: &str) -> Option<std::rc::Rc<Vec<netgen_gprim::spline3d::SplineSeg3dEnum>>> {
+        self.splinecurves3d.iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
     }
 
     /// The primitives as a slice.

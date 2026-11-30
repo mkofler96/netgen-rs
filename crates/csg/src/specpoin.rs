@@ -816,12 +816,14 @@ fn extremal_point_newton(f1: &dyn Surface, f2: &dyn Surface, dir: usize, p: &mut
     let mut i = 50;
     while i > 0 {
         i -= 1;
+        let rs0 = f1.calc_function_value(p);
+        let rs1 = f2.calc_function_value(p);
         let g1 = f1.calc_gradient(p);
         let g2 = f2.calc_gradient(p);
         let h1 = f1.calc_hesse(p);
         let h2 = f2.calc_hesse(p);
         let v = g1.cross(&g2);
-        let rs = Vec3::new(f1.calc_function_value(p), f2.calc_function_value(p), v[dir - 1]);
+        let rs = Vec3::new(rs0, rs1, v[dir - 1]);
         let mut jacobi: Mat<3, 3> = Mat::splat(0.0);
         for c in 0..3 {
             jacobi[(0, c)] = g1[c];
@@ -846,10 +848,12 @@ fn extremal_point_newton(f1: &dyn Surface, f2: &dyn Surface, dir: usize, p: &mut
         let mut fac = 1.0;
         while fac > 1e-7 {
             let testpoint = *p - fac * x;
+            let rs0 = f1.calc_function_value(&testpoint);
+            let rs1 = f2.calc_function_value(&testpoint);
             let g1 = f1.calc_gradient(&testpoint);
             let g2 = f2.calc_gradient(&testpoint);
             let v = g1.cross(&g2);
-            let rs = Vec3::new(f1.calc_function_value(&testpoint), f2.calc_function_value(&testpoint), v[dir - 1]);
+            let rs = Vec3::new(rs0, rs1, v[dir - 1]);
             let val = rs.length2();
             if val < minval {
                 minfac = fac;

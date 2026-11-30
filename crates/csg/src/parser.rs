@@ -3,11 +3,13 @@
 use std::rc::Rc;
 
 use netgen_gprim::spline::{CircleSeg, GeomPoint2, SplineSeg, SplineSeg3};
+use netgen_gprim::spline3d::{SplineSeg3d, SplineSeg3dEnum};
 use netgen_gprim::{BBox, Point2, Point3, Transformation, Vec3};
 
 use crate::algprim::{Cone, Cylinder, Ellipsoid, EllipticCone, EllipticCylinder, Plane, Sphere, Torus};
 use crate::brick::Brick;
 use crate::csgeom::{BcModification, CsGeometry, Flags, SingularEdgeSpec, SingularFaceSpec, SingularPointSpec};
+use crate::extrusion::Extrusion;
 use crate::identify::Identification;
 use crate::revolution::Revolution;
 use crate::solid::{Solid, SolidOp};
@@ -497,7 +499,25 @@ impl Parser<'_> {
                         };
                         Ok(self.add(Box::new(Revolution::new(p0, p1, &spl))))
                     }
-                    Prim::Polyhedron | Prim::Extrusion | Prim::Tube | Prim::Gencyl => {
+                    Prim::Extrusion => {
+                        self.expect(b'(')?;
+                        let epath = self.scan.string_value.clone();
+                        self.scan.read_next();
+                        self.expect(b';')?;
+                        let profile = self.scan.string_value.clone();
+                        self.scan.read_next();
+                        self.expect(b';')?;
+                        let z_dir = self.scan.parse_vec()?;
+                        self.expect(b')')?;
+                        let Some(prof) = self.geom.spline_curve2d(&profile) else {
+                            return self.scan.error(&format!("2D Spline curve not found: {profile}"));
+                        };
+                        let Some(path) = self.geom.spline_curve3d(&epath) else {
+                            return self.scan.error(&format!("2D Spline curve not found: {epath}"));
+                        };
+                        Ok(self.add(Box::new(Extrusion::new(path, &prof, z_dir))))
+                    }
+                    Prim::Polyhedron | Prim::Tube | Prim::Gencyl => {
                         let name = self.scan.string_value.clone();
                         self.scan.error(&format!("primitive {name} not supported yet"))
                     }
@@ -585,6 +605,46 @@ impl Parser<'_> {
                 }
             } else {
                 return self.scan.error("spline segments have 2, 3 or 4 points");
+            }
+        }
+        Ok(splines)
+    }
+
+    /// `LoadSpline<3>`
+    fn load_spline3d(&mut self) -> PResult<Vec<SplineSeg3dEnum>> {
+        let nump = self.scan.parse_int()?;
+        self.expect(b';')?;
+        let mut pts = Vec::new();
+        for _ in 0..nump {
+            let x = self.scan.parse_number()?;
+            self.expect(b',')?;
+            let y = self.scan.parse_number()?;
+            self.expect(b',')?;
+            let z = self.scan.parse_number()?;
+            self.expect(b';')?;
+            pts.push(Point3::new(x, y, z));
+        }
+        let numseg = self.scan.parse_int()?;
+        let mut splines = Vec::new();
+        for _ in 0..numseg {
+            self.expect(b';')?;
+            let pnums = self.scan.parse_int()?;
+            self.expect(b',')?;
+            let gp = |i: i32| pts[(i - 1) as usize];
+            if pnums == 2 {
+                let pnum1 = self.scan.parse_int()?;
+                self.expect(b',')?;
+                let pnum2 = self.scan.parse_int()?;
+                splines.push(SplineSeg3dEnum::Line { p1: gp(pnum1), p2: gp(pnum2) });
+            } else if pnums == 3 {
+                let pnum1 = self.scan.parse_int()?;
+                self.expect(b',')?;
+                let pnum2 = self.scan.parse_int()?;
+                self.expect(b',')?;
+                let pnum3 = self.scan.parse_int()?;
+                splines.push(SplineSeg3dEnum::Spline3(SplineSeg3d::new(gp(pnum1), gp(pnum2), gp(pnum3))));
+            } else {
+                return self.scan.error("3D spline segments have 2 or 3 points");
             }
         }
         Ok(splines)
@@ -855,7 +915,17 @@ impl Parser<'_> {
                 self.geom.set_spline_curve2d(&curvename, spl);
             }
             Tok::Curve3d => {
-                return self.scan.error("3D spline curves not supported yet");
+                self.scan.read_next();
+                if self.scan.token != Tok::Str {
+                    return self.scan.error("name identifier expected");
+                }
+                let curvename = self.name();
+                self.expect(b'=')?;
+                self.expect(b'(')?;
+                let spl = self.load_spline3d()?;
+                self.expect(b')')?;
+                self.expect(b';')?;
+                self.geom.set_spline_curve3d(&curvename, spl);
             }
             Tok::BoundaryCondition | Tok::BoundaryConditionName => {
                 let named = self.scan.token == Tok::BoundaryConditionName;

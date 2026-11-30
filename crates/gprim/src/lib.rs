@@ -41,6 +41,7 @@ pub mod mat;
 pub mod math;
 pub mod point;
 pub mod spline;
+pub mod spline3d;
 pub mod transform;
 
 pub use adtree::{BoxTree, DelaunayTree2, PointTree3};
