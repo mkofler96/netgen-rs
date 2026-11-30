@@ -160,3 +160,10 @@ dest="$repo/crates/nglib/tests/data/bisectout"
 rm -rf "$dest" && mkdir -p "$dest"
 "$out/bisect_golden" "$repo/crates/nglib/tests/data/bisect" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
+
+# the DOLFIN writer (not registered upstream)
+dd="$repo/crates/interface/tests/data/dolfin"
+rm -rf "$dd" && mkdir -p "$dd"
+for m in twobricks closelayer squarecircle; do
+  "$out/interface_golden" dolfin "$repo/crates/interface/tests/data/vol/$m.vol" "$dd/$m.xml" > /dev/null
+done

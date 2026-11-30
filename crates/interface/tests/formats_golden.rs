@@ -121,3 +121,22 @@ fn formats_match_cpp() {
     assert!(checked > 0);
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// The DOLFIN writer, which upstream does not register.
+#[test]
+fn dolfin_matches_cpp() {
+    let mut failures = Vec::new();
+    for m in ["twobricks", "closelayer", "squarecircle"] {
+        let mesh = netgen_mesh::Mesh::load_vol(data(&format!("vol/{m}.vol"))).expect("mesh");
+        let dir = std::env::temp_dir().join(format!("netgen-dolfin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let out = dir.join(format!("{m}.xml"));
+        netgen_interface::dolfin::write_dolfin_format(&mesh, &out).expect("write");
+        let got = std::fs::read_to_string(&out).expect("read");
+        let expected = std::fs::read_to_string(data(&format!("dolfin/{m}.xml"))).expect("golden");
+        if let Some(d) = first_diff(m, &expected, &got) {
+            failures.push(d);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

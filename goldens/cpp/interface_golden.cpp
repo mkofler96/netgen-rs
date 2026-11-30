@@ -32,6 +32,10 @@ static std::string Slug(const std::string &format) {
   return s;
 }
 
+namespace netgen {
+void WriteDolfinFormat(const Mesh &mesh, const filesystem::path &filename);
+}
+
 int main(int argc, char **argv) {
   if (argc == 2 && std::string(argv[1]) == "list") {
     for (auto &[key, e] : UserFormatRegister::getFormats())
@@ -47,6 +51,13 @@ int main(int argc, char **argv) {
     } catch (const std::exception &ex) {
       std::ofstream(std::string(argv[4]) + ".txt") << ex.what() << "\n";
     }
+    return 0;
+  }
+  if (argc == 4 && std::string(argv[1]) == "dolfin") {
+    // dolfin <mesh.vol> <output.xml>: not a registered format upstream
+    Mesh mesh;
+    mesh.Load(argv[2]);
+    WriteDolfinFormat(mesh, argv[3]);
     return 0;
   }
   if (argc != 4) {

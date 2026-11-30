@@ -12,6 +12,7 @@ use netgen_mesh::Mesh;
 pub mod abaqus;
 pub mod chemnitz;
 pub mod diffpack;
+pub mod dolfin;
 pub mod elmer;
 pub mod feap_fluent;
 pub mod gmsh;

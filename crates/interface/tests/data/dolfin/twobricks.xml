@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<dolfin xmlns:dolfin="http://www.phi.chalmers.se/dolfin/">
+  <mesh celltype="tetrahedron" dim="3">
+      <vertices size="24">
+      <vertex index="0" x="0.50000000" y="0.00000000" z="0.00000000"/>
+      <vertex index="1" x="1.00000000" y="0.00000000" z="0.00000000"/>
+      <vertex index="2" x="0.50000000" y="0.00000000" z="1.00000000"/>
+      <vertex index="3" x="1.00000000" y="0.00000000" z="1.00000000"/>
+      <vertex index="4" x="0.50000000" y="1.00000000" z="0.00000000"/>
+      <vertex index="5" x="1.00000000" y="1.00000000" z="0.00000000"/>
+      <vertex index="6" x="0.50000000" y="1.00000000" z="1.00000000"/>
+      <vertex index="7" x="1.00000000" y="1.00000000" z="1.00000000"/>
+      <vertex index="8" x="0.00000000" y="0.00000000" z="0.00000000"/>
+      <vertex index="9" x="0.00000000" y="0.00000000" z="1.00000000"/>
+      <vertex index="10" x="0.00000000" y="1.00000000" z="0.00000000"/>
+      <vertex index="11" x="0.00000000" y="1.00000000" z="1.00000000"/>
+      <vertex index="12" x="0.50000000" y="0.50869551" z="0.00000000"/>
+      <vertex index="13" x="0.00000000" y="1.00000000" z="0.50229133"/>
+      <vertex index="14" x="0.00000000" y="0.49130449" z="0.00000000"/>
+      <vertex index="15" x="0.00000000" y="0.00000000" z="0.50229133"/>
+      <vertex index="16" x="0.00000000" y="0.53372473" z="1.00000000"/>
+      <vertex index="17" x="1.00000000" y="1.00000000" z="0.50229133"/>
+      <vertex index="18" x="0.50000000" y="1.00000000" z="0.48313848"/>
+      <vertex index="19" x="0.50000000" y="0.47738309" z="1.00000000"/>
+      <vertex index="20" x="1.00000000" y="0.49130449" z="1.00000000"/>
+      <vertex index="21" x="1.00000000" y="0.49130449" z="0.00000000"/>
+      <vertex index="22" x="0.50000000" y="0.00000000" z="0.50160237"/>
+      <vertex index="23" x="1.00000000" y="0.00000000" z="0.54813784"/>
+      </vertices>
+      <cells size="36">
+      <tetrahedron index="0" v0="6" v1="7" v2="17" v3="20"/>
+      <tetrahedron index="1" v0="12" v1="13" v2="22" v3="14"/>
+      <tetrahedron index="2" v0="13" v1="18" v2="22" v3="19"/>
+      <tetrahedron index="3" v0="10" v1="12" v2="14" v3="13"/>
+      <tetrahedron index="4" v0="13" v1="15" v2="16" v3="19"/>
+      <tetrahedron index="5" v0="6" v1="13" v2="16" v3="19"/>
+      <tetrahedron index="6" v0="10" v1="12" v2="13" v3="18"/>
+      <tetrahedron index="7" v0="4" v1="5" v2="12" v3="18"/>
+      <tetrahedron index="8" v0="6" v1="13" v2="19" v3="18"/>
+      <tetrahedron index="9" v0="2" v1="3" v2="19" v3="23"/>
+      <tetrahedron index="10" v0="12" v1="13" v2="18" v3="22"/>
+      <tetrahedron index="11" v0="13" v1="14" v2="15" v3="22"/>
+      <tetrahedron index="12" v0="12" v1="18" v2="21" v3="22"/>
+      <tetrahedron index="13" v0="1" v1="21" v2="23" v3="22"/>
+      <tetrahedron index="14" v0="0" v1="12" v2="21" v3="22"/>
+      <tetrahedron index="15" v0="2" v1="19" v2="22" v3="23"/>
+      <tetrahedron index="16" v0="3" v1="19" v2="23" v3="20"/>
+      <tetrahedron index="17" v0="19" v1="21" v2="22" v3="23"/>
+      <tetrahedron index="18" v0="17" v1="18" v2="19" v3="21"/>
+      <tetrahedron index="19" v0="19" v1="20" v2="21" v3="23"/>
+      <tetrahedron index="20" v0="0" v1="1" v2="22" v3="21"/>
+      <tetrahedron index="21" v0="9" v1="15" v2="19" v3="16"/>
+      <tetrahedron index="22" v0="5" v1="12" v2="18" v3="21"/>
+      <tetrahedron index="23" v0="5" v1="17" v2="21" v3="18"/>
+      <tetrahedron index="24" v0="0" v1="12" v2="22" v3="14"/>
+      <tetrahedron index="25" v0="6" v1="17" v2="18" v3="19"/>
+      <tetrahedron index="26" v0="13" v1="15" v2="19" v3="22"/>
+      <tetrahedron index="27" v0="6" v1="17" v2="19" v3="20"/>
+      <tetrahedron index="28" v0="8" v1="14" v2="22" v3="15"/>
+      <tetrahedron index="29" v0="4" v1="10" v2="18" v3="12"/>
+      <tetrahedron index="30" v0="2" v1="9" v2="15" v3="19"/>
+      <tetrahedron index="31" v0="0" v1="8" v2="14" v3="22"/>
+      <tetrahedron index="32" v0="2" v1="15" v2="22" v3="19"/>
+      <tetrahedron index="33" v0="6" v1="11" v2="16" v3="13"/>
+      <tetrahedron index="34" v0="18" v1="19" v2="21" v3="22"/>
+      <tetrahedron index="35" v0="17" v1="19" v2="20" v3="21"/>
+      </cells>
+   </mesh>
+</dolfin>
