@@ -14,6 +14,7 @@ pub mod diffpack;
 pub mod feap_fluent;
 pub mod gmsh;
 pub mod medit;
+pub mod permas_tochnog;
 pub mod writeuser;
 
 /// An error of writing or reading a mesh file.
@@ -86,9 +87,11 @@ pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
         ("Gmsh2 Format", ".gmsh2", gmsh::write_gmsh2_format),
         ("Medit Format", ".mesh", medit::write_medit_format),
         ("Neutral Format", ".mesh", writeuser::write_neutral_format),
+        ("Permas Format", ".mesh", permas_tochnog::write_permas_format),
         ("STL Extended Format", ".stl", writeuser::write_stl_ext_format),
         ("STL Format", ".stl", writeuser::write_stl_format),
         ("Surface Mesh Format", ".mesh", writeuser::write_surface_format),
+        ("Tochnog Format", ".mesh", permas_tochnog::write_tochnog_format),
         ("VRML Format", ".*", writeuser::write_vrml_lineset),
         ("VRML Format Faces", ".*", writeuser::write_vrml_faceset),
     ]
