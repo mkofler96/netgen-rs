@@ -12,6 +12,7 @@ use netgen_mesh::Mesh;
 pub mod abaqus;
 pub mod chemnitz;
 pub mod diffpack;
+pub mod elmer;
 pub mod feap_fluent;
 pub mod gmsh;
 pub mod medit;
@@ -82,6 +83,7 @@ pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
         ("Chemnitz Format", "*", chemnitz::write_chemnitz_format),
         ("DIFFPACK Format", ".mesh", diffpack::write_diffpack_format),
         ("EdgeElement Format", "*", writeuser::write_edge_element_format),
+        ("Elmer Format", "*", elmer::write_elmer_format),
         ("FEAP Format", ".mesh", feap_fluent::write_feap_format),
         ("Fepp Format", "*", writeuser::write_fepp_format),
         ("Fluent Format", ".mesh", feap_fluent::write_fluent_format),
