@@ -586,3 +586,48 @@ fn specials_match_cpp() {
     check("helmholtz.vol", &sg, &sv);
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// Boundary numbers from face colours (`AutoColourBcProps`).
+#[test]
+fn bc_colours_match_cpp() {
+    use netgen_csg::genmesh::generate_mesh;
+    use netgen_gprim::Vector;
+    use netgen_mesh::index::FaceRegionIndex;
+    use netgen_mesh::Mesh;
+    use netgen_meshing::basegeom::MESHCONST_OPTSURFACE;
+    use netgen_meshing::bcfunctions::auto_colour_bc_props;
+    use netgen_meshing::params::MeshingParameters;
+    let mut failures = Vec::new();
+    for name in ["closelayer", "period"] {
+        let mut os = String::new();
+        for profile in [None, Some("# test\nboundary_colours 2\n5 1 0 0\n7 0 0 1\n")] {
+            let src = std::fs::read_to_string(data(&format!("geo/{name}.geo"))).expect("read geo");
+            let mut geom = load_geo(&src).expect("parse geo");
+            let mut mesh = Mesh::new();
+            let mp = MeshingParameters {
+                maxh: 0.3,
+                perfstepsend: MESHCONST_OPTSURFACE,
+                parallel_meshing: false,
+                ..MeshingParameters::default()
+            };
+            generate_mesh(&mut geom, &mut mesh, &mp).expect("mesh");
+            for k in 0..mesh.nfd() {
+                if k % 4 != 3 {
+                    let c = Vector::from([(k % 3) as f64 * 0.5, (k % 2) as f64, 0.0, 1.0]);
+                    mesh.face_descriptor_mut(FaceRegionIndex::from_usize(k)).expect("fd").set_surfcolour(c);
+                }
+            }
+            auto_colour_bc_props(&mut mesh, profile).expect("profile");
+            for fd in mesh.face_descriptors() {
+                os += &format!("{} ", fd.bcproperty());
+            }
+            os += "\n";
+        }
+        let file = format!("{name}.bccolours.txt");
+        let expected = std::fs::read_to_string(data(&format!("vol/{file}"))).expect("golden");
+        if let Some(d) = first_diff(&file, &expected, &os) {
+            failures.push(d);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

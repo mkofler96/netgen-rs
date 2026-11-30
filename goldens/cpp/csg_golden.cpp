@@ -10,6 +10,7 @@
 #include <mystdlib.h>
 #include <meshing.hpp>
 #include <csg/csg.hpp>
+#include <meshing/bcfunctions.hpp>
 
 #include <cstdio>
 #include <fstream>
@@ -392,6 +393,37 @@ static void RunSpecials() {
   save("helmholtz.vol", *sv);
 }
 
+// Boundary numbers from face colours (bcfunctions.cpp) on <name>'s surface
+// mesh, automatically and with a profile: <name>.bccolours.txt.
+static void RunBcColours(const std::string &name) {
+  std::ostringstream os;
+  for (bool profile : {false, true}) {
+    auto geo = LoadGeo(name);
+    auto mesh = make_shared<Mesh>();
+    mesh->SetGeometry(geo);
+    MeshingParameters mp;
+    mp.maxh = 0.3;
+    mp.perfstepsend = MESHCONST_OPTSURFACE;
+    mp.parallel_meshing = false;
+    geo->GenerateMesh(mesh, mp);
+    for (auto i : mesh->FaceDescriptors().Range()) {
+      int k = i.Nr0();
+      if (k % 4 != 3)
+        mesh->GetFaceDescriptor(i).SetSurfColour(Vec<4>((k % 3) * 0.5, k % 2, 0, 1));
+    }
+    if (profile) {
+      std::string f = outdir + "/bc.ocf";
+      std::ofstream(f) << "# test\nboundary_colours 2\n5 1 0 0\n7 0 0 1\n";
+      AutoColourBcProps(*mesh, f.c_str());
+      std::remove(f.c_str());
+    } else
+      AutoColourBcProps(*mesh, nullptr);
+    for (auto i : mesh->FaceDescriptors().Range()) os << mesh->GetFaceDescriptor(i).BCProperty() << " ";
+    os << "\n";
+  }
+  WriteFile(name + ".bccolours.txt", os.str());
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
@@ -443,6 +475,8 @@ int main(int argc, char **argv) {
     RunTriApprox(n);
   RunGenCyl();
   RunSpecials();
+  RunBcColours("closelayer");
+  RunBcColours("period");
   RunImproveVolume("sphere", 1e10);
   RunImproveVolume("cylinder", 1e10);
   RunClusters("cube", 0.3, false);
