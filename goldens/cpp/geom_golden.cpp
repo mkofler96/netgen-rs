@@ -183,6 +183,96 @@ public:
   }
 };
 
+// A planar rectangle [0,w] x [0,h] as a 2D geometry (dimension 2): four
+// straight edges counter-clockwise, the face is the domain; its boundary
+// are the segments with the domain on their left (or right, reversed).
+class T2dFace : public GeometryFace {
+public:
+  Box<3> box;
+  Point<3> GetCenter() const override { return box.Center(); }
+  size_t GetNBoundaries() const override { return 1; }
+  Array<Segment> GetBoundary(const Mesh &mesh) const override {
+    Array<Segment> segs;
+    for (auto seg : mesh.LineSegments()) {
+      const auto &ed = mesh.GetEdgeDescriptor(seg.GetIndex());
+      if (ed.SurfNr(0) == nr + 1) {
+      } else if (ed.SurfNr(1) == nr + 1) {
+        std::swap(seg[0], seg[1]);
+        std::swap(seg.EPGeomInfo(0), seg.EPGeomInfo(1));
+      } else
+        continue;
+      for (int j = 0; j < 2; j++) {
+        seg.GeomInfo(j).trignum = nr + 1;
+        seg.GeomInfo(j).u = mesh[seg[j]](0);
+        seg.GeomInfo(j).v = mesh[seg[j]](1);
+      }
+      segs.Append(seg);
+    }
+    return segs;
+  }
+  PointGeomInfo Project(Point<3> &p) const override {
+    PointGeomInfo gi;
+    ProjectPointGI(p, gi);
+    return gi;
+  }
+  bool ProjectPointGI(Point<3> &p, PointGeomInfo &gi) const override {
+    p(2) = 0;
+    gi.trignum = nr + 1;
+    gi.u = p(0);
+    gi.v = p(1);
+    return true;
+  }
+  Point<3> GetPoint(const PointGeomInfo &gi) const override { return {gi.u, gi.v, 0}; }
+  void CalcEdgePointGI(const GeometryEdge &, double, EdgePointGeomInfo &) const override {}
+  Box<3> GetBoundingBox() const override { return box; }
+  double GetCurvature(const PointGeomInfo &) const override { return 0; }
+  void RestrictH(Mesh &, const MeshingParameters &) const override {}
+  Vec<3> GetNormal(const Point<3> &, const PointGeomInfo *) const override { return {0, 0, 1}; }
+};
+
+class TRect2d : public NetgenGeometry {
+public:
+  TRect2d(double w, double h) {
+    dimension = 2;
+    Point<3> c[4] = {{0, 0, 0}, {w, 0, 0}, {w, h, 0}, {0, h, 0}};
+    for (auto &p : c) vertices.Append(make_unique<TVertex>(p));
+    for (int i = 0; i < 4; i++) {
+      auto e = make_unique<TLine>(static_cast<TVertex &>(*vertices[i]), static_cast<TVertex &>(*vertices[(i + 1) % 4]));
+      e->domin = 0;
+      e->domout = -1;
+      edges.Append(std::move(e));
+    }
+    auto f = make_unique<T2dFace>();
+    f->box = Box<3>(c[0], c[2]);
+    for (auto &e : edges) f->edges.Append(e.get());
+    faces.Append(std::move(f));
+    bounding_box = Box<3>(c[0], c[2]);
+    ProcessIdentifications();
+  }
+};
+
+static void Run2d(const std::string &name, double w, double h, double maxh,
+                  std::vector<BoundaryLayerParameters> bls = std::vector<BoundaryLayerParameters>()) {
+  auto geo = make_shared<TRect2d>(w, h);
+  auto mesh = make_shared<Mesh>();
+  mesh->SetGeometry(geo);
+  MeshingParameters mp;
+  mp.maxh = maxh;
+  mp.parallel_meshing = false;
+  mp.boundary_layers.SetSize(0);
+  for (auto &b : bls) mp.boundary_layers.Append(b);
+  int res = 0;
+  try {
+    res = geo->GenerateMesh(mesh, mp);
+  } catch (const std::exception &e) {
+    res = -1;
+    std::printf("%s: error %s\n", name.c_str(), e.what());
+  }
+  WriteFile(name + ".vol", SaveString(*mesh));
+  WriteFile(name + ".txt", std::to_string(res) + "\n");
+  std::printf("%s: %d points, %d elements, result %d\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNSE()), res);
+}
+
 static void RunCase(const std::string &name, double x1, double y1, double z1, double maxh, double grading,
                     bool quad = false, bool px = false, bool py = false, bool cs = false) {
   auto geo = make_shared<TBox>(0, 0, 0, x1, y1, z1, px, py, cs);
@@ -304,6 +394,23 @@ int main(int argc, char **argv) {
     RunBL("bl_outside", "cube_h025", blp);
   }
   // (grow_edges = false on a single face segfaults upstream, no case)
+
+  // planar geometries, with 2D boundary layers
+  Run2d("rect2d", 2, 1, 0.25);
+  {
+    BoundaryLayerParameters blp;
+    blp.thickness = std::vector<double>{0.05, 0.05};
+    blp.domain = 1;
+    blp.boundary = std::vector<int>{1};
+    blp.new_material = std::string("layer");
+    Run2d("rect2d_bl", 2, 1, 0.25, {blp});
+  }
+  {
+    BoundaryLayerParameters blp;
+    blp.thickness = 0.04;
+    blp.domain = 1;
+    Run2d("rect2d_bl_all", 2, 1, 0.2, {blp});
+  }
   {
     // layer endings projected onto the side faces
     BoundaryLayerParameters blp;

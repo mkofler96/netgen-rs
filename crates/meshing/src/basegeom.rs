@@ -476,6 +476,10 @@ pub struct NetgenGeometry {
     /// The shapes' identifications (periodic faces), with their primaries;
     /// see [`NetgenGeometry::identify_faces`].
     pub identifications: GeometryIdentifications,
+    /// The spatial dimension (`dimension`): 3 for solids, 2 for planar
+    /// geometries whose faces are the domains (with 2D boundary layers),
+    /// 1 for edges only.
+    pub dimension: i32,
     /// The geometry type the mesh gets (`GetGeomType`): with
     /// [`GeomType::OCC`] its surface elements are saved with parameters and
     /// close surfaces are filled with prisms (`FillCloseSurface`).
@@ -1778,7 +1782,8 @@ impl NetgenGeometry {
 
     /// Meshes the geometry (`GenerateMesh`): the steps from
     /// `mp.perfstepsstart` to `mp.perfstepsend`. Returns 1 if volume
-    /// meshing failed, else 0.
+    /// meshing or a 2D boundary layer failed (upstream throws for the
+    /// latter), else 0.
     pub fn generate_mesh(&self, mesh: &mut Mesh, mp: &MeshingParameters) -> i32 {
         if mp.perfstepsstart <= MESHCONST_ANALYSE {
             mesh.geomtype = self.geomtype;
@@ -1793,10 +1798,32 @@ impl NetgenGeometry {
         if mp.perfstepsend <= MESHCONST_MESHEDGES {
             return 0;
         }
+        if self.dimension == 1 {
+            self.finalize_mesh(mesh);
+            mesh.set_dimension(1);
+            return 0;
+        }
         if mp.perfstepsstart <= MESHCONST_MESHSURFACE {
+            let mut bl_infos = Vec::new();
+            if self.dimension == 2 {
+                let face_names: Vec<String> = self.faces.iter().map(|f| f.properties().get_name().to_owned()).collect();
+                match crate::boundarylayer::insert_boundary_layers_2d(mesh, &mp.boundary_layers, &face_names) {
+                    Ok(infos) => bl_infos = infos,
+                    // upstream throws
+                    Err(_) => return 1,
+                }
+            }
             self.mesh_surface(mesh, mp);
+            if self.dimension == 2 {
+                crate::boundarylayer::finalize_boundary_layers_2d(mesh, &bl_infos);
+            }
         }
         if mp.perfstepsend <= MESHCONST_OPTSURFACE {
+            return 0;
+        }
+        if self.dimension == 2 {
+            self.finalize_mesh(mesh);
+            mesh.set_dimension(2);
             return 0;
         }
         if mp.perfstepsstart <= MESHCONST_MESHVOLUME {

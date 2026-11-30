@@ -1,6 +1,6 @@
 //! Meshing parameters (`MeshingParameters` in `meshtype.hpp`), with
-//! upstream's defaults. Fields of features that are not ported yet (boundary
-//! layers, geometry specific flags, render callbacks) are left out.
+//! upstream's defaults. Fields of features that are not ported yet (geometry
+//! specific flags, render callbacks) are left out.
 
 /// Parameters of mesh generation and optimization (`MeshingParameters`).
 #[derive(Clone, Debug, PartialEq)]
@@ -62,6 +62,9 @@ pub struct MeshingParameters {
     pub giveuptol: i32,
     /// Give-up quality class for closing open quads.
     pub giveuptolopenquads: i32,
+    /// Boundary layers inserted before meshing 2D geometries
+    /// (`boundary_layers`).
+    pub boundary_layers: Vec<crate::boundarylayer::BoundaryLayerParameters>,
     /// Maximal outer steps.
     pub maxoutersteps: i32,
     /// Quality class from which star-shaped filling is tried.
@@ -127,6 +130,7 @@ impl Default for MeshingParameters {
             giveuptol2d: 200,
             giveuptol: 10,
             giveuptolopenquads: 15,
+            boundary_layers: Vec::new(),
             maxoutersteps: 10,
             starshapeclass: 5,
             baseelnp: 0,

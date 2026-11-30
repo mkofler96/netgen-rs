@@ -19,7 +19,12 @@
 
 mod insert;
 mod interpolate;
+mod layer2d;
 mod limiter;
+
+pub use layer2d::{
+    finalize_boundary_layers_2d, insert_boundary_layer_2d, insert_boundary_layers_2d, BoundaryLayer2dInfo,
+};
 
 use std::collections::BTreeMap;
 

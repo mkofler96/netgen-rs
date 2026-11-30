@@ -764,6 +764,7 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
         bounding_box,
         face_meshing: FaceMeshing::Occ,
         identifications: Default::default(),
+        dimension: 3,
         geomtype: netgen_mesh::GeomType::OCC,
     })
 }
