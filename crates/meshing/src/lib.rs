@@ -4,6 +4,7 @@
 pub mod adfront2;
 pub mod adfront3;
 pub mod basegeom;
+pub mod boundarylayer;
 pub mod delaunay;
 pub mod findip;
 pub mod geometry;

@@ -12,6 +12,7 @@
 
 #include <mystdlib.h>
 #include <meshing.hpp>
+#include <meshing/boundarylayer.hpp>
 
 #include <array>
 #include <cstdio>
@@ -217,6 +218,26 @@ static void RunCase(const std::string &name, double x1, double y1, double z1, do
   WriteFile(name + ".txt", std::to_string(res) + "\n");
 }
 
+// Boundary layers on <src>.vol (a golden of the pipeline above, loaded so
+// that both sides start from the file): <name>.vol, or <name>.txt with the
+// error message.
+static void RunBL(const std::string &name, const std::string &src, BoundaryLayerParameters blp) {
+  Mesh mesh;
+  {
+    std::ifstream f(outdir + "/" + src + ".vol");
+    mesh.Load(f);
+  }
+  try {
+    GenerateBoundaryLayer(mesh, blp);
+    WriteFile(name + ".vol", SaveString(mesh));
+    std::printf("%s: %d points, %d surface elements, %d volume elements\n", name.c_str(), int(mesh.GetNP()),
+                int(mesh.GetNSE()), int(mesh.GetNE()));
+  } catch (const std::exception &e) {
+    WriteFile(name + ".txt", std::string(e.what()) + "\n");
+    std::printf("%s: error %s\n", name.c_str(), e.what());
+  }
+}
+
 int main(int argc, char **argv) {
   if (argc != 2) {
     std::fprintf(stderr, "usage: %s <output directory>\n", argv[0]);
@@ -236,5 +257,61 @@ int main(int argc, char **argv) {
   RunCase("box_pxy", 2, 1, 0.7, 0.25, 0.4, false, true, true);
   RunCase("plate_cs", 1, 1, 0.1, 0.25, 0.3, false, false, false, true);
   RunCase("plate_cs_px", 2, 1, 0.2, 0.3, 0.3, false, true, false, true);
+
+  {
+    // one face, layer inside the existing domain (only volume elements)
+    BoundaryLayerParameters blp;
+    blp.thickness = 0.05;
+    blp.domain = 1;
+    blp.boundary = std::vector<int>{1};
+    RunBL("bl_face1", "cube_h025", blp);
+  }
+  {
+    // all faces, new material
+    BoundaryLayerParameters blp;
+    blp.thickness = 0.04;
+    blp.domain = 1;
+    blp.new_material = std::string("layer");
+    RunBL("bl_all_mat", "cube_h025", blp);
+  }
+  {
+    // two faces, two layers, new material
+    BoundaryLayerParameters blp;
+    blp.thickness = std::vector<double>{0.02, 0.03};
+    blp.domain = 1;
+    blp.boundary = std::vector<int>{1, 5};
+    blp.new_material = std::string("layer");
+    RunBL("bl_two_layers", "box_h03", blp);
+  }
+  {
+    // bottom face, thick layer, limited
+    BoundaryLayerParameters blp;
+    blp.thickness = 0.2;
+    blp.domain = 1;
+    blp.boundary = std::vector<int>{5};
+    blp.new_material = std::string("layer");
+    blp.limit_growth_vectors = true;
+    RunBL("bl_limited", "cube_h025", blp);
+  }
+  {
+    // grown outside the domain, from one face
+    BoundaryLayerParameters blp;
+    blp.thickness = 0.05;
+    blp.domain = 1;
+    blp.boundary = std::vector<int>{2};
+    blp.new_material = std::string("layer");
+    blp.outside = true;
+    RunBL("bl_outside", "cube_h025", blp);
+  }
+  // (grow_edges = false on a single face segfaults upstream, no case)
+  {
+    // layer endings projected onto the side faces
+    BoundaryLayerParameters blp;
+    blp.thickness = 0.05;
+    blp.domain = 1;
+    blp.boundary = std::vector<int>{6};
+    blp.project_boundaries = std::vector<int>{1, 2, 3, 4};
+    RunBL("bl_projected", "box_h03", blp);
+  }
   return 0;
 }

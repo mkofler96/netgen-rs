@@ -232,6 +232,12 @@ impl Mesh {
         &self.segments
     }
 
+    /// The segment array, for raw replacement (`LineSegments() = ...`):
+    /// no point types or hash tables are updated.
+    pub fn segments_mut(&mut self) -> &mut Vec<Segment> {
+        &mut self.segments
+    }
+
     /// Segment `si`, `None` if out of range.
     pub fn segment(&self, si: SegmentIndex) -> Option<&Segment> {
         at(&self.segments, si.idx())

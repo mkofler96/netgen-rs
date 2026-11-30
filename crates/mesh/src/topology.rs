@@ -230,6 +230,12 @@ impl Mesh {
         t
     }
 
+    /// Discards the edge numbering (`MeshTopology::ClearEdges`), so that the
+    /// next update numbers the edges afresh.
+    pub fn clear_topology_edges(&mut self) {
+        self.topology_numbering.edges.clear();
+    }
+
     /// Updates the topology numbering (`MeshTopology::Update`).
     pub fn update_topology(&mut self) {
         self.topology_numbering = self.updated_topology();
