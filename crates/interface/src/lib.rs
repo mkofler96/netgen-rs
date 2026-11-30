@@ -19,6 +19,7 @@ pub mod jcm;
 pub mod medit;
 pub mod permas_tochnog;
 pub mod tecplot;
+pub mod tet;
 pub mod writeuser;
 
 /// An error of writing or reading a mesh file.
@@ -98,6 +99,7 @@ pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
         ("STL Extended Format", ".stl", writeuser::write_stl_ext_format),
         ("STL Format", ".stl", writeuser::write_stl_format),
         ("Surface Mesh Format", ".mesh", writeuser::write_surface_format),
+        ("TET Format", ".tet", tet::write_tet_format),
         ("TecPlot Format", ".mesh", tecplot::write_tecplot_format),
         ("Tochnog Format", ".mesh", permas_tochnog::write_tochnog_format),
         ("VRML Format", ".*", writeuser::write_vrml_lineset),
