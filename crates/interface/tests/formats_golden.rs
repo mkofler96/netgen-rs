@@ -1,0 +1,106 @@
+//! Meshes written in each user format, compared with the files the C++
+//! writers produce (`goldens/cpp/interface_golden.cpp`).
+
+use std::path::{Path, PathBuf};
+
+use netgen_interface::{write_formats, WriteOptions};
+use netgen_mesh::Mesh;
+
+fn data(f: &str) -> PathBuf {
+    PathBuf::from(format!("{}/tests/data/{f}", env!("CARGO_MANIFEST_DIR")))
+}
+
+/// The directory name of a format, like the generator's `Slug`.
+fn slug(format: &str) -> String {
+    let mut s = String::new();
+    for c in format.chars() {
+        if c.is_ascii_alphanumeric() {
+            s.push(c.to_ascii_lowercase());
+        } else if !s.is_empty() && !s.ends_with('_') {
+            s.push('_');
+        }
+    }
+    while s.ends_with('_') {
+        s.pop();
+    }
+    s
+}
+
+fn files(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).expect("read dir") {
+            let p = e.expect("entry").path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(p.strip_prefix(dir).expect("prefix").to_path_buf());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn first_diff(name: &str, expected: &str, got: &str) -> Option<String> {
+    if expected == got {
+        return None;
+    }
+    let el: Vec<&str> = expected.lines().collect();
+    let gl: Vec<&str> = got.lines().collect();
+    let i = el.iter().zip(&gl).position(|(a, b)| a != b).unwrap_or(el.len().min(gl.len()));
+    Some(format!(
+        "{name}: {} vs {} lines, first diff at line {}:\n  cpp  {:?}\n  rust {:?}",
+        el.len(),
+        gl.len(),
+        i + 1,
+        el.get(i).unwrap_or(&"<eof>"),
+        gl.get(i).unwrap_or(&"<eof>")
+    ))
+}
+
+#[test]
+fn formats_match_cpp() {
+    let tmp = std::env::temp_dir().join(format!("netgen-interface-{}", std::process::id()));
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    let mut vols: Vec<PathBuf> = std::fs::read_dir(data("vol")).expect("vol dir").map(|e| e.expect("e").path()).collect();
+    vols.sort();
+    for vol in vols {
+        let name = vol.file_stem().and_then(|s| s.to_str()).expect("name").to_owned();
+        let mesh = Mesh::load_vol(&vol).expect("load vol");
+        for (format, ext, writer) in write_formats() {
+            let golden = data("out").join(&name).join(slug(format));
+            if !golden.exists() {
+                continue;
+            }
+            let dir = tmp.join(&name).join(slug(format));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("mkdir");
+            let ext = if ext == "*" || ext == ".*" { "" } else { ext };
+            let file = dir.join(format!("mesh{ext}"));
+            if let Err(e) = writer(&mesh, &file, &WriteOptions::default()) {
+                std::fs::write(dir.join("error.txt"), format!("{e}\n")).expect("write error");
+            }
+            checked += 1;
+            let (gf, rf) = (files(&golden), files(&dir));
+            let id = format!("{name}/{}", slug(format));
+            if gf != rf {
+                failures.push(format!("{id}: files {gf:?} vs {rf:?}"));
+                continue;
+            }
+            for f in gf {
+                let expected = std::fs::read(golden.join(&f)).expect("golden");
+                let got = std::fs::read(dir.join(&f)).expect("output");
+                if expected != got {
+                    let (e, g) = (String::from_utf8_lossy(&expected), String::from_utf8_lossy(&got));
+                    failures.push(first_diff(&format!("{id}/{}", f.display()), &e, &g).unwrap_or(format!("{id}: bytes differ")));
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(checked > 0);
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}

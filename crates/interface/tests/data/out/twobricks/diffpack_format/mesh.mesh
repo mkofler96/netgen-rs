@@ -1,0 +1,93 @@
+
+
+Finite element mesh (GridFE):
+
+  Number of space dim. =   3
+  Number of elements   =  36
+  Number of nodes      =  24
+
+  All elements are of the same type : dpTRUE
+  Max number of nodes in an element: 4
+  Only one subdomain               : dpFALSE
+  Lattice data                     ? 0
+
+
+
+  11 Boundary indicators:  1 2 3 4 5 6 7 8 9 10 11 
+
+
+  Nodal coordinates and nodal boundary indicators,
+  the columns contain:
+   - node number
+   - coordinates
+   - no of boundary indicators that are set (ON)
+   - the boundary indicators that are set (ON) if any.
+#
+           1  (        0.500000,         0.000000,         0.000000) [5] 1 2 3 7 11 
+           2  (        1.000000,         0.000000,         0.000000) [3] 1 9 11 
+           3  (        0.500000,         0.000000,         1.000000) [5] 2 4 7 10 11 
+           4  (        1.000000,         0.000000,         1.000000) [3] 9 10 11 
+           5  (        0.500000,         1.000000,         0.000000) [5] 1 2 3 5 8 
+           6  (        1.000000,         1.000000,         0.000000) [3] 1 8 9 
+           7  (        0.500000,         1.000000,         1.000000) [5] 2 4 5 8 10 
+           8  (        1.000000,         1.000000,         1.000000) [3] 8 9 10 
+           9  (        0.000000,         0.000000,         0.000000) [3] 3 6 7 
+          10  (        0.000000,         0.000000,         1.000000) [3] 4 6 7 
+          11  (        0.000000,         1.000000,         0.000000) [3] 3 5 6 
+          12  (        0.000000,         1.000000,         1.000000) [3] 4 5 6 
+          13  (        0.500000,         0.508696,         0.000000) [3] 1 2 3 
+          14  (        0.000000,         1.000000,         0.502291) [2] 5 6 
+          15  (        0.000000,         0.491304,         0.000000) [2] 3 6 
+          16  (        0.000000,         0.000000,         0.502291) [2] 6 7 
+          17  (        0.000000,         0.533725,         1.000000) [2] 4 6 
+          18  (        1.000000,         1.000000,         0.502291) [2] 8 9 
+          19  (        0.500000,         1.000000,         0.483138) [3] 2 5 8 
+          20  (        0.500000,         0.477383,         1.000000) [3] 2 4 10 
+          21  (        1.000000,         0.491304,         1.000000) [2] 9 10 
+          22  (        1.000000,         0.491304,         0.000000) [2] 1 9 
+          23  (        0.500000,         0.000000,         0.501602) [3] 2 7 11 
+          24  (        1.000000,         0.000000,         0.548138) [2] 9 11 
+
+  Element types and connectivity
+  the columns contain:
+   - element number
+   - element type
+   - subdomain number
+   - the global node numbers of the nodes in the element.
+#
+    1  ElmT4n3D    1           7      18       8      21
+    2  ElmT4n3D    2          13      23      14      15
+    3  ElmT4n3D    2          14      23      19      20
+    4  ElmT4n3D    2          11      15      13      14
+    5  ElmT4n3D    2          14      17      16      20
+    6  ElmT4n3D    2           7      17      14      20
+    7  ElmT4n3D    2          11      14      13      19
+    8  ElmT4n3D    1           5      13       6      19
+    9  ElmT4n3D    2           7      20      14      19
+   10  ElmT4n3D    1           3      20       4      24
+   11  ElmT4n3D    2          13      19      14      23
+   12  ElmT4n3D    2          14      16      15      23
+   13  ElmT4n3D    1          13      22      19      23
+   14  ElmT4n3D    1           2      24      22      23
+   15  ElmT4n3D    1           1      22      13      23
+   16  ElmT4n3D    1           3      23      20      24
+   17  ElmT4n3D    1           4      24      20      21
+   18  ElmT4n3D    1          20      23      22      24
+   19  ElmT4n3D    1          18      20      19      22
+   20  ElmT4n3D    1          20      22      21      24
+   21  ElmT4n3D    1           1      23       2      22
+   22  ElmT4n3D    2          10      20      16      17
+   23  ElmT4n3D    1           6      19      13      22
+   24  ElmT4n3D    1           6      22      18      19
+   25  ElmT4n3D    2           1      23      13      15
+   26  ElmT4n3D    1           7      19      18      20
+   27  ElmT4n3D    2          14      20      16      23
+   28  ElmT4n3D    1           7      20      18      21
+   29  ElmT4n3D    2           9      23      15      16
+   30  ElmT4n3D    2           5      19      11      13
+   31  ElmT4n3D    2           3      16      10      20
+   32  ElmT4n3D    2           1      15       9      23
+   33  ElmT4n3D    2           3      23      16      20
+   34  ElmT4n3D    2           7      17      12      14
+   35  ElmT4n3D    1          19      22      20      23
+   36  ElmT4n3D    1          18      21      20      22

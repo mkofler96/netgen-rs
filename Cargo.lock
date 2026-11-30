@@ -103,6 +103,14 @@ name = "netgen-gprim"
 version = "0.1.0"
 
 [[package]]
+name = "netgen-interface"
+version = "0.1.0"
+dependencies = [
+ "netgen-gprim",
+ "netgen-mesh",
+]
+
+[[package]]
 name = "netgen-mesh"
 version = "0.1.0"
 dependencies = [
