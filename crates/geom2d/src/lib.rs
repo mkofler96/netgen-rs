@@ -10,6 +10,7 @@
 //! Not ported: `csg2d` (2D constructive solid geometry, partly ported for
 //! boundary layers in `netgen-meshing`), the Python interface and archives.
 
+pub mod csg2d;
 mod genmesh2d;
 mod istream;
 mod load;
@@ -69,6 +70,22 @@ impl SplineSegExt {
     /// `CalcCurvature`.
     pub fn curvature(&self, t: f64) -> f64 {
         self.seg.curvature(t)
+    }
+
+    /// The length of the polygon through 101 points (`Length`): upstream's
+    /// `SplineSegExt` does not forward `Length` to its curve, so lines are
+    /// measured this way too.
+    pub fn length(&self) -> f64 {
+        let n = 100;
+        let dt = 1.0 / f64::from(n);
+        let mut pold = self.seg.point(0.0);
+        let mut l = 0.0;
+        for i in 1..=n {
+            let p = self.seg.point(f64::from(i) * dt);
+            l += netgen_gprim::dist(&p, &pold);
+            pold = p;
+        }
+        l
     }
 }
 

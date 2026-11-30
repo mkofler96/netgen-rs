@@ -99,7 +99,7 @@ fn calc_partition(spline: &SplineSegExt, mp: &MeshingParameters, mesh: &Mesh, el
         }
     }
 
-    let len = spline.seg.length();
+    let len = spline.length();
     let dt = len / n as f64;
     let mut sum = 0.0;
     for i in 1..=n {
@@ -314,7 +314,7 @@ impl SplineGeometry2d {
             let h2 = if a < gp2.hmax { a } else { gp2.hmax };
             mesh.restrict_local_h(p3(gp2.p), h2, 1);
 
-            let len = s.seg.length();
+            let len = s.length();
             mesh.restrict_local_h_line(p3(gp1.p), p3(gp2.p), len / mp.segmentsperedge, 1);
 
             let a = h / s.reffak;
