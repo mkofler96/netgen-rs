@@ -11,7 +11,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().collect();
     let path = args.get(1).ok_or("usage: mesh_step <file.step> [maxh] [out]")?;
     let maxh: f64 = args.get(2).map_or(Ok(1e10), |s| s.parse())?;
-    let out = args.get(3).cloned().unwrap_or_else(|| path.trim_end_matches(".step").trim_end_matches(".stp").to_owned());
+    let out =
+        args.get(3).cloned().unwrap_or_else(|| path.trim_end_matches(".step").trim_end_matches(".stp").to_owned());
     let text = String::from_utf8_lossy(&std::fs::read(path)?).into_owned();
     // the exact volumes, for comparison
     let ex = solidcore_record::step::p21::parse(&text).map_err(|e| format!("{e:?}"))?;

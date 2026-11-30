@@ -62,13 +62,21 @@ fn box_meshes() {
 #[test]
 fn cylinder_meshes() {
     let (r, h) = (1.0, 2.0);
-    mesh_primitive(|k| api::create_cylinder(k, Vec3::new(0.0, 0.0, 0.0), r, h).expect("cylinder"), 0.3, std::f64::consts::PI * r * r * h);
+    mesh_primitive(
+        |k| api::create_cylinder(k, Vec3::new(0.0, 0.0, 0.0), r, h).expect("cylinder"),
+        0.3,
+        std::f64::consts::PI * r * r * h,
+    );
 }
 
 #[test]
 fn sphere_meshes() {
     let r = 1.0;
-    mesh_primitive(|k| api::create_sphere(k, Vec3::new(0.0, 0.0, 0.0), r).expect("sphere"), 0.3, 4.0 / 3.0 * std::f64::consts::PI * r * r * r);
+    mesh_primitive(
+        |k| api::create_sphere(k, Vec3::new(0.0, 0.0, 0.0), r).expect("sphere"),
+        0.3,
+        4.0 / 3.0 * std::f64::consts::PI * r * r * r,
+    );
 }
 
 #[test]

@@ -293,3 +293,103 @@ pub fn jacobian_badness_2d(pts: &[[f64; 2]]) -> f64 {
     }
     err / ips.len() as f64
 }
+
+impl crate::element::Element2d {
+    /// The Jacobian badness of the surface element projected onto the plane
+    /// normal to `n` (`Element2d::CalcJacobianBadness(points, n)`), with
+    /// upstream's unnormalized in-plane axes `n.GetNormal()` and
+    /// `n x n.GetNormal()`.
+    pub fn calc_jacobian_badness_n(&self, points: &[MeshPoint], n: &Vec3) -> f64 {
+        let t1 = n.normal();
+        let t2 = n.cross(&t1);
+        let pts: Vec<[f64; 2]> = self
+            .pnums()
+            .iter()
+            .map(|pi| {
+                let p = points[pi.idx().expect("invalid point")].point();
+                [p[0] * t1[0] + p[1] * t1[1] + p[2] * t1[2], p[0] * t2[0] + p[1] * t2[1] + p[2] * t2[2]]
+            })
+            .collect();
+        jacobian_badness_2d(&pts)
+    }
+}
+
+/// The Jacobian badness of a plane triangle or quad and its derivative when
+/// corner `pi` (1-based) moves in direction `dir`
+/// (`Element2d::CalcJacobianBadnessDirDeriv`): quads by their corner
+/// differences, returning `1e12` (and derivative 0) as soon as one corner is
+/// inverted.
+pub fn jacobian_badness_dir_deriv_2d(pts: &[[f64; 2]], pi: usize, dir: [f64; 2]) -> (f64, f64) {
+    let np = pts.len();
+    let mut vmat = vec![[0.0; 2]; np];
+    vmat[pi - 1] = dir;
+    if np == 4 {
+        const QIP: [[usize; 4]; 4] = [[0, 1, 0, 3], [0, 1, 1, 2], [3, 2, 0, 3], [3, 2, 1, 2]];
+        let (mut err, mut dd) = (0.0, 0.0);
+        for q in &QIP {
+            let [ix1, ix2, iy1, iy2] = *q;
+            // row-major: (0,0), (0,1), (1,0), (1,1)
+            let jac = |m: &[[f64; 2]]| {
+                [m[ix2][0] - m[ix1][0], m[iy2][0] - m[iy1][0], m[ix2][1] - m[ix1][1], m[iy2][1] - m[iy1][1]]
+            };
+            let trans = jac(pts);
+            let det = trans[0] * trans[3] - trans[2] * trans[1];
+            if det <= 0.0 {
+                return (1e12, 0.0);
+            }
+            let dtrans = jac(&vmat);
+            let (frob, dfrob) = frob_dfrob(&trans, &dtrans);
+            let ddet = dtrans[0] * trans[3] - trans[1] * dtrans[2] + trans[0] * dtrans[3] - dtrans[1] * trans[2];
+            err += frob * frob / det;
+            dd += (2.0 * frob * dfrob * det - frob * frob * ddet) / (det * det);
+        }
+        return (err / 4.0, dd / 4.0);
+    }
+
+    let ips = integration_points_2d(np);
+    let (mut err, mut dd) = (0.0, 0.0);
+    for ip in ips {
+        let ds = dshape_2d(np, ip);
+        let tr = |m: &[[f64; 2]]| {
+            let mut t = [0.0; 4];
+            for i in 0..2 {
+                for j in 0..2 {
+                    let mut sum = 0.0;
+                    for k in 0..np {
+                        sum += m[k][i] * ds[k][j];
+                    }
+                    t[2 * i + j] = sum;
+                }
+            }
+            t
+        };
+        let trans = tr(pts);
+        let dtrans = tr(&vmat);
+        let (frob, dfrob) = frob_dfrob(&trans, &dtrans);
+        let det = trans[0] * trans[3] - trans[2] * trans[1];
+        let ddet = dtrans[0] * trans[3] - trans[1] * dtrans[2] + trans[0] * dtrans[3] - dtrans[1] * trans[2];
+        if det <= 0.0 {
+            err += 1e12;
+        } else {
+            err += frob * frob / det;
+            dd += (2.0 * frob * dfrob * det - frob * frob * ddet) / (det * det);
+        }
+    }
+    let nip = ips.len() as f64;
+    (err / nip, dd / nip)
+}
+
+/// Half the Frobenius norm of `trans` and its derivative along `dtrans`.
+fn frob_dfrob(trans: &[f64; 4], dtrans: &[f64; 4]) -> (f64, f64) {
+    let mut frob = 0.0;
+    for x in trans {
+        frob += x * x;
+    }
+    let frob = frob.sqrt();
+    let mut dfrob = 0.0;
+    for j in 0..4 {
+        dfrob += trans[j] * dtrans[j];
+    }
+    let dfrob = dfrob / frob;
+    (frob / 2.0, dfrob / 2.0)
+}

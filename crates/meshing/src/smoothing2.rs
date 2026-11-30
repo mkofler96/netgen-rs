@@ -1,7 +1,9 @@
-//! Surface mesh smoothing (`MeshOptimize2d::ImproveMesh` and
-//! `Opti2SurfaceMinFunction` of `smoothing2.cpp`): every surface point
-//! moves in its tangent plane to minimize the badness of its triangles,
-//! then back onto the surface; points of one colour share no triangle.
+//! Surface mesh smoothing (`MeshOptimize2d::ImproveMesh`,
+//! `Opti2SurfaceMinFunction` and `Opti2SurfaceMinFunctionJacobian` of
+//! `smoothing2.cpp`): every surface point moves in its tangent plane to
+//! minimize the badness of its triangles (or, with quads, the Jacobian
+//! badness of its elements), then back onto the surface; points of one
+//! colour share no element.
 
 use std::cell::Cell;
 
@@ -134,6 +136,73 @@ impl MinFunction for SurfaceMinFunction<'_> {
     }
 }
 
+/// The summed Jacobian badness of the patch in the tangent plane, as a
+/// function of the point's tangential coordinates
+/// (`Opti2SurfaceMinFunctionJacobian`), for mixed meshes.
+struct SurfaceMinFunctionJacobian<'a> {
+    mesh: &'a netgen_mesh::Mesh,
+    ld: &'a LocalData,
+}
+
+impl SurfaceMinFunctionJacobian<'_> {
+    /// The tangential coordinates of element `j`'s corners, the moved point
+    /// at `x`, and its local number.
+    fn local(&self, j: usize, x: &[f64]) -> (Vec<[f64; 2]>, usize) {
+        let ld = self.ld;
+        let lpi = ld.locrots[j];
+        let bel = &self.mesh.surface_elements()[sidx(ld.locelements[j])];
+        let gpi = bel[lpi - 1];
+        let pts = bel
+            .pnums()
+            .iter()
+            .map(|&q| {
+                if q == gpi {
+                    [x[0], x[1]]
+                } else {
+                    let d: Vec3 = *self.mesh.points()[pidx(q)].point() - *ld.sp1.point();
+                    [ld.t1 * d, ld.t2 * d]
+                }
+            })
+            .collect();
+        (pts, lpi)
+    }
+}
+
+impl MinFunction for SurfaceMinFunctionJacobian<'_> {
+    fn func(&self, x: &[f64]) -> f64 {
+        let mut g = [0.0; 2];
+        self.func_grad(x, &mut g)
+    }
+
+    fn func_grad(&self, x: &[f64], grad: &mut [f64]) -> f64 {
+        let mut badness = 0.0;
+        grad.fill(0.0);
+        for j in 0..self.ld.locelements.len() {
+            let (pts, lpi) = self.local(j, x);
+            for (k, vdir) in [[1.0, 0.0], [0.0, 1.0]].into_iter().enumerate() {
+                let (hbad, hderiv) = netgen_mesh::jacobian_badness_dir_deriv_2d(&pts, lpi, vdir);
+                grad[k] += hderiv;
+                if k == 0 {
+                    badness += hbad;
+                }
+            }
+        }
+        badness
+    }
+
+    fn func_deriv(&self, x: &[f64], dir: &[f64], deriv: &mut f64) -> f64 {
+        let mut badness = 0.0;
+        *deriv = 0.0;
+        for j in 0..self.ld.locelements.len() {
+            let (pts, lpi) = self.local(j, x);
+            let (hbad, hderiv) = netgen_mesh::jacobian_badness_dir_deriv_2d(&pts, lpi, [dir[0], dir[1]]);
+            *deriv += hderiv;
+            badness += hbad;
+        }
+        badness
+    }
+}
+
 #[inline]
 fn pidx(pi: PointIndex) -> usize {
     pi.idx().expect("invalid point")
@@ -144,23 +213,21 @@ fn sidx(si: SurfaceElementIndex) -> usize {
     si.idx().expect("invalid surface element")
 }
 
-/// `MeshOptimize2d::ImproveMesh` for triangles.
-///
-/// # Panics
-///
-/// On quads in the face (mixed smoothing is not ported).
+/// `MeshOptimize2d::ImproveMesh`. With quads (in the face, or touching
+/// surface points without a face) the smoothing is "mixed": the patch is
+/// projected into the tangent plane, the point minimizes the summed
+/// Jacobian badness of its elements, and the move is only checked for
+/// landing on the surface.
 pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParameters) {
     let faceindex = opt.faceindex;
     let geo = opt.geo;
     let elementsonpoint = point_to_surface_elements(opt.mesh, faceindex);
     let nse = opt.mesh.surface_elements().len();
 
+    let mixed;
     let color_table: Vec<Vec<PointIndex>> = if faceindex.is_valid() {
         let seia = opt.mesh.surface_elements_of_face(faceindex);
-        assert!(
-            seia.iter().all(|&s| opt.mesh.surface_elements()[sidx(s)].np() == 3),
-            "smoothing of quads is not ported"
-        );
+        mixed = seia.iter().any(|&s| opt.mesh.surface_elements()[sidx(s)].np() != 3);
         let mut compress = vec![0i32; opt.mesh.points().len()];
         let mut icompress: Vec<PointIndex> = Vec::new();
         for &s in &seia {
@@ -185,11 +252,9 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
         }
         table
     } else {
-        assert!(
-            opt.mesh.surface_elements().iter().all(|se| se.np() == 3
-                || se.pnums().iter().all(|&pi| opt.mesh.points()[pidx(pi)].typ() != PointType::Surface)),
-            "smoothing of quads is not ported"
-        );
+        mixed = opt.mesh.surface_elements().iter().any(|se| {
+            se.np() != 3 && se.pnums().iter().any(|&pi| opt.mesh.points()[pidx(pi)].typ() == PointType::Surface)
+        });
         let np = opt.mesh.points().len();
         let (colors, ncolors) = compute_coloring(np, nse, |i| elementsonpoint[i].iter().map(|&s| sidx(s)).collect());
         let mut table = vec![Vec::new(); ncolors];
@@ -259,9 +324,33 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
             ld.t1 = ld.normal.normal();
             ld.t2 = ld.normal.cross(&ld.t1);
 
+            // mixed: save the patch and project it into the tangent plane
+            let mut savepoints: Vec<(PointIndex, MeshPoint)> = Vec::new();
+            if mixed {
+                for &sei in &ld.locelements {
+                    for &q in mesh.surface_elements()[sidx(sei)].pnums() {
+                        savepoints.push((q, mesh.points()[pidx(q)]));
+                    }
+                }
+                for j in 0..ld.locelements.len() {
+                    let np = mesh.surface_elements()[sidx(ld.locelements[j])].np();
+                    for k in 0..np {
+                        let hhpi = mesh.surface_elements()[sidx(ld.locelements[j])][k];
+                        let mp_ = mesh.points()[pidx(hhpi)];
+                        let lam = ld.normal * (*mp_.point() - *ld.sp1.point());
+                        let mut moved = MeshPoint::new(*mp_.point() - lam * ld.normal, mp_.layer(), mp_.typ());
+                        moved.set_singularity(mp_.singularity());
+                        mesh.points_mut()[pidx(hhpi)] = moved;
+                    }
+                }
+            }
+
             let mut x = [0.0; 2];
             par.typx = 0.3 * ld.lochs[0];
-            {
+            if mixed {
+                let f = SurfaceMinFunctionJacobian { mesh: &*mesh, ld: &ld };
+                bfgs(&mut x, &f, &par, 1e-6);
+            } else {
                 let f = SurfaceMinFunction { ld: &ld, geo };
                 bfgs(&mut x, &f, &par, 1e-6);
             }
@@ -286,10 +375,25 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
                 }
                 bad
             };
-            let origbad = patch_badness(&ld, origp.point(), &ld.normal);
+            let origbad = if mixed { 0.0 } else { patch_badness(&ld, origp.point(), &ld.normal) };
+
+            if mixed {
+                // restore the other points, as saved before the projection
+                let first: std::collections::HashMap<PointIndex, MeshPoint> =
+                    savepoints.iter().rev().map(|&(q, p)| (q, p)).collect();
+                for j in 0..ld.locelements.len() {
+                    let np = mesh.surface_elements()[sidx(ld.locelements[j])].np();
+                    for k in 0..np {
+                        let hhpi = mesh.surface_elements()[sidx(ld.locelements[j])][k];
+                        if hhpi != pi {
+                            mesh.points_mut()[pidx(hhpi)] = first[&hhpi];
+                        }
+                    }
+                }
+            }
 
             let mut nbnormals: Vec<Vec3> = Vec::new();
-            if opt.maxbend_cos > -2.0 {
+            if opt.maxbend_cos > -2.0 && !mixed {
                 for &sei in &ld.locelements {
                     let el = &mesh.surface_elements()[sidx(sei)];
                     for k in 0..el.np() {
@@ -321,7 +425,7 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
                     moved.set_singularity(mpt.singularity());
                     *mpt = moved;
                 }
-                if moveisok {
+                if moveisok && !mixed {
                     let n = geo.normal(ld.surfi, &q, Some(&ngi));
                     moveisok = patch_badness(&ld, &q, &n) < origbad;
                 }

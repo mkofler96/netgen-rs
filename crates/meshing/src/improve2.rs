@@ -5,8 +5,9 @@
 //! current mesh and applied from the best on; the port evaluates them
 //! sequentially, which gives upstream's serial results.
 //!
-//! Not ported: `GenericImprove` (used instead of edge swapping when quads
-//! touch surface points), and quad smoothing. Illegal triangles are the
+//! When quads touch surface points, edge swapping is `GenericImprove`
+//! ([`crate::improve2gen`]), combining is skipped, and smoothing is the
+//! mixed variant ([`crate::smoothing2`]). Illegal triangles are the
 //! duplicates `Mesh::find_illegal_trigs` marked (upstream's OCC face
 //! meshing calls it); without marks every triangle is legal.
 
@@ -306,13 +307,13 @@ impl<'a> MeshOptimize2d<'a> {
     /// Edge swapping on the current face (`EdgeSwapping(usemetric)`): by
     /// node valence (topological) or by triangle badness (metric).
     ///
-    /// # Panics
-    ///
-    /// If quads touch surface points (upstream then runs the unported
-    /// `GenericImprove`).
+    /// If quads touch surface points it is [`MeshOptimize2d::generic_improve`]
+    /// instead.
     pub fn edge_swapping(&mut self, usemetric: bool) {
         let seia = self.mesh.surface_elements_of_face(self.faceindex);
-        assert!(!check_mixed_element(self.mesh, &seia), "GenericImprove (mixed quads) is not ported");
+        if check_mixed_element(self.mesh, &seia) {
+            return self.generic_improve();
+        }
 
         let nse = self.mesh.surface_elements().len();
         let np = self.mesh.points().len();

@@ -51,7 +51,7 @@ pub use index::{
     EdgeRegionIndex, ElementIndex, FaceRegionIndex, PointElementIndex, PointIndex, SegmentIndex, SurfaceElementIndex,
     VertexRegionIndex, VolumeRegionIndex,
 };
-pub use jacobian::jacobian_badness_2d;
+pub use jacobian::{jacobian_badness_2d, jacobian_badness_dir_deriv_2d};
 pub use localh::{Front3Inside, LocalH};
 pub use mesh::{GeomType, Mesh, TopologyNumbering};
 pub use mesh_size::RestrictH;

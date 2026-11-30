@@ -170,3 +170,37 @@ fn quad_meshing_matches_cpp() {
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// One `MeshOptimize2d` step on the quad-dominated meshes (edge swapping
+/// is `GenericImprove` there, smoothing the mixed variant), then
+/// `Compress`; and `OptimizeSurface` with `mp.quad`.
+#[test]
+fn quad_optimization_matches_cpp() {
+    let mut failures = Vec::new();
+    for (name, maxh) in CASES {
+        for op in ["swap", "swapmetric", "smooth", "combine"] {
+            let (mut mesh, _) = mesh_face_q(name, maxh, true);
+            let mp = MeshingParameters { quad: true, ..MeshingParameters::default() };
+            {
+                let mut opt = MeshOptimize2d::new(&mut mesh, &Plane);
+                opt.set_face_index(FaceRegionIndex::from_nr1(1));
+                opt.set_metric_weight(mp.elsizeweight);
+                match op {
+                    "swap" => opt.edge_swapping(false),
+                    "swapmetric" => opt.edge_swapping(true),
+                    "smooth" => opt.improve_mesh(&mp),
+                    _ => opt.combine_improve(),
+                }
+            }
+            mesh.compress();
+            let expected = std::fs::read_to_string(data(&format!("{name}.quad.{op}.vol"))).expect("golden file");
+            compare(&format!("{name} quad {op}"), &expected, &mesh, &mut failures);
+        }
+        let (mut mesh, _) = mesh_face_q(name, maxh, true);
+        let mp = MeshingParameters { quad: true, ..MeshingParameters::default() };
+        optimize_surface(&mut mesh, &Plane, &mp);
+        let expected = std::fs::read_to_string(data(&format!("{name}.quad.opt.vol"))).expect("golden file");
+        compare(&format!("{name} quad OptimizeSurface"), &expected, &mesh, &mut failures);
+    }
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}

@@ -21,8 +21,8 @@ use std::fmt;
 use netgen_gprim::{BBox, Point3, Vec3};
 use netgen_mesh::{EdgePointGeomInfo, Mesh, PointGeomInfo, Segment};
 use netgen_meshing::basegeom::{
-    UvTriangulation,
     restrict_h_trig, FaceMeshing, GeometryEdge, GeometryFace, GeometryVertex, NetgenGeometry, ShapeProperties,
+    UvTriangulation,
 };
 use netgen_meshing::params::MeshingParameters;
 use netgen_meshing::surfacechart::ParametricSurface;
@@ -96,8 +96,15 @@ impl ScEdge {
 
     /// Arc length by Gauss-Legendre quadrature (5 points on 32 pieces).
     fn compute_length(&self) -> f64 {
-        const X: [f64; 5] = [0.0, -0.538_469_310_105_683_1, 0.538_469_310_105_683_1, -0.906_179_845_938_664, 0.906_179_845_938_664];
-        const W: [f64; 5] = [0.568_888_888_888_888_9, 0.478_628_670_499_366_5, 0.478_628_670_499_366_5, 0.236_926_885_056_189_1, 0.236_926_885_056_189_1];
+        const X: [f64; 5] =
+            [0.0, -0.538_469_310_105_683_1, 0.538_469_310_105_683_1, -0.906_179_845_938_664, 0.906_179_845_938_664];
+        const W: [f64; 5] = [
+            0.568_888_888_888_888_9,
+            0.478_628_670_499_366_5,
+            0.478_628_670_499_366_5,
+            0.236_926_885_056_189_1,
+            0.236_926_885_056_189_1,
+        ];
         const N: usize = 32;
         let mut len = 0.0;
         for i in 0..N {
@@ -443,10 +450,10 @@ impl GeometryFace for ScFace {
         segs
     }
     fn project(&self, p: &mut Point3) -> PointGeomInfo {
-        let uv = self.surface.project(to_sc(p), None, f64::INFINITY).unwrap_or([
-            0.5 * (self.domain[0][0] + self.domain[0][1]),
-            0.5 * (self.domain[1][0] + self.domain[1][1]),
-        ]);
+        let uv = self
+            .surface
+            .project(to_sc(p), None, f64::INFINITY)
+            .unwrap_or([0.5 * (self.domain[0][0] + self.domain[0][1]), 0.5 * (self.domain[1][0] + self.domain[1][1])]);
         let uv = self.unwrap_uv(uv);
         *p = self.eval_point(uv[0], uv[1]);
         PointGeomInfo { trignum: self.nr + 1, u: uv[0], v: uv[1] }
