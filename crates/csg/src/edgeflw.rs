@@ -356,6 +356,24 @@ impl<'a> EdgeCalculation<'a> {
                     mesh,
                 )?;
             }
+            // edges on spline surfaces get the names of their curves
+            for re in &refedges {
+                let ss = |si: i32| {
+                    if si < 0 {
+                        return None;
+                    }
+                    self.geometry.surface(si as usize).as_any().downcast_ref::<crate::splinesurface::SplineSurface>()
+                };
+                let Some(spl) = ss(re.surfnr1).or_else(|| ss(re.surfnr2)) else { continue };
+                let e = (re.edgenr - 1) as usize;
+                let name = spl
+                    .bcname_of(&self.specpoints[startpoints[e] as usize].p, &self.specpoints[endpoints[e] as usize].p);
+                while (mesh.edge_descriptors().len() as i32) < re.edgenr {
+                    mesh.edge_descriptors_mut().push(Default::default());
+                }
+                let ed = &mut mesh.edge_descriptors_mut()[e];
+                ed.name.set(Some(if name.is_empty() { "default".into() } else { name }));
+            }
             if refedges[0].index >= 0 {
                 let ednr = refedges[0].edgenr;
                 let name = if ednr > 0 && ednr as usize <= mesh.edge_descriptors().len() {

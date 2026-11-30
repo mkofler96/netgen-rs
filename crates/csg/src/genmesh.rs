@@ -71,6 +71,18 @@ pub fn save_surfaces(geom: &CsGeometry, out: &mut Ostream) {
     }
     out.s("csgsurfaces ").i(geom.n_surf() as i64).s("\n");
     for i in 0..geom.n_surf() {
+        // a spline surface: its base and cuts, and (like upstream) nothing
+        // after it
+        if let Some(ss) = geom.surface(i).as_any().downcast_ref::<crate::splinesurface::SplineSurface>() {
+            for (classname, coeffs) in ss.mesh_file_data() {
+                out.s(classname).s(" ").i(coeffs.len() as i64).s("\n");
+                for c in coeffs {
+                    out.f(c).s(" ");
+                }
+                out.s("\n");
+            }
+            return;
+        }
         let (classname, coeffs) = geom.surface(i).primitive_data().expect("one-surface primitive");
         out.s(classname).s(" ");
         out.i(coeffs.len() as i64).s("\n");

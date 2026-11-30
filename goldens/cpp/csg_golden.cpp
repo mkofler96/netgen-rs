@@ -177,6 +177,57 @@ static void RunTriApprox(const std::string &name) {
   WriteFile(name + ".triapprox.txt", os.str());
 }
 
+// A spline surface patch on the plane z = 0 inside a cube, added the way
+// the Python binding's AddSplineSurface does, meshed: <name>.vol.
+static void RunSplineSurface(const std::string &name, bool spline3) {
+  std::istringstream ist("algebraic3d\nsolid cube = orthobrick (-1, -1, -1; 1, 1, 1);\ntlo cube;\n");
+  auto geo = shared_ptr<CSGeometry>(ParseCSG(ist, nullptr));
+  auto base = make_shared<Plane>(Point<3>(0, 0, 0), Vec<3>(0, 0, 1));
+  auto cuts = make_shared<Array<shared_ptr<OneSurfacePrimitive>>>();
+  auto surf = make_shared<SplineSurface>(base, cuts);
+  double pts[5][3] = {{-0.5, -0.5, 0}, {-0.5, 0.5, 0}, {0.5, 0.5, 0}, {0.5, -0.5, 0}, {0.8, 0, 0.1}};
+  for (auto &p : pts) surf->AppendPoint(Point<3>(p[0], p[1], p[2]));
+  std::string bc[4] = {"left", "top", "right", "bottom"};
+  surf->AppendSegment(make_shared<LineSeg<3>>(surf->GetPoint(0), surf->GetPoint(1)), bc[0], -1);
+  surf->AppendSegment(make_shared<LineSeg<3>>(surf->GetPoint(1), surf->GetPoint(2)), bc[1], 0.2);
+  if (spline3)
+    surf->AppendSegment(make_shared<SplineSeg3<3>>(surf->GetPoint(2), surf->GetPoint(4), surf->GetPoint(3)), bc[2], -1);
+  else
+    surf->AppendSegment(make_shared<LineSeg<3>>(surf->GetPoint(2), surf->GetPoint(3)), bc[2], -1);
+  surf->AppendSegment(make_shared<LineSeg<3>>(surf->GetPoint(3), surf->GetPoint(0)), bc[3], -1);
+  // CSGeometry.AddSplineSurface of the Python binding
+  auto cuttings = surf->CreateCuttingSurfaces();
+  geo->AddSurfaces(surf.get());
+  Solid *sol = new Solid(surf.get());
+  for (auto cut : *cuttings) {
+    geo->AddSurfaces(cut.get());
+    sol = new Solid(Solid::SECTION, sol, new Solid(cut.get()));
+  }
+  int tlonr = geo->SetTopLevelObject(sol, surf.get());
+  geo->GetTopLevelObject(tlonr)->SetBCProp(surf->GetBase()->GetBCProperty());
+  geo->GetTopLevelObject(tlonr)->SetBCName(surf->GetBase()->GetBCName());
+  geo->GetTopLevelObject(tlonr)->SetMaxH(surf->GetBase()->GetMaxH());
+  for (auto spline : surf->GetSplines()) geo->AddUserPoint(spline->GetPoint(0));
+  geo->AddSplineSurface(surf);
+  geo->FindIdenticSurfaces(1e-8 * geo->MaxSize());
+
+  auto mesh = make_shared<Mesh>();
+  mesh->SetGeometry(geo);
+  MeshingParameters mp;
+  mp.maxh = 0.5;
+  mp.parallel_meshing = false;
+  try {
+    geo->GenerateMesh(mesh, mp);
+    std::ostringstream os;
+    mesh->Save(os);
+    WriteFile(name + ".vol", os.str());
+    std::printf("%s: %d points, %d elements\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNE()));
+  } catch (const std::exception &e) {
+    WriteFile(name + ".vol.txt", std::string(e.what()) + "\n");
+    std::printf("%s: error %s\n", name.c_str(), e.what());
+  }
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
@@ -226,6 +277,8 @@ int main(int argc, char **argv) {
   for (auto n : {"cube", "sphere", "cylinder", "cone", "torus", "ellipsoid", "boxcyl", "ellipticcone", "ellipticcyl",
                  "revolution", "extrusion", "twocubes", "cubemsphere"})
     RunTriApprox(n);
+  RunSplineSurface("splinesurf_lines", false);
+  RunSplineSurface("splinesurf_spline", true);
   RunRefine("sphere", 1e10, true);
   RunRefine("cylinder", 1e10, true);
   return 0;
