@@ -431,8 +431,26 @@ fn mesh_surface(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &mut MeshingPara
     for bcm in &mut geom.bcmodifications {
         bcm.bcname = None;
     }
-    if !geom.singfaces.is_empty() {
-        return Err(CsgMeshError::Unsupported("singular faces".into()));
+    // faces of singular faces' solids are singular on the domain's side
+    // (with singularity 1, whatever the factor, like upstream)
+    for j in 0..geom.singfaces.len() {
+        let sol = geom.singfaces[j].sol.clone();
+        let domnr = geom.singfaces[j].domnr;
+        let hbox = BoxSphere::new(*geom.bounding_box());
+        let surfs = geom.independent_surface_indices_in_box(&sol, &hbox);
+        for k in 0..mesh.nfd() {
+            let fd = mesh.face_descriptor_mut(FaceRegionIndex::from_usize(k)).expect("face descriptor");
+            for &sn in &surfs {
+                if sn == fd.surfnr() {
+                    if domnr == fd.domain_in() {
+                        fd.set_domain_in_singular(1.0);
+                    }
+                    if domnr == fd.domain_out() {
+                        fd.set_domain_out_singular(1.0);
+                    }
+                }
+            }
+        }
     }
     mesh.calc_surfaces_of_node();
     let bb = geom.bounding_box();

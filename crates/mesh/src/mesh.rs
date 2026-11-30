@@ -97,6 +97,11 @@ pub struct Mesh {
     pub(crate) maxhdomain: Vec<f64>,
     pub(crate) openelements: Vec<Element2d>,
     pub(crate) boundaryedges: Option<HashMap<[PointIndex; 2], i32>>,
+    /// Per-element data of hp- and p-refinement, empty until something is
+    /// set (`hp_volinfo`, `hp_surfinfo`, `hp_seginfo`).
+    pub(crate) hp_volinfo: Vec<crate::hpinfo::HpElementInfo>,
+    pub(crate) hp_surfinfo: Vec<crate::hpinfo::HpElementInfo>,
+    pub(crate) hp_seginfo: Vec<crate::hpinfo::HpElementInfo>,
 }
 
 impl Default for Mesh {
@@ -150,6 +155,9 @@ impl Mesh {
             maxhdomain: Vec::new(),
             openelements: Vec::new(),
             boundaryedges: None,
+            hp_volinfo: Vec::new(),
+            hp_surfinfo: Vec::new(),
+            hp_seginfo: Vec::new(),
         }
     }
 
@@ -161,6 +169,9 @@ impl Mesh {
         self.segments.clear();
         self.surfelements.clear();
         self.volelements.clear();
+        self.hp_seginfo.clear();
+        self.hp_surfinfo.clear();
+        self.hp_volinfo.clear();
         self.lockedpoints.clear();
         self.boundaryedges = None;
         self.segmentht.clear();
@@ -501,6 +512,7 @@ impl Mesh {
     /// Removes all surface elements (`ClearSurfaceElements`).
     pub fn clear_surface_elements(&mut self) {
         self.surfelements.clear();
+        self.hp_surfinfo.clear();
         for fd in &mut self.face_regions {
             fd.firstelement = SurfaceElementIndex::INVALID;
         }
@@ -524,6 +536,7 @@ impl Mesh {
     /// Removes all volume elements (`VolumeElements().DeleteAll()`).
     pub fn clear_volume_elements(&mut self) {
         self.volelements.clear();
+        self.hp_volinfo.clear();
     }
 
     /// The volume elements (`VolumeElements`).

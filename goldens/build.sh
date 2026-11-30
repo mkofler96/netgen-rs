@@ -31,7 +31,7 @@ mkdir -p "$out"
 flags=(
   -std=gnu++17 -O2 -ffp-contract=off -DNDEBUG -DHAVE_DLFCN_H
   -I"$NETGEN_BUILD" -I"$NETGEN_SRC" -I"$NETGEN_SRC/include"
-  -I"$NETGEN_SRC/libsrc" -I"$NETGEN_SRC/libsrc/include" -I"$NETGEN_SRC/nglib"
+  -I"$NETGEN_SRC/libsrc" -I"$NETGEN_SRC/libsrc/include" -I"$NETGEN_SRC/nglib" -I"$NETGEN_SRC/libsrc/geom2d"
 )
 # all of nglib except the Tcl GUI glue
 find "$NETGEN_BUILD/CMakeFiles/nglib.dir" -name '*.o' -not -path '*/ng/*' > "$out/nglib_objs.txt"
@@ -145,4 +145,10 @@ build nglib_golden
 dest="$repo/crates/nglib/tests/data/out"
 rm -rf "$dest" && mkdir -p "$dest"
 "$out/nglib_golden" "$repo/crates/nglib/tests/data/in" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"
+
+build hp_golden
+dest="$repo/crates/nglib/tests/data/hpout"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/hp_golden" "$repo/crates/nglib/tests/data/hp" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"

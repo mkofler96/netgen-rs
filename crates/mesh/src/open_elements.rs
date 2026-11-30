@@ -325,11 +325,19 @@ impl Mesh {
     /// identifications are renumbered too; the per-face lists and point
     /// classification are rebuilt.
     pub fn compress(&mut self) {
+        // the side arrays follow the elements (`CompressSideArray`)
+        use crate::hpinfo::size_side_array;
+        size_side_array(&mut self.hp_volinfo, self.volelements.len());
+        size_side_array(&mut self.hp_surfinfo, self.surfelements.len());
+        size_side_array(&mut self.hp_seginfo, self.segments.len());
         let mut i = 0;
         while i < self.volelements.len() {
             let el = &self.volelements[i];
             if !el[0].is_valid() || el.is_deleted() {
                 self.volelements.swap_remove(i);
+                if !self.hp_volinfo.is_empty() {
+                    self.hp_volinfo.swap_remove(i);
+                }
             } else {
                 i += 1;
             }
@@ -338,6 +346,9 @@ impl Mesh {
         while i < self.surfelements.len() {
             if self.surfelements[i].is_deleted() {
                 self.surfelements.swap_remove(i);
+                if !self.hp_surfinfo.is_empty() {
+                    self.hp_surfinfo.swap_remove(i);
+                }
             } else {
                 i += 1;
             }
@@ -347,6 +358,9 @@ impl Mesh {
             let s = &self.segments[i];
             if !s[0].is_valid() || !s.index().is_valid() {
                 self.segments.swap_remove(i);
+                if !self.hp_seginfo.is_empty() {
+                    self.hp_seginfo.swap_remove(i);
+                }
             } else {
                 i += 1;
             }

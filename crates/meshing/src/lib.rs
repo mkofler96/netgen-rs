@@ -10,6 +10,8 @@ pub mod delaunay;
 pub mod delaunay2d;
 pub mod findip;
 pub mod geometry;
+pub mod hpref_tables;
+pub mod hprefinement;
 pub mod identify;
 pub mod improve2;
 pub mod improve2gen;

@@ -32,6 +32,7 @@ pub mod cpp_io;
 pub mod curved;
 pub mod element;
 pub mod hashtable;
+pub mod hpinfo;
 pub mod identifications;
 pub mod index;
 mod jacobian;

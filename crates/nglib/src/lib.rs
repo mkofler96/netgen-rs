@@ -13,9 +13,8 @@
 //! [`Nglib::generate_second_order`] and [`Nglib::uniform_refinement`] use;
 //! other meshes refine straight, like upstream's base geometry.
 //!
-//! Not ported: `Ng_HP_Refinement` (hp refinement), the solution data and
-//! redraw stubs, and `Ng_MergeMesh` of two meshes (upstream returns
-//! `NG_ERROR`).
+//! Not ported: the solution data and redraw stubs, and `Ng_MergeMesh` of
+//! two meshes (upstream returns `NG_ERROR`).
 
 use std::cell::RefCell;
 use std::path::Path;
@@ -702,6 +701,27 @@ impl Nglib {
     /// `Ng_STL_Uniform_Refinement`
     pub fn stl_uniform_refinement(&self, geom: &NgStlGeometry, mesh: &mut NgMesh) {
         refine(&*geom.0.borrow(), &mut mesh.mesh);
+    }
+
+    /// `Ng_HP_Refinement(geom, mesh, levels, parameter)`: hp refinement
+    /// towards the 2D geometry's singular points and edges, with splitting
+    /// factor `parameter` (upstream's default 0.125).
+    pub fn hp_refinement(
+        &self,
+        geom: &SplineGeometry2d,
+        mesh: &mut NgMesh,
+        levels: i32,
+        parameter: f64,
+    ) -> netgen_meshing::hprefinement::HpRefinement {
+        netgen_meshing::hprefinement::hp_refinement(
+            &mut mesh.mesh,
+            geom,
+            netgen_meshing::hprefinement::SplittingType::Hp,
+            levels,
+            parameter,
+            true,
+            false,
+        )
     }
 
     /// `Ng_CSG_Uniform_Refinement`
