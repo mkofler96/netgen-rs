@@ -7,6 +7,7 @@ use netgen_gprim::{dist, dist2, Inverse, Mat, Point3, PointTree3, Vec3, Vector};
 
 use crate::algprim::{Plane, Sphere};
 use crate::csgeom::CsGeometry;
+use crate::polyhedra::Polyhedra;
 use crate::revolution::RevolutionFace;
 use crate::solid::Solid;
 use crate::surface::{InSolid, Surface};
@@ -524,8 +525,13 @@ impl<'a> SpecialPointCalculation<'a> {
                         if rep_surfind[j] == rep_surfind[k] {
                             continue;
                         }
-                        // polyhedra special tangents are not supported yet
-                        let mut t = normalvecs[j].cross(&normalvecs[k]);
+                        let pj = geom.surf2prim[surfind[j] as usize];
+                        let pk = geom.surf2prim[surfind[k] as usize];
+                        let mut t = if pj == pk && prims[pj].as_any_prim().is::<Polyhedra>() {
+                            prims[pj].special_point_tangential_vector(&p, surfind[j], surfind[k])
+                        } else {
+                            normalvecs[j].cross(&normalvecs[k])
+                        };
                         if t.length2() < 1e-16 {
                             continue;
                         }

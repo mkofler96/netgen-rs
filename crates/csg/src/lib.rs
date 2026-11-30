@@ -14,6 +14,7 @@ pub mod genmesh;
 pub mod identify;
 pub mod meshsurf;
 pub mod parser;
+pub mod polyhedra;
 pub mod revolution;
 pub mod solid;
 pub mod specpoin;

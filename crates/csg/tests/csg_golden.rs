@@ -35,6 +35,8 @@ const CASES: &[(&str, f64)] = &[
     ("manyholes", 1e10),
     ("revolution", 1e10),
     ("extrusion", 1e10),
+    ("polytet", 1e10),
+    ("polypyramid", 0.4),
 ];
 
 fn g(v: f64) -> String {

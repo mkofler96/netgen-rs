@@ -11,6 +11,7 @@ use crate::brick::Brick;
 use crate::csgeom::{BcModification, CsGeometry, Flags, SingularEdgeSpec, SingularFaceSpec, SingularPointSpec};
 use crate::extrusion::Extrusion;
 use crate::identify::Identification;
+use crate::polyhedra::Polyhedra;
 use crate::revolution::Revolution;
 use crate::solid::{Solid, SolidOp};
 use crate::surface::Primitive;
@@ -517,7 +518,62 @@ impl Parser<'_> {
                         };
                         Ok(self.add(Box::new(Extrusion::new(path, &prof, z_dir))))
                     }
-                    Prim::Polyhedron | Prim::Tube | Prim::Gencyl => {
+                    Prim::Polyhedron => {
+                        self.expect(b'(')?;
+                        let mut polyhedron = Polyhedra::new();
+                        loop {
+                            let p = self.scan.parse_point()?;
+                            self.expect(b';')?;
+                            polyhedron.add_point(p);
+                            if self.scan.token == Tok::Char(b';') {
+                                self.scan.read_next();
+                                break;
+                            }
+                        }
+                        let mut inputface = 0;
+                        loop {
+                            let mut pnums = Vec::new();
+                            for i in 0..3 {
+                                pnums.push(self.scan.parse_number()? as i32);
+                                if i < 2 {
+                                    self.expect(b',')?;
+                                }
+                            }
+                            if self.scan.token == Tok::Char(b',') {
+                                self.expect(b',')?;
+                                pnums.push(self.scan.parse_number()? as i32);
+                            }
+                            let mut cleaned: Vec<i32> = Vec::new();
+                            for &q in &pnums {
+                                if !cleaned.contains(&q) {
+                                    cleaned.push(q);
+                                }
+                            }
+                            let c = |i: usize| (cleaned[i] - 1) as usize;
+                            let res = match cleaned.len() {
+                                3 => polyhedron.add_face(c(0), c(1), c(2), inputface).map(|_| ()),
+                                4 => polyhedron
+                                    .add_face(c(0), c(1), c(2), inputface)
+                                    .and_then(|_| polyhedron.add_face(c(0), c(2), c(3), inputface))
+                                    .map(|_| ()),
+                                _ => Err(format!(
+                                    "Something wrong with polyhedron face:{}",
+                                    pnums.iter().map(|q| format!(" {q}")).collect::<String>()
+                                )),
+                            };
+                            if let Err(e) = res {
+                                return Err(ParseError(e));
+                            }
+                            if self.scan.token == Tok::Char(b')') {
+                                self.scan.read_next();
+                                break;
+                            }
+                            self.scan.read_next();
+                            inputface += 1;
+                        }
+                        Ok(self.add(Box::new(polyhedron)))
+                    }
+                    Prim::Tube | Prim::Gencyl => {
                         let name = self.scan.string_value.clone();
                         self.scan.error(&format!("primitive {name} not supported yet"))
                     }

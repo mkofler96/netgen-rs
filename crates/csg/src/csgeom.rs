@@ -427,6 +427,24 @@ impl CsGeometry {
             }
         }
         if let Some(bcname) = flags.string_list("bcname") {
+            if let Some(polysurfs) = self.polyhedron_surfs(&solid) {
+                if bcname.len() != polysurfs.len() {
+                    eprintln!(
+                        "WARNING: solid \"{solidname}\" has {} surfaces and should get {} bc-names!",
+                        polysurfs.len(),
+                        bcname.len()
+                    );
+                }
+                for (ps, name) in polysurfs.iter().zip(bcname) {
+                    for &si in ps {
+                        let d = self.surface_mut(si).data_mut();
+                        if d.bcname == "default" {
+                            d.bcname.clone_from(name);
+                        }
+                    }
+                }
+                return self.set_flags_bc(solidname, &solid, flags);
+            }
             let surfind = solid.surface_indices(&self.prims);
             if bcname.len() != surfind.len() {
                 eprintln!(
@@ -442,6 +460,19 @@ impl CsGeometry {
                 }
             }
         }
+        self.set_flags_bc(solidname, &solid, flags);
+    }
+
+    fn polyhedron_surfs(&self, solid: &Solid) -> Option<Vec<Vec<usize>>> {
+        let prim = match &solid.op {
+            crate::solid::SolidOp::Root(s1) => s1.primitive(),
+            _ => solid.primitive(),
+        }?;
+        let poly = self.prims[prim].as_any_prim().downcast_ref::<crate::polyhedra::Polyhedra>()?;
+        Some(poly.poly_surfs())
+    }
+
+    fn set_flags_bc(&mut self, solidname: &str, solid: &Solid, flags: &Flags) {
         if flags.num_defined("bc") {
             let bc = flags.num("bc", -1.0) as i32;
             for si in solid.surface_indices(&self.prims) {
@@ -452,6 +483,24 @@ impl CsGeometry {
             }
         }
         if let Some(bcnum) = flags.num_list("bc") {
+            if let Some(polysurfs) = self.polyhedron_surfs(solid) {
+                if bcnum.len() != polysurfs.len() {
+                    eprintln!(
+                        "WARNING: solid \"{solidname}\" has {} surfaces and should get {} bc-numbers!",
+                        polysurfs.len(),
+                        bcnum.len()
+                    );
+                }
+                for (ps, bc) in polysurfs.iter().zip(bcnum) {
+                    for &si in ps {
+                        let d = self.surface_mut(si).data_mut();
+                        if d.bcprop == -1 {
+                            d.bcprop = *bc as i32;
+                        }
+                    }
+                }
+                return;
+            }
             let surfind = solid.surface_indices(&self.prims);
             if bcnum.len() != surfind.len() {
                 eprintln!(
