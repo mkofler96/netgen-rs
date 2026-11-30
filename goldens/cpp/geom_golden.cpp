@@ -198,9 +198,13 @@ static void RunCase(const std::string &name, double x1, double y1, double z1, do
     res = geo->GenerateMesh(mesh, mp);
     std::string suffix = stage == MESHCONST_MESHEDGES ? ".edges.vol" : stage == MESHCONST_OPTSURFACE ? ".surf.vol" : ".vol";
     WriteFile(name + suffix, SaveString(*mesh));
-    if (stage == MESHCONST_OPTVOLUME)
+    if (stage == MESHCONST_OPTVOLUME) {
       std::printf("%s: %d points, %d trigs, %d tets, result %d\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNSE()),
                   int(mesh->GetNE()), res);
+      // second order, with midpoints on the geometry
+      geo->GetRefinement().MakeSecondOrder(*mesh);
+      WriteFile(name + ".so.vol", SaveString(*mesh));
+    }
   }
   WriteFile(name + ".txt", std::to_string(res) + "\n");
 }

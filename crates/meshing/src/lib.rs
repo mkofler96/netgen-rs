@@ -23,6 +23,7 @@ pub mod opti;
 pub mod params;
 pub mod rule2;
 pub mod rule3;
+pub mod secondorder;
 pub mod smoothing2;
 pub mod smoothing3;
 pub mod surfacechart;

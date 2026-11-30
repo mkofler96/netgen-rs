@@ -115,6 +115,87 @@ pub trait GeometryEdge {
     fn curvature(&self, _t: f64) -> f64 {
         0.0
     }
+    /// For a closed edge, puts the closing vertex (parameter 0 or 1) on the
+    /// side of the other point (`GeometryEdge::AlignGeomInfo`).
+    fn align_edge_geom_info(&self, gi1: &mut EdgePointGeomInfo, gi2: &mut EdgePointGeomInfo) {
+        if self.start_vertex() != self.end_vertex() {
+            return;
+        }
+        let eps = 1e-10;
+        let v1 = gi1.dist < eps || gi1.dist > 1.0 - eps;
+        let v2 = gi2.dist < eps || gi2.dist > 1.0 - eps;
+        if v1 && v2 {
+            gi1.dist = 0.0;
+            gi2.dist = 1.0;
+        } else if v1 {
+            gi1.dist = if gi2.dist < 0.5 { 0.0 } else { 1.0 };
+        } else if v2 {
+            gi2.dist = if gi1.dist < 0.5 { 0.0 } else { 1.0 };
+        }
+    }
+    /// The point at `secpoint` between two edge points
+    /// (`GeometryEdge::PointBetween`): Newton steps from the interpolated
+    /// parameter towards the interpolated point, kept within the two
+    /// parameters, else a projection.
+    fn point_between_edge(
+        &self,
+        p1: &Point3,
+        p2: &Point3,
+        secpoint: f64,
+        gi1: &EdgePointGeomInfo,
+        gi2: &EdgePointGeomInfo,
+    ) -> (Point3, EdgePointGeomInfo) {
+        let (mut g1, mut g2) = (*gi1, *gi2);
+        self.align_edge_geom_info(&mut g1, &mut g2);
+        let mut newp = *p1 + secpoint * (*p2 - *p1);
+        let mut newgi = *gi1;
+        let t0 = g1.dist + secpoint * (g2.dist - g1.dist);
+        let tmin = if g2.dist < g1.dist { g2.dist } else { g1.dist };
+        let tmax = if g1.dist < g2.dist { g2.dist } else { g1.dist };
+        let tol = 1e-8 * (tmax - tmin);
+        let clamp = |t: f64| {
+            if t < tmin {
+                tmin
+            } else if tmax < t {
+                tmax
+            } else {
+                t
+            }
+        };
+        let mut t = t0;
+        let (mut converged, mut out) = (false, false);
+        let mut it = 0;
+        while it < 20 && !converged {
+            it += 1;
+            let d = self.tangent(t);
+            let dd = d.length2();
+            if dd == 0.0 {
+                break;
+            }
+            let dt = (self.point(t) - newp) * d / dd;
+            t -= dt;
+            if !t.is_finite() {
+                break;
+            }
+            if !(t >= tmin - tol && t <= tmax + tol) {
+                if out {
+                    break;
+                }
+                out = true;
+                t = clamp(t);
+                continue;
+            }
+            out = false;
+            converged = dt.abs() < 1e-12;
+        }
+        if !converged {
+            self.project_point(&mut newp, Some(&mut newgi));
+            return (newp, newgi);
+        }
+        let t = clamp(t);
+        newgi.dist = t;
+        (self.point(t), newgi)
+    }
 }
 
 /// A coarse triangulation of a face in its parameters, as OpenCascade's
