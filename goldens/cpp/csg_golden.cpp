@@ -119,5 +119,8 @@ int main(int argc, char **argv) {
   Run("cylsphere", "cylsphere", 1e10);
   Run("twobricks", "twobricks", 1e10);
   Run("twocyl", "twocyl", 1e10);
+  Run("closelayer", "closelayer", 0.3);
+  Run("closelayertlo", "closelayertlo", 0.3);
+  Run("closeshell", "closeshell", 0.4);
   return 0;
 }

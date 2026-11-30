@@ -121,6 +121,14 @@ fn find_edges(
     mparam: &MeshingParameters,
     setmeshsize: bool,
 ) -> Result<(), CsgMeshError> {
+    for i in 0..geom.identifications.len() {
+        if let Some(d) = geom.identifications[i].domain() {
+            let sol = geom.toplevelobjects[d].solid.clone();
+            let hbox = BoxSphere::new(*geom.bounding_box());
+            let surfs = geom.independent_surface_indices_in_box(&sol, &hbox);
+            geom.identifications[i].set_domain_surfaces(surfs);
+        }
+    }
     let ideps = geom.id_eps();
     let seg_seginfo = {
         let mut ec = EdgeCalculation::new(geom, &mut st.specpoints, mparam);
@@ -451,7 +459,7 @@ fn mesh_surface(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &mut MeshingPara
             .copied()
             .collect();
         for ident in &geomr.identifications {
-            ident.build_surface_elements(geomr, &mut segments, mesh);
+            ident.build_surface_elements(geomr, &mut segments, mesh, fd.surfnr() as usize);
         }
         for seg in &segments {
             let gi = PointGeomInfo { trignum: k as i32, ..PointGeomInfo::default() };
@@ -527,12 +535,13 @@ fn mesh_surface(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &mut MeshingPara
                 .copied()
                 .collect();
             let geomr: &CsGeometry = geom;
+            let surfnr = mesh.face_descriptors()[k - 1].surfnr() as usize;
             for ident in &geomr.identifications {
                 let found = ident.identified_faces().iter().any(|&(a, b)| a == k as i32 || b == k as i32);
                 if !found {
                     continue;
                 }
-                ident.build_surface_elements(geomr, &mut segments, mesh);
+                ident.build_surface_elements(geomr, &mut segments, mesh, surfnr);
                 if segments.is_empty() {
                     break;
                 }

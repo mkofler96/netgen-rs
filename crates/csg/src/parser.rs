@@ -854,13 +854,10 @@ impl Parser<'_> {
                             }
                         }
                         let nr = self.geom.identifications.len() as i32 + 1;
-                        self.geom.identifications.push(Identification::close_surfaces(
-                            nr,
-                            si1[0] as usize,
-                            si2[0] as usize,
-                            domain,
-                            flags,
-                        ));
+                        let ident =
+                            Identification::close_surfaces(nr, si1[0] as usize, si2[0] as usize, domain, &flags)
+                                .map_err(ParseError)?;
+                        self.geom.identifications.push(ident);
                     }
                     Tok::Periodic => {
                         self.scan.read_next();

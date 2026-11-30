@@ -43,6 +43,9 @@ const CASES: &[(&str, f64)] = &[
     ("cylsphere", 1e10),
     ("twobricks", 1e10),
     ("twocyl", 1e10),
+    ("closelayer", 0.3),
+    ("closelayertlo", 0.3),
+    ("closeshell", 0.4),
 ];
 
 fn g(v: f64) -> String {

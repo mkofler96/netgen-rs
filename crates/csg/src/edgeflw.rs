@@ -12,6 +12,7 @@ use netgen_mesh::Mesh;
 use netgen_meshing::params::MeshingParameters;
 
 use crate::csgeom::CsGeometry;
+use crate::identify::SpecPointTables;
 use crate::specpoin::SpecialPoint;
 use crate::surface::{project_to_edge, InSolid};
 
@@ -143,9 +144,26 @@ impl<'a> EdgeCalculation<'a> {
         let mut curvelength: Vec<f64> = Vec::new();
         self.cntedge = 0;
         mesh.identifications_mut().delete();
-        if self.geometry.identifications.iter().any(|id| !id.is_periodic()) {
-            return Err(EdgeError("close surface identifications are not supported yet".into()));
+        let mut specpoint2surface: Vec<Vec<usize>> = vec![Vec::new(); nsp];
+        let mut specpoint2tlo: Vec<Vec<usize>> = vec![Vec::new(); nsp];
+        if !self.geometry.identifications.is_empty() {
+            let g = &*self.geometry;
+            for (i, sp) in self.specpoints.iter().enumerate() {
+                for j in 0..g.n_surf() {
+                    if g.surface(j).point_on_surface(&sp.p, 1e-6) {
+                        specpoint2surface[i].push(j);
+                    }
+                }
+            }
+            for (i, sp) in self.specpoints.iter().enumerate() {
+                for (j, tlo) in g.toplevelobjects.iter().enumerate() {
+                    if tlo.solid.vector_in(&g.prims, &sp.p, &sp.v, 1e-6) {
+                        specpoint2tlo[i].push(j);
+                    }
+                }
+            }
         }
+        let tables = SpecPointTables { tlo: &specpoint2tlo, surface: &specpoint2surface };
         let mut identification_used: HashSet<(usize, i32)> = HashSet::new();
         let mut checkedcopy = 0usize;
         let mut copyfromedge = 0usize;
@@ -168,8 +186,8 @@ impl<'a> EdgeCalculation<'a> {
                     let g = &*self.geometry;
                     let ident = &g.identifications[i];
                     let spj = &self.specpoints[startpoints[j] as usize];
-                    if ident.identifiable_candidate(spj)
-                        && ident.identifiable_candidate(&self.specpoints[endpoints[j] as usize])
+                    if ident.identifiable_candidate(g, spj)
+                        && ident.identifiable_candidate(g, &self.specpoints[endpoints[j] as usize])
                     {
                         let mut pi1cand = 0;
                         let mut mindist = 1e10;
@@ -180,7 +198,9 @@ impl<'a> EdgeCalculation<'a> {
                                 continue;
                             }
                             let spk = &self.specpoints[hk as usize];
-                            if (ident.identifiable_sp(g, spj, spk) || ident.identifiable_sp(g, spk, spj))
+                            let (sj, sk) = (startpoints[j] as usize, hk as usize);
+                            if (ident.identifiable_sp(g, spj, spk, sj, sk, &tables)
+                                || ident.identifiable_sp(g, spk, spj, sk, sj, &tables))
                                 && dist(&spj.p, &spk.p) < mindist
                             {
                                 mindist = dist(&spj.p, &spk.p);
@@ -244,7 +264,7 @@ impl<'a> EdgeCalculation<'a> {
                 .geometry
                 .identifications
                 .iter()
-                .any(|id| id.short_edge(&self.specpoints[sp1], &self.specpoints[spe]));
+                .any(|id| id.short_edge(&self.geometry, &self.specpoints[sp1], &self.specpoints[spe]));
             if !shortedge {
                 mesh.restrict_local_h_line(
                     self.specpoints[sp1].p,
