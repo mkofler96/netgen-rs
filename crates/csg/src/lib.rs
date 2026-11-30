@@ -10,6 +10,7 @@ pub mod brick;
 pub mod csgeom;
 pub mod edgeflw;
 pub mod genmesh;
+pub mod identify;
 pub mod meshsurf;
 pub mod parser;
 pub mod solid;

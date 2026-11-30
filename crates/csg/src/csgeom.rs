@@ -69,33 +69,6 @@ pub struct BcModification {
     pub bcname: Option<String>,
 }
 
-/// An identification of the input, by surface numbers.
-#[derive(Clone, Debug)]
-pub enum IdentificationSpec {
-    /// `identify periodic s1 s2`
-    Periodic {
-        /// 1-based number.
-        nr: i32,
-        /// First surface.
-        s1: usize,
-        /// Second surface.
-        s2: usize,
-    },
-    /// `identify closesurfaces s1 s2`
-    CloseSurfaces {
-        /// 1-based number.
-        nr: i32,
-        /// First surface.
-        s1: usize,
-        /// Second surface.
-        s2: usize,
-        /// The domain, a top-level object.
-        domain: Option<usize>,
-        /// The flags.
-        flags: Flags,
-    },
-}
-
 /// A singular face of the input (`SingularFace`).
 #[derive(Clone, Debug)]
 pub struct SingularFaceSpec {
@@ -220,7 +193,7 @@ pub struct CsGeometry {
     isidenticto: Vec<i32>,
     ideps: f64,
     /// Identifications.
-    pub identifications: Vec<IdentificationSpec>,
+    pub identifications: Vec<crate::identify::Identification>,
     /// Singular faces.
     pub singfaces: Vec<SingularFaceSpec>,
     /// Singular edges.

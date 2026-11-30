@@ -2,7 +2,7 @@
 //! special points by following the intersection curve of two surfaces,
 //! analysed for the faces and domains they bound, and stored as segments.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use netgen_gprim::{dist, dist2, BBox, BoxSphere, Point3, PointTree3, Vec3};
 use netgen_mesh::element::{PointType, Segment};
@@ -142,16 +142,69 @@ impl<'a> EdgeCalculation<'a> {
         let mut edgepoints: Vec<Point3> = Vec::new();
         let mut curvelength: Vec<f64> = Vec::new();
         self.cntedge = 0;
-        *mesh.identifications_mut() = netgen_mesh::identifications::Identifications::new();
-        if !self.geometry.identifications.is_empty() {
-            return Err(EdgeError("identifications are not supported yet".into()));
+        mesh.identifications_mut().delete();
+        if self.geometry.identifications.iter().any(|id| !id.is_periodic()) {
+            return Err(EdgeError("close surface identifications are not supported yet".into()));
         }
+        let mut identification_used: HashSet<(usize, i32)> = HashSet::new();
+        let mut checkedcopy = 0usize;
+        let mut copyfromedge = 0usize;
+        let mut copyedgeidentification = 0usize;
         let maxsize = self.geometry.max_size();
         while !hsp.is_empty() {
             edgepoints.clear();
             curvelength.clear();
             let mut pi1 = 0usize;
+            let mut copyedge = false;
+            let nident = self.geometry.identifications.len();
+            for i in 0..nident {
+                if pi1 != 0 {
+                    break;
+                }
+                for j in checkedcopy..startpoints.len() {
+                    if pi1 != 0 {
+                        break;
+                    }
+                    let g = &*self.geometry;
+                    let ident = &g.identifications[i];
+                    let spj = &self.specpoints[startpoints[j] as usize];
+                    if ident.identifiable_candidate(spj)
+                        && ident.identifiable_candidate(&self.specpoints[endpoints[j] as usize])
+                    {
+                        let mut pi1cand = 0;
+                        let mut mindist = 1e10;
+                        for (k, &hk) in hsp.iter().enumerate() {
+                            if identification_used.contains(&(i, startpoints[j]))
+                                || identification_used.contains(&(i, hk))
+                            {
+                                continue;
+                            }
+                            let spk = &self.specpoints[hk as usize];
+                            if (ident.identifiable_sp(g, spj, spk) || ident.identifiable_sp(g, spk, spj))
+                                && dist(&spj.p, &spk.p) < mindist
+                            {
+                                mindist = dist(&spj.p, &spk.p);
+                                pi1cand = k + 1;
+                            }
+                        }
+                        if pi1cand != 0 {
+                            pi1 = pi1cand;
+                            copyedge = true;
+                            copyfromedge = j + 1;
+                            copyedgeidentification = i + 1;
+                            identification_used.insert((i, startpoints[j]));
+                            identification_used.insert((i, hsp[pi1 - 1]));
+                        }
+                    }
+                }
+            }
+            if pi1 == 0 {
+                checkedcopy = startpoints.len();
+            }
             for i in 1..=hsp.len() {
+                if pi1 != 0 {
+                    break;
+                }
                 if self.specpoints[hsp[i - 1] as usize].unconditional {
                     pi1 = i;
                     break;
@@ -186,8 +239,12 @@ impl<'a> EdgeCalculation<'a> {
             for i in 1..edgepoints.len() {
                 elen += dist(&edgepoints[i - 1], &edgepoints[i]);
             }
-            let shortedge = false;
             let spe = hsp[ep - 1] as usize;
+            let shortedge = self
+                .geometry
+                .identifications
+                .iter()
+                .any(|id| id.short_edge(&self.specpoints[sp1], &self.specpoints[spe]));
             if !shortedge {
                 mesh.restrict_local_h_line(
                     self.specpoints[sp1].p,
@@ -253,14 +310,31 @@ impl<'a> EdgeCalculation<'a> {
             if refedges.is_empty() {
                 return Err(EdgeError("Problem in edge detection".into()));
             }
-            if !shortedge {
-                self.store_edge(&refedges, &refedgesinv, &edgepoints, &curvelength, layer, mesh);
+            if !copyedge {
+                if !shortedge {
+                    self.store_edge(&refedges, &refedgesinv, &edgepoints, &curvelength, layer, mesh);
+                } else {
+                    self.store_short_edge(&refedges, &refedgesinv, &edgepoints, layer, mesh);
+                }
+                for re in &mut refedges {
+                    re.surfnr1 = self.geometry.surface_class_representant(re.surfnr1);
+                    re.surfnr2 = self.geometry.surface_class_representant(re.surfnr2);
+                }
             } else {
-                self.store_short_edge(&refedges, &refedgesinv, &edgepoints, layer, mesh);
-            }
-            for re in &mut refedges {
-                re.surfnr1 = self.geometry.surface_class_representant(re.surfnr1);
-                re.surfnr2 = self.geometry.surface_class_representant(re.surfnr2);
+                let fromstart = self.specpoints[startpoints[copyfromedge - 1] as usize].p;
+                let fromend = self.specpoints[endpoints[copyfromedge - 1] as usize].p;
+                let tostart = edgepoints[0];
+                let toend = *edgepoints.last().expect("edgepoints");
+                self.copy_edge(
+                    &refedges,
+                    &refedgesinv,
+                    copyfromedge as i32,
+                    [fromstart, fromend],
+                    [tostart, toend],
+                    copyedgeidentification,
+                    layer,
+                    mesh,
+                )?;
             }
             if refedges[0].index >= 0 {
                 let ednr = refedges[0].edgenr;
@@ -776,6 +850,82 @@ impl<'a> EdgeCalculation<'a> {
             };
             self.add_segment(mesh, seg, si_val);
         }
+    }
+
+    /// `CopyEdge`: the segments of edge `copyfromedge` mapped by
+    /// identification `copyedgeidentification` (1-based).
+    #[allow(clippy::too_many_arguments)]
+    fn copy_edge(
+        &mut self,
+        refedges: &[RefEdge],
+        refedgesinv: &[bool],
+        copyfromedge: i32,
+        from: [Point3; 2],
+        to: [Point3; 2],
+        copyedgeidentification: usize,
+        layer: i32,
+        mesh: &mut Mesh,
+    ) -> Result<(), EdgeError> {
+        let size = self.geometry.max_size();
+        let identnr = copyedgeidentification as i32;
+        for i in 0..2 {
+            let (fromp, top) = (from[i], to[i]);
+            let mut frompi = PointIndex::INVALID;
+            let mut topi = PointIndex::INVALID;
+            for (k, q) in mesh.points().iter().enumerate() {
+                if dist2(q.point(), &fromp) <= 1e-16 * size {
+                    frompi = PointIndex::from_usize(k);
+                }
+                if dist2(q.point(), &top) <= 1e-16 * size {
+                    topi = PointIndex::from_usize(k);
+                }
+            }
+            if !topi.is_valid() {
+                topi = mesh.add_point_with(top, layer, PointType::Fixed);
+                self.meshpoint_tree.insert(&top, topi);
+            }
+            let g = &*self.geometry;
+            let csi = &g.identifications[copyedgeidentification - 1];
+            let (pf, pt_) = (pt(mesh, frompi), pt(mesh, topi));
+            if csi.identifiable_pts(g, &pf, &pt_) {
+                mesh.identifications_mut().add(frompi, topi, identnr);
+            } else if csi.identifiable_pts(g, &pt_, &pf) {
+                mesh.identifications_mut().add(topi, frompi, identnr);
+            } else {
+                return Err(EdgeError("edgeflw.cpp: should identify, but cannot".into()));
+            }
+        }
+        let nseg = mesh.segments().len();
+        for i in 0..nseg {
+            let oldseg = mesh.segments()[i];
+            let oldseg_ednr = mesh.edge_descriptor(oldseg.index()).map_or(-1, EdgeRegion::edgenr);
+            if oldseg_ednr != copyfromedge || self.seg_seginfo[i] == 0 {
+                continue;
+            }
+            let g = &*self.geometry;
+            let ident = &g.identifications[copyedgeidentification - 1];
+            let npi1 = ident.get_identified_point(g, mesh, oldseg[0]);
+            let npi2 = ident.get_identified_point(g, mesh, oldseg[1]);
+            for (k, re) in refedges.iter().enumerate() {
+                let mut inv = refedgesinv[k];
+                if self.seg_seginfo[i] == 1 {
+                    inv = !inv;
+                }
+                let mut seg = if inv { Segment::new(npi1, npi2) } else { Segment::new(npi2, npi1) };
+                seg.set_index(EdgeRegionIndex::from_nr1(re.index));
+                let si_val = if k == 0 {
+                    if refedgesinv[k] {
+                        2
+                    } else {
+                        1
+                    }
+                } else {
+                    0
+                };
+                self.add_segment(mesh, seg, si_val);
+            }
+        }
+        Ok(())
     }
 
     /// `SplitEqualOneSegEdges`: if two or more edges share the same end

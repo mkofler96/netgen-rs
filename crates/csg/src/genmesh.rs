@@ -164,7 +164,13 @@ fn find_edges(
         mesh.edge_descriptors_mut()[edi].set_index(FaceRegionIndex::from_nr1(ok));
     }
     if !geom.identifications.is_empty() {
-        return Err(CsgMeshError::Unsupported("identifications".into()));
+        for i in 0..geom.identifications.len() {
+            geom.identifications[i].identify_points(geom, mesh);
+        }
+        for i in 0..geom.identifications.len() {
+            let faces = geom.identifications[i].identify_faces(geom, mesh);
+            geom.identifications[i].identfaces = faces;
+        }
     }
     // The intersecting edge check only looks at segments with nonzero
     // seg_seginfo, which `EdgeCalculation::calc` resets to zero.
@@ -332,9 +338,25 @@ pub fn generate_mesh(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &MeshingPar
 fn mesh_surface(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &mut MeshingParameters) -> Result<(), CsgMeshError> {
     let noldp = mesh.points().len();
     let nfd = mesh.nfd();
-    let masterface: Vec<usize> = (1..=nfd).collect();
-    if !geom.identifications.is_empty() {
-        return Err(CsgMeshError::Unsupported("identifications".into()));
+    let mut masterface: Vec<usize> = (1..=nfd).collect();
+    loop {
+        let mut changed = false;
+        for ident in &geom.identifications {
+            for (f0, f1) in ident.identified_faces() {
+                let (a, b) = ((f0 - 1) as usize, (f1 - 1) as usize);
+                if masterface[a] < masterface[b] {
+                    changed = true;
+                    masterface[b] = masterface[a];
+                }
+                if masterface[b] < masterface[a] {
+                    changed = true;
+                    masterface[a] = masterface[b];
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
     }
     let mut bccnt = 0;
     for k in 0..geom.n_surf() {
@@ -422,12 +444,15 @@ fn mesh_surface(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &mut MeshingPara
             let p = *mesh.points()[i].point();
             meshing.add_point(p, PointIndex::from_usize(i), None, surf.point_on_surface(&p, eps));
         }
-        let segments: Vec<Segment> = mesh
+        let mut segments: Vec<Segment> = mesh
             .segments()
             .iter()
             .filter(|s| mesh.edge_descriptor(s.index()).map_or(-1, |ed| ed.index().nr1()) == k as i32)
             .copied()
             .collect();
+        for ident in &geomr.identifications {
+            ident.build_surface_elements(geomr, &mut segments, mesh);
+        }
         for seg in &segments {
             let gi = PointGeomInfo { trignum: k as i32, ..PointGeomInfo::default() };
             meshing.add_boundary_element(seg[0], seg[1], &gi, &gi);
@@ -488,6 +513,43 @@ fn mesh_surface(geom: &mut CsGeometry, mesh: &mut Mesh, mparam: &mut MeshingPara
         }
     }
     mesh.compress();
+    loop {
+        let mut changed = false;
+        for k in 1..=nfd {
+            if masterface[k - 1] == k {
+                continue;
+            }
+            let oldnf = mesh.surface_elements().len();
+            let mut segments: Vec<Segment> = mesh
+                .segments()
+                .iter()
+                .filter(|s| mesh.edge_descriptor(s.index()).map_or(-1, |ed| ed.index().nr1()) == k as i32)
+                .copied()
+                .collect();
+            let geomr: &CsGeometry = geom;
+            for ident in &geomr.identifications {
+                let found = ident.identified_faces().iter().any(|&(a, b)| a == k as i32 || b == k as i32);
+                if !found {
+                    continue;
+                }
+                ident.build_surface_elements(geomr, &mut segments, mesh);
+                if segments.is_empty() {
+                    break;
+                }
+            }
+            let fi = FaceRegionIndex::from_nr1(k as i32);
+            for sei in oldnf..mesh.surface_elements().len() {
+                mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).expect("element").set_index(fi);
+            }
+            if segments.is_empty() {
+                masterface[k - 1] = k;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     mesh.split_separated_faces();
     mesh.calc_surfaces_of_node();
     Ok(())

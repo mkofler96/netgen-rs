@@ -6,9 +6,8 @@ use netgen_gprim::{BBox, Point3, Transformation, Vec3};
 
 use crate::algprim::{Cone, Cylinder, Ellipsoid, EllipticCone, EllipticCylinder, Plane, Sphere, Torus};
 use crate::brick::Brick;
-use crate::csgeom::{
-    BcModification, CsGeometry, Flags, IdentificationSpec, SingularEdgeSpec, SingularFaceSpec, SingularPointSpec,
-};
+use crate::csgeom::{BcModification, CsGeometry, Flags, SingularEdgeSpec, SingularFaceSpec, SingularPointSpec};
+use crate::identify::Identification;
 use crate::solid::{Solid, SolidOp};
 use crate::surface::Primitive;
 
@@ -681,13 +680,13 @@ impl Parser<'_> {
                             }
                         }
                         let nr = self.geom.identifications.len() as i32 + 1;
-                        self.geom.identifications.push(IdentificationSpec::CloseSurfaces {
+                        self.geom.identifications.push(Identification::close_surfaces(
                             nr,
-                            s1: si1[0] as usize,
-                            s2: si2[0] as usize,
+                            si1[0] as usize,
+                            si2[0] as usize,
                             domain,
                             flags,
-                        });
+                        ));
                     }
                     Tok::Periodic => {
                         self.scan.read_next();
@@ -697,11 +696,7 @@ impl Parser<'_> {
                         let si1 = self.solid_named(&name1)?.surface_indices(&self.geom.prims);
                         let si2 = self.solid_named(&name2)?.surface_indices(&self.geom.prims);
                         let nr = self.geom.identifications.len() as i32 + 1;
-                        self.geom.identifications.push(IdentificationSpec::Periodic {
-                            nr,
-                            s1: si1[0] as usize,
-                            s2: si2[0] as usize,
-                        });
+                        self.geom.identifications.push(Identification::periodic(nr, si1[0] as usize, si2[0] as usize));
                     }
                     _ => return self.scan.error("keyword 'closesurfaces' or 'periodic' expected"),
                 }
