@@ -551,13 +551,18 @@ pub fn build_curved_elements(geo: &dyn RefinementGeometry, mesh: &mut Mesh, aord
     let mut edge_gi0 = vec![EdgePointGeomInfo::default(); nedges];
     let mut edge_gi1 = vec![EdgePointGeomInfo::default(); nedges];
     let mut edge_geoedgenr = vec![-1i32; nedges];
+    let mut edge_surfnr1 = vec![0i32; nedges];
+    let mut edge_surfnr2 = vec![0i32; nedges];
     let mut swap_edge = vec![false; nedges];
     for seg in mesh.segments() {
         let e = top.edge(seg[0], seg[1]);
         use_edge[e] = true;
         edge_gi0[e] = *seg.epgeominfo(0);
         edge_gi1[e] = *seg.epgeominfo(1);
-        edge_geoedgenr[e] = mesh.edge_descriptor(seg.index()).expect("edge descriptor").edgenr();
+        let ed = mesh.edge_descriptor(seg.index()).expect("edge descriptor");
+        edge_surfnr1[e] = ed.surfnr(0);
+        edge_surfnr2[e] = ed.surfnr(1);
+        edge_geoedgenr[e] = ed.edgenr();
         swap_edge[e] = seg[0] > seg[1];
     }
     for e in 0..nedges {
@@ -573,7 +578,7 @@ pub fn build_curved_elements(geo: &dyn RefinementGeometry, mesh: &mut Mesh, aord
         let order1 = ce.edgeorder[e];
         let edgenr = edge_geoedgenr[e];
         let pbe = |a: &Point3, b: &Point3, x: f64, g1: &EdgePointGeomInfo, g2: &EdgePointGeomInfo| {
-            geo.point_between_edge(a, b, x, edgenr, g1, g2).0
+            geo.point_between_edge(a, b, x, edge_surfnr2[e], edge_surfnr1[e], edgenr, g1, g2).0
         };
         let between = |x: f64| {
             if swap {

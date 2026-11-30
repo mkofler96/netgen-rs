@@ -342,6 +342,8 @@ impl RefinementGeometry for StlGeometry {
         _p1: &Point3,
         _p2: &Point3,
         secpoint: f64,
+        _surfi1: i32,
+        _surfi2: i32,
         edgenr: i32,
         ap1: &EdgePointGeomInfo,
         ap2: &EdgePointGeomInfo,

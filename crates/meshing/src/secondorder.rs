@@ -99,7 +99,7 @@ pub fn make_second_order(geo: &dyn RefinementGeometry, mesh: &mut Mesh) {
                 let ed = mesh.edge_descriptor(el.index()).expect("edge descriptor");
                 let edgenr = ed.edgenr();
                 let (p0, p1) = (*mesh.points()[pidx(el[0])].point(), *mesh.points()[pidx(el[1])].point());
-                let pb = geo.point_between_edge(&p0, &p1, 0.5, edgenr, el.epgeominfo(0), el.epgeominfo(1)).0;
+                let pb = geo.point_between_edge(&p0, &p1, 0.5, ed.surfnr(0), ed.surfnr(1), edgenr, el.epgeominfo(0), el.epgeominfo(1)).0;
                 let layer = mesh.points()[pidx(el[0])].layer();
                 let m = mesh.add_point_with(pb, layer, PointType::Edge);
                 between.set(i2, m);

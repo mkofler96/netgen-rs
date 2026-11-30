@@ -278,6 +278,8 @@ impl RefinementGeometry for SplineGeometry2d {
         p1: &Point3,
         p2: &Point3,
         secpoint: f64,
+        _surfi1: i32,
+        _surfi2: i32,
         edgenr: i32,
         ap1: &EdgePointGeomInfo,
         ap2: &EdgePointGeomInfo,

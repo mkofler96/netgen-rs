@@ -57,12 +57,16 @@ pub trait SurfaceGeometry {
 /// `AlignGeomInfo`).
 pub trait RefinementGeometry: SurfaceGeometry {
     /// The point at `secpoint` between `p1` and `p2` on geometry edge
-    /// `edgenr` (1-based; others are straight) (`PointBetweenEdge`).
+    /// `edgenr` (1-based; others are straight), the intersection of
+    /// surfaces `surfi1` and `surfi2` for CSG (`PointBetweenEdge`).
+    #[allow(clippy::too_many_arguments)]
     fn point_between_edge(
         &self,
         p1: &Point3,
         p2: &Point3,
         secpoint: f64,
+        surfi1: i32,
+        surfi2: i32,
         edgenr: i32,
         ap1: &EdgePointGeomInfo,
         ap2: &EdgePointGeomInfo,

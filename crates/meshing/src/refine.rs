@@ -160,9 +160,11 @@ pub fn refine(geo: &dyn RefinementGeometry, mesh: &mut Mesh) {
             epgi[pidx(pinew)]
         } else {
             pointset[pidx(pinew)] = true;
-            let edgenr = mesh.edge_descriptor(el.index()).expect("edge descriptor").edgenr();
+            let ed = mesh.edge_descriptor(el.index()).expect("edge descriptor");
+            let (s1, s2, edgenr) = (ed.surfnr(0), ed.surfnr(1), ed.edgenr());
             let (p0, p1) = (*mesh.points()[pidx(el[0])].point(), *mesh.points()[pidx(el[1])].point());
-            let (pnew, ngi) = geo.point_between_edge(&p0, &p1, 0.5, edgenr, el.epgeominfo(0), el.epgeominfo(1));
+            let (pnew, ngi) =
+                geo.point_between_edge(&p0, &p1, 0.5, s1, s2, edgenr, el.epgeominfo(0), el.epgeominfo(1));
             set_point(mesh, pinew, pnew);
             epgi[pidx(pinew)] = ngi;
             ngi

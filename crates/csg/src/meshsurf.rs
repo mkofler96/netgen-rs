@@ -1,17 +1,17 @@
 //! Surface meshing of CSG surfaces (`meshsurf.hpp` / `meshsurf.cpp`): the
 //! chart is the surface's tangential plane. Also the projections the
 //! surface optimizer asks of the geometry (`CSGeometry::ProjectPoint`,
-//! `GetNormal`, `PointBetween`).
+//! `GetNormal`, `PointBetween`, `PointBetweenEdge`).
 
 use netgen_gprim::{Point2, Point3, Vec3};
-use netgen_mesh::element::PointGeomInfo;
+use netgen_mesh::element::{EdgePointGeomInfo, PointGeomInfo};
 use netgen_meshing::adfront2::MultiPointGeomInfo;
-use netgen_meshing::geometry::SurfaceGeometry;
+use netgen_meshing::geometry::{RefinementGeometry, SurfaceGeometry};
 use netgen_meshing::meshing2::{ChartError, Meshing2Chart};
 use netgen_meshing::params::MeshingParameters;
 
 use crate::csgeom::CsGeometry;
-use crate::surface::{Surface, TangentPlane};
+use crate::surface::{project_to_edge, Surface, TangentPlane};
 
 /// The chart of `Meshing2Surfaces`.
 pub struct CsgSurfaceChart<'a> {
@@ -88,5 +88,30 @@ impl SurfaceGeometry for CsGeometry {
             newgi.trignum = 1;
         }
         (hnewp, newgi)
+    }
+}
+
+impl RefinementGeometry for CsGeometry {
+    /// `CSGeometry::PointBetweenEdge`: projected onto the intersection of
+    /// the two surfaces, or onto the one surface. The geometry info stays
+    /// the caller's fresh one.
+    fn point_between_edge(
+        &self,
+        p1: &Point3,
+        p2: &Point3,
+        secpoint: f64,
+        surfi1: i32,
+        surfi2: i32,
+        _edgenr: i32,
+        _ap1: &EdgePointGeomInfo,
+        _ap2: &EdgePointGeomInfo,
+    ) -> (Point3, EdgePointGeomInfo) {
+        let mut hnewp = *p1 + secpoint * (*p2 - *p1);
+        if surfi1 != -1 && surfi2 != -1 && surfi1 != surfi2 {
+            project_to_edge(self.surface(surfi1 as usize), self.surface(surfi2 as usize), &mut hnewp);
+        } else if surfi1 != -1 {
+            self.surface(surfi1 as usize).project(&mut hnewp);
+        }
+        (hnewp, EdgePointGeomInfo::default())
     }
 }

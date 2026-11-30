@@ -76,6 +76,79 @@ static void Run(const std::string &name, const std::string &file, double maxh) {
   }
 }
 
+// The volume mesh refined (<case>.refined.vol, if refine), made second
+// order (<case>.second.vol) and curved to order 3 (<case>.curved3.vol with
+// the evaluations in <case>.eval3.txt), each from a fresh mesh.
+static void RunRefine(const std::string &name, double maxh, bool refine) {
+  auto mesh_of = [&](shared_ptr<CSGeometry> &geo) {
+    geo = LoadGeo(name);
+    auto mesh = make_shared<Mesh>();
+    mesh->SetGeometry(geo);
+    MeshingParameters mp;
+    mp.maxh = maxh;
+    mp.parallel_meshing = false;
+    geo->GenerateMesh(mesh, mp);
+    return mesh;
+  };
+  auto save = [&](const std::string &suffix, Mesh &mesh) {
+    std::ostringstream os;
+    mesh.Save(os);
+    WriteFile(name + suffix, os.str());
+  };
+  shared_ptr<CSGeometry> geo;
+  if (refine) {
+    auto mesh = mesh_of(geo);
+    geo->GetRefinement().Refine(*mesh);
+    save(".refined.vol", *mesh);
+  }
+  {
+    auto mesh = mesh_of(geo);
+    geo->GetRefinement().MakeSecondOrder(*mesh);
+    save(".second.vol", *mesh);
+  }
+  auto mesh = mesh_of(geo);
+  mesh->BuildCurvedElements(&geo->GetRefinement(), 3);
+  save(".curved3.vol", *mesh);
+  std::ostringstream ev;
+  char buf[64];
+  auto put = [&](double v) {
+    std::snprintf(buf, sizeof(buf), "%.17g ", v);
+    ev << buf;
+  };
+  auto &ce = mesh->GetCurvedElements();
+  for (int i = 0; i < int(mesh->GetNSeg()); i++)
+    for (double xi : {0.2, 0.7}) {
+      Point<3> x;
+      Vec<3> d;
+      ce.CalcSegmentTransformation(xi, SegmentIndex::FromNr0(i), x, d);
+      for (int k = 0; k < 3; k++) put(x(k));
+      for (int k = 0; k < 3; k++) put(d(k));
+      ev << "\n";
+    }
+  for (int i = 0; i < int(mesh->GetNSE()); i++)
+    for (auto xi : {Point<2>(0.2, 0.3), Point<2>(1.0 / 3, 1.0 / 3), Point<2>(0.6, 0.1)}) {
+      Point<3> x;
+      Mat<3, 2> d;
+      ce.CalcSurfaceTransformation(xi, SurfaceElementIndex::FromNr0(i), x, d);
+      for (int k = 0; k < 3; k++) put(x(k));
+      for (int k = 0; k < 3; k++)
+        for (int l = 0; l < 2; l++) put(d(k, l));
+      ev << "\n";
+    }
+  for (int i = 0; i < int(mesh->GetNE()); i++)
+    for (auto xi : {Point<3>(0.1, 0.2, 0.3), Point<3>(0.25, 0.25, 0.25), Point<3>(0.3, 0.1, 0.5)}) {
+      Point<3> x;
+      Mat<3, 3> d;
+      ce.CalcElementTransformation(xi, ElementIndex::FromNr0(i), x, d);
+      for (int k = 0; k < 3; k++) put(x(k));
+      for (int k = 0; k < 3; k++)
+        for (int l = 0; l < 3; l++) put(d(k, l));
+      ev << "\n";
+    }
+  WriteFile(name + ".eval3.txt", ev.str());
+  std::printf("%s: refined/second/curved\n", name.c_str());
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
@@ -122,5 +195,7 @@ int main(int argc, char **argv) {
   Run("closelayer", "closelayer", 0.3);
   Run("closelayertlo", "closelayertlo", 0.3);
   Run("closeshell", "closeshell", 0.4);
+  RunRefine("sphere", 1e10, true);
+  RunRefine("cylinder", 1e10, true);
   return 0;
 }
