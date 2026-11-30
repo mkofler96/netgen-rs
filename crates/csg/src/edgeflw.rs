@@ -264,7 +264,7 @@ impl<'a> EdgeCalculation<'a> {
                 .geometry
                 .identifications
                 .iter()
-                .any(|id| id.short_edge(&self.geometry, &self.specpoints[sp1], &self.specpoints[spe]));
+                .any(|id| id.short_edge(self.geometry, &self.specpoints[sp1], &self.specpoints[spe]));
             if !shortedge {
                 mesh.restrict_local_h_line(
                     self.specpoints[sp1].p,
