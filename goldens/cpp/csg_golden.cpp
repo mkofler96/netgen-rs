@@ -153,6 +153,30 @@ static void RunRefine(const std::string &name, double maxh, bool refine) {
   std::printf("%s: refined/second/curved\n", name.c_str());
 }
 
+// The triangle approximation (CalcTriangleApproximation(0.01, 8)) of each
+// top level object: points, normals and triangles in <case>.triapprox.txt.
+static void RunTriApprox(const std::string &name) {
+  auto geo = LoadGeo(name);
+  geo->CalcTriangleApproximation(0.01, 8);
+  std::ostringstream os;
+  char buf[512];
+  for (int i = 0; i < geo->GetNTopLevelObjects(); i++) {
+    const TriangleApproximation *ta = geo->GetTriApprox(i);
+    os << "object " << i << " " << ta->GetNP() << " " << ta->GetNT() << "\n";
+    for (int k = 0; k < ta->GetNP(); k++) {
+      auto p = ta->GetPoint(k);
+      auto n = ta->GetNormal(k);
+      std::snprintf(buf, sizeof(buf), "%.17g %.17g %.17g  %.17g %.17g %.17g\n", p(0), p(1), p(2), n(0), n(1), n(2));
+      os << buf;
+    }
+    for (int k = 0; k < ta->GetNT(); k++) {
+      auto &t = ta->GetTriangle(k);
+      os << t.SurfaceIndex() << ": " << t[0] << " " << t[1] << " " << t[2] << "\n";
+    }
+  }
+  WriteFile(name + ".triapprox.txt", os.str());
+}
+
 int main(int argc, char **argv) {
   if (argc != 3) {
     std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
@@ -199,6 +223,9 @@ int main(int argc, char **argv) {
   Run("closelayer", "closelayer", 0.3);
   Run("closelayertlo", "closelayertlo", 0.3);
   Run("closeshell", "closeshell", 0.4);
+  for (auto n : {"cube", "sphere", "cylinder", "cone", "torus", "ellipsoid", "boxcyl", "ellipticcone", "ellipticcyl",
+                 "revolution", "extrusion", "twocubes", "cubemsphere"})
+    RunTriApprox(n);
   RunRefine("sphere", 1e10, true);
   RunRefine("cylinder", 1e10, true);
   return 0;

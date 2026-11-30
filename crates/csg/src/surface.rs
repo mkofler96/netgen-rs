@@ -122,6 +122,17 @@ pub trait Surface: Any {
         self.calc_function_value(p).abs() < eps
     }
 
+    /// A triangulation of the surface (within `bbox`) for visualization,
+    /// `facets` controlling its fineness (`GetTriangleApproximation`);
+    /// none by default.
+    fn triangle_approximation(
+        &self,
+        _tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        _facets: f64,
+    ) {
+    }
+
     /// Projects by up to 10 Newton steps (`Project`).
     fn project(&self, p: &mut Point3) {
         for _ in 0..10 {

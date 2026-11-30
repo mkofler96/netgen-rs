@@ -96,7 +96,7 @@ impl ExtrusionFace {
             t1.normalize();
             let mut t2 = sp.tangent(1.);
             t2.normalize();
-            cum_angle += (t1 * t2).acos();
+            cum_angle += netgen_gprim::math::acos(t1 * t2);
             angles.push(cum_angle);
         }
         let profile_spline_coeff = profile.coeff();
@@ -309,6 +309,48 @@ impl ExtrusionFace {
 }
 
 impl Surface for ExtrusionFace {
+    /// Updates the frames of curved path segments as it goes, like
+    /// upstream.
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let n = facets as i32 + 1;
+        let nf = f64::from(n);
+        for k in 0..self.path.len() {
+            let line = matches!(self.path[k], SplineSeg3dEnum::Line { .. });
+            for i in 0..=n {
+                let t = f64::from(i) / nf;
+                let origin = self.path[k].point(t);
+                let mut fr = self.fr.borrow_mut();
+                if !line {
+                    fr.y_dir[k] = self.path[k].tangent(t);
+                    fr.y_dir[k].normalize();
+                }
+                fr.loc_z_dir[k] = self.z_dir[k];
+                let y = fr.y_dir[k];
+                orthogonalize(&y, &mut fr.loc_z_dir[k]);
+                if !line {
+                    fr.x_dir[k] = fr.y_dir[k].cross(&fr.loc_z_dir[k]);
+                }
+                for j in 0..=n {
+                    let locp = self.profile.point(f64::from(j) / nf);
+                    tas.add_point(origin + locp[0] * fr.x_dir[k] + locp[1] * fr.loc_z_dir[k]);
+                }
+            }
+        }
+        for k in 0..self.path.len() as i32 {
+            for i in 0..n {
+                for j in 0..n {
+                    let pi = k * (n + 1) * (n + 1) + (n + 1) * i + j;
+                    tas.add_triangle(crate::triapprox::TaTriangle::new(0, pi, pi + 1, pi + n + 1), false);
+                    tas.add_triangle(crate::triapprox::TaTriangle::new(0, pi + 1, pi + n + 1, pi + n + 2), false);
+                }
+            }
+        }
+    }
     fn data(&self) -> &SurfaceData {
         &self.sd
     }

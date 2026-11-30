@@ -106,6 +106,39 @@ impl RevolutionFace {
 }
 
 impl Surface for RevolutionFace {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let random_vec = Vec3::new(0.760320, -0.241175, 0.60311534);
+        let mut v1 = self.v_axis.cross(&random_vec);
+        v1.normalize();
+        let mut v2 = v1.cross(&self.v_axis);
+        v2.normalize();
+        let n = (2. * facets) as i32 + 1;
+        let nf = f64::from(n);
+        for i in 0..=n {
+            let sp = self.spline.point(f64::from(i) / nf);
+            for j in 0..=n {
+                let phi = 2. * std::f64::consts::PI * f64::from(j) / nf;
+                tas.add_point(
+                    self.p0
+                        + sp[0] * self.v_axis
+                        + (sp[1] * netgen_gprim::math::cos(phi)) * v1
+                        + (sp[1] * netgen_gprim::math::sin(phi)) * v2,
+                );
+            }
+        }
+        for i in 0..n {
+            for j in 0..n {
+                let pi = (n + 1) * i + j;
+                tas.add_triangle(crate::triapprox::TaTriangle::new(0, pi, pi + 1, pi + n + 1), false);
+                tas.add_triangle(crate::triapprox::TaTriangle::new(0, pi + 1, pi + n + 1, pi + n + 2), false);
+            }
+        }
+    }
     fn data(&self) -> &SurfaceData {
         &self.sd
     }

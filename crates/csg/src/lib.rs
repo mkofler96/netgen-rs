@@ -19,3 +19,4 @@ pub mod revolution;
 pub mod solid;
 pub mod specpoin;
 pub mod surface;
+pub mod triapprox;

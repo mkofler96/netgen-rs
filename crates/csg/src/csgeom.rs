@@ -551,13 +551,13 @@ impl CsGeometry {
         self.isidenticto[si as usize]
     }
 
-    fn reduce_solid(&mut self, sol: &Solid, b: &BoxSphere<3>) {
+    pub(crate) fn reduce_solid(&mut self, sol: &Solid, b: &BoxSphere<3>) {
         for p in sol.primitive_ids() {
             self.prims[p].reduce_prim(b);
         }
     }
 
-    fn unreduce_solid(&mut self, sol: &Solid) {
+    pub(crate) fn unreduce_solid(&mut self, sol: &Solid) {
         for p in sol.primitive_ids() {
             self.prims[p].unreduce_prim();
         }

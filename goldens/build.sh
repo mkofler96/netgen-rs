@@ -103,6 +103,8 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/csg_golden" "$repo/crates/csg/tests/data/geo" "$dest" | grep -v '^ *El:'
 # manyholes' surface and volume meshes are 11 MB; keep its early stages only
 rm -f "$dest/manyholes.surf.vol" "$dest/manyholes.vol"
+# keep the smaller triangle approximations only
+find "$dest" -name '*.triapprox.txt' -size +200k -delete
 echo "wrote $dest (netgen $rev)"
 
 build interface_golden

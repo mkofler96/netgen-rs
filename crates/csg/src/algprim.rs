@@ -195,6 +195,26 @@ impl Plane {
 }
 
 impl Surface for Plane {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        bbox: &netgen_gprim::bbox::BBox<3>,
+        _facets: f64,
+    ) {
+        // a triangle containing the bounding box's section
+        let mut c = bbox.center();
+        let r = bbox.diam();
+        self.project(&mut c);
+        let mut t1 = self.n.normal();
+        let mut t2 = self.n.cross(&t1);
+        t1.normalize();
+        t2.normalize();
+        let s = 0.75f64.sqrt();
+        tas.add_point(c + (-0.5 * r) * t2 + (s * r) * t1);
+        tas.add_point(c + (-0.5 * r) * t2 + (-s * r) * t1);
+        tas.add_point(c + r * t2);
+        tas.add_triangle(crate::triapprox::TaTriangle::new(0, 0, 1, 2), false);
+    }
     surface_common!();
     fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
         Some(("plane", vec![self.p[0], self.p[1], self.p[2], self.n[0], self.n[1], self.n[2]]))
@@ -323,6 +343,28 @@ impl Sphere {
 }
 
 impl Surface for Sphere {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let n = facets as i32 + 1;
+        let c = self.c;
+        let r = self.r;
+        for j in 0..=n {
+            for i in 0..=n {
+                let lg = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(n);
+                let bg = std::f64::consts::PI * (f64::from(j) / f64::from(n) - 0.5);
+                tas.add_point(Point3::new(
+                    c[0] + r * netgen_gprim::math::cos(bg) * netgen_gprim::math::sin(lg),
+                    c[1] + r * netgen_gprim::math::cos(bg) * netgen_gprim::math::cos(lg),
+                    c[2] + r * netgen_gprim::math::sin(bg),
+                ));
+            }
+        }
+        crate::triapprox::grid_triangles(tas, n);
+    }
     surface_common!();
     fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
         Some(("sphere", vec![self.c[0], self.c[1], self.c[2], self.r]))
@@ -502,6 +544,32 @@ impl Cylinder {
 }
 
 impl Surface for Cylinder {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let n = facets as i32 + 1;
+        let lvab = self.b - self.a;
+        let mut n1 = lvab.normal();
+        let mut n2 = lvab.cross(&n1);
+        n1.normalize();
+        n2.normalize();
+        for j in 0..=n {
+            for i in 0..=n {
+                let lg = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(n);
+                let bg = f64::from(j) / f64::from(n);
+                tas.add_point(
+                    self.a
+                        + (bg * lvab)
+                        + ((self.r * netgen_gprim::math::cos(lg)) * n1)
+                        + ((self.r * netgen_gprim::math::sin(lg)) * n2),
+                );
+            }
+        }
+        crate::triapprox::grid_triangles(tas, n);
+    }
     surface_common!();
     fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
         Some(("cylinder", vec![self.a[0], self.a[1], self.a[2], self.b[0], self.b[1], self.b[2], self.r]))
@@ -653,6 +721,28 @@ impl EllipticCylinder {
 }
 
 impl Surface for EllipticCylinder {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let n = facets as i32 + 1;
+        let axis = self.vl.cross(&self.vs);
+        for j in 0..=n {
+            for i in 0..=n {
+                let lg = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(n);
+                let bg = f64::from(j) / f64::from(n);
+                tas.add_point(
+                    self.a
+                        + (bg * axis)
+                        + netgen_gprim::math::cos(lg) * self.vl
+                        + netgen_gprim::math::sin(lg) * self.vs,
+                );
+            }
+        }
+        crate::triapprox::grid_triangles(tas, n);
+    }
     surface_common!();
     fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
         Some((
@@ -758,6 +848,27 @@ impl Ellipsoid {
 }
 
 impl Surface for Ellipsoid {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let n = facets as i32 + 1;
+        for j in 0..=n {
+            for i in 0..=n {
+                let lg = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(n);
+                let bg = std::f64::consts::PI * (f64::from(j) / f64::from(n) - 0.5);
+                tas.add_point(
+                    self.a
+                        + netgen_gprim::math::sin(bg) * self.v1
+                        + (netgen_gprim::math::cos(bg) * netgen_gprim::math::sin(lg)) * self.v2
+                        + (netgen_gprim::math::cos(bg) * netgen_gprim::math::cos(lg)) * self.v3,
+                );
+            }
+        }
+        crate::triapprox::grid_triangles(tas, n);
+    }
     surface_common!();
     fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
         Some((
@@ -874,6 +985,33 @@ impl Cone {
 }
 
 impl Surface for Cone {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let n = facets as i32 + 1;
+        let lvab = self.b - self.a;
+        let mut n1 = lvab.normal();
+        let mut n2 = lvab.cross(&n1);
+        n1.normalize();
+        n2.normalize();
+        for j in 0..=n {
+            for i in 0..=n {
+                let lg = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(n);
+                let bg = f64::from(j) / f64::from(n);
+                let rr = self.ra + (self.rb - self.ra) * bg;
+                tas.add_point(
+                    self.a
+                        + (bg * lvab)
+                        + ((rr * netgen_gprim::math::cos(lg)) * n1)
+                        + ((rr * netgen_gprim::math::sin(lg)) * n2),
+                );
+            }
+        }
+        crate::triapprox::grid_triangles(tas, n);
+    }
     surface_common!();
     fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
         Some(("cone", vec![self.a[0], self.a[1], self.a[2], self.b[0], self.b[1], self.b[2], self.ra, self.rb]))
@@ -983,6 +1121,34 @@ impl EllipticCone {
 }
 
 impl Surface for EllipticCone {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let n = facets as i32 + 1;
+        let mut nh = self.vl.cross(&self.vs);
+        nh.normalize();
+        let vh = self.h * nh;
+        let lvl = self.vl.length();
+        let lvs = self.vs.length();
+        let nvl = (1.0 / lvl) * self.vl;
+        let nvs = (1.0 / lvs) * self.vs;
+        for j in 0..=n {
+            for i in 0..=n {
+                let lg = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(n);
+                let bg = f64::from(j) / f64::from(n);
+                tas.add_point(
+                    self.a
+                        + (bg * vh)
+                        + ((lvl * (1.0 + (self.vlr - 1.0) * bg) * netgen_gprim::math::cos(lg)) * nvl)
+                        + ((lvs * (1.0 + (self.vlr - 1.0) * bg) * netgen_gprim::math::sin(lg)) * nvs),
+                );
+            }
+        }
+        crate::triapprox::grid_triangles(tas, n);
+    }
     surface_common!();
     fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
         Some((
@@ -1048,6 +1214,33 @@ impl Torus {
 }
 
 impl Surface for Torus {
+    fn triangle_approximation(
+        &self,
+        tas: &mut crate::triapprox::TriangleApproximation,
+        _bbox: &netgen_gprim::bbox::BBox<3>,
+        facets: f64,
+    ) {
+        let nn = facets as i32 + 1;
+        let mut lvab = self.n;
+        lvab.normalize();
+        let mut n1 = lvab.normal();
+        n1.normalize();
+        let mut n2 = lvab.cross(&n1);
+        n2.normalize();
+        for j in 0..=nn {
+            for i in 0..=nn {
+                let lg = 2.0 * std::f64::consts::PI * f64::from(i) / f64::from(nn);
+                let bg = 2.0 * std::f64::consts::PI * f64::from(j) / f64::from(nn);
+                tas.add_point(
+                    self.c
+                        + (self.big_r + self.r * netgen_gprim::math::cos(lg))
+                            * (netgen_gprim::math::cos(bg) * n1 + netgen_gprim::math::sin(bg) * n2)
+                        + (self.r * netgen_gprim::math::sin(lg)) * self.n,
+                );
+            }
+        }
+        crate::triapprox::grid_triangles(tas, nn);
+    }
     surface_common!();
     fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
         Some(("torus", vec![self.c[0], self.c[1], self.c[2], self.n[0], self.n[1], self.n[2], self.big_r, self.r]))

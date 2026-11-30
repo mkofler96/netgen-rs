@@ -271,3 +271,54 @@ fn refinement_and_curving_match_cpp() {
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
+
+fn triapprox_dump(name: &str) -> String {
+    let src = std::fs::read_to_string(data(&format!("geo/{name}.geo"))).expect("read geo");
+    let mut geom = load_geo(&src).expect("parse geo");
+    let tas = geom.calc_triangle_approximation(0.01, 8.0);
+    let mut os = String::new();
+    for (i, ta) in tas.iter().enumerate() {
+        os += &format!("object {i} {} {}\n", ta.points.len(), ta.trigs.len());
+        for (p, n) in ta.points.iter().zip(&ta.normals) {
+            os += &format!("{} {} {}  {} {} {}\n", g(p[0]), g(p[1]), g(p[2]), g(n[0]), g(n[1]), g(n[2]));
+        }
+        for t in &ta.trigs {
+            os += &format!("{}: {} {} {}\n", t.surfind, t.pi[0], t.pi[1], t.pi[2]);
+        }
+    }
+    os
+}
+
+/// The triangle approximation for visualization
+/// (`CalcTriangleApproximation(0.01, 8)`); goldens of large outputs are
+/// not kept in the repository (`NETGEN_TRIAPPROX_DIR` points to a full
+/// set).
+#[test]
+fn triangle_approximation_matches_cpp() {
+    let dir = std::env::var("NETGEN_TRIAPPROX_DIR").unwrap_or_else(|_| data("vol"));
+    let mut failures = Vec::new();
+    let mut checked = 0;
+    for name in [
+        "cube",
+        "sphere",
+        "cylinder",
+        "cone",
+        "torus",
+        "ellipsoid",
+        "boxcyl",
+        "ellipticcone",
+        "ellipticcyl",
+        "revolution",
+        "extrusion",
+        "twocubes",
+        "cubemsphere",
+    ] {
+        let Ok(expected) = std::fs::read_to_string(format!("{dir}/{name}.triapprox.txt")) else { continue };
+        checked += 1;
+        if let Some(d) = first_diff(&format!("{name}.triapprox.txt"), &expected, &triapprox_dump(name)) {
+            failures.push(d);
+        }
+    }
+    assert!(checked > 0, "no triangle approximation goldens");
+    assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
+}
