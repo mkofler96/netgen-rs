@@ -65,6 +65,9 @@ class TPlane : public GeometryFace {
 public:
   Point<3> o;
   Vec<3> ex, ey, n;
+  // a bump of this height in the normal direction, zero on the boundary
+  double bump = 0, lu = 1, lv = 1;
+  double Bump(double u, double v) const { return bump * 16 * u * (lu - u) * v * (lv - v) / (lu * lu * lv * lv); }
   std::vector<std::pair<int, bool>> loop; // edge number, reversed
   Box<3> box;
 
@@ -105,10 +108,12 @@ public:
     gi.trignum = nr + 1;
     gi.u = d * ex;
     gi.v = d * ey;
-    p = o + gi.u * ex + gi.v * ey;
+    p = o + gi.u * ex + gi.v * ey + Bump(gi.u, gi.v) * n;
     return true;
   }
-  Point<3> GetPoint(const PointGeomInfo &gi) const override { return o + gi.u * ex + gi.v * ey; }
+  Point<3> GetPoint(const PointGeomInfo &gi) const override {
+    return o + gi.u * ex + gi.v * ey + Bump(gi.u, gi.v) * n;
+  }
   void CalcEdgePointGI(const GeometryEdge &, double, EdgePointGeomInfo &) const override {}
   Box<3> GetBoundingBox() const override { return box; }
   double GetCurvature(const PointGeomInfo &) const override { return 0; }
@@ -124,7 +129,7 @@ public:
   Mesh::GEOM_TYPE GetGeomType() const override { return occ ? Mesh::GEOM_OCC : Mesh::NO_GEOM; }
 
   TBox(double x0, double y0, double z0, double x1, double y1, double z1, bool px = false, bool py = false,
-       bool cs = false)
+       bool cs = false, double bump_top = 0)
       : occ(cs) {
     double xs[2] = {x0, x1}, ys[2] = {y0, y1}, zs[2] = {z0, z1};
     for (int k = 0; k < 2; k++)
@@ -154,6 +159,9 @@ public:
       f->n.Normalize();
       f->ey = Cross(f->n, f->ex);
       f->box = Box<3>(P(0), P(2));
+      f->lu = Dist(P(1), P(0));
+      f->lv = Dist(P(3), P(0));
+      if (faces.Size() == 5) f->bump = bump_top;
       for (int i = 0; i < 4; i++) {
         int a = c[i], b = c[(i + 1) % 4];
         for (int e = 0; e < int(ev.size()); e++) {
@@ -271,6 +279,24 @@ static void Run2d(const std::string &name, double w, double h, double maxh,
   WriteFile(name + ".vol", SaveString(*mesh));
   WriteFile(name + ".txt", std::to_string(res) + "\n");
   std::printf("%s: %d points, %d elements, result %d\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNSE()), res);
+}
+
+// A box with a bumped top face meshed through the pipeline, then curved
+// to orders 2, 3 and 4: <name>.curved<order>.vol.
+static void RunCurved(const std::string &name, double x1, double y1, double z1, double maxh, double bump) {
+  auto geo = make_shared<TBox>(0, 0, 0, x1, y1, z1, false, false, false, bump);
+  auto mesh = make_shared<Mesh>();
+  mesh->SetGeometry(geo);
+  MeshingParameters mp;
+  mp.maxh = maxh;
+  mp.parallel_meshing = false;
+  int res = geo->GenerateMesh(mesh, mp);
+  WriteFile(name + ".vol", SaveString(*mesh));
+  for (int order : {2, 3, 4}) {
+    mesh->BuildCurvedElements(&geo->GetRefinement(), order);
+    WriteFile(name + ".curved" + std::to_string(order) + ".vol", SaveString(*mesh));
+  }
+  std::printf("%s: %d points, %d tets, result %d, curved\n", name.c_str(), int(mesh->GetNP()), int(mesh->GetNE()), res);
 }
 
 static void RunCase(const std::string &name, double x1, double y1, double z1, double maxh, double grading,
@@ -394,6 +420,8 @@ int main(int argc, char **argv) {
     RunBL("bl_outside", "cube_h025", blp);
   }
   // (grow_edges = false on a single face segfaults upstream, no case)
+
+  RunCurved("cube_bump", 1, 1, 1, 0.35, 0.3);
 
   // planar geometries, with 2D boundary layers
   Run2d("rect2d", 2, 1, 0.25);

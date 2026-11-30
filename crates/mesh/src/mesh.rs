@@ -65,6 +65,8 @@ pub struct Mesh {
     /// [`Mesh::set_np`] only, like upstream. The topology numbering keeps
     /// these parent pairs as edges.
     pub mlbetweennodes: Vec<[PointIndex; 2]>,
+    /// The curved element coefficients (`GetCurvedElements`).
+    pub curved: crate::curved::CurvedElements,
     pub(crate) segments: Vec<Segment>,
     pub(crate) surfelements: Vec<Element2d>,
     pub(crate) volelements: Vec<Element>,
@@ -119,6 +121,7 @@ impl Mesh {
             geomtype: GeomType::NO_GEOM,
             points: Vec::new(),
             mlbetweennodes: Vec::new(),
+            curved: crate::curved::CurvedElements::new(),
             segments: Vec::new(),
             surfelements: Vec::new(),
             volelements: Vec::new(),

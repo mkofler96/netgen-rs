@@ -12,8 +12,6 @@
 //! - Malformed input is an error. Upstream stops reading at the first number
 //!   that does not parse and keeps what it has, or runs into undefined
 //!   behaviour for out-of-range numbers.
-//! - `curvedelements` sections are rejected until curved elements are
-//!   ported.
 //! - Writing computes the updated topology numbering (see
 //!   [`crate::topology`]) without storing it in the mesh, where upstream's
 //!   `Save` stores it. Call [`Mesh::update_topology`] to mirror that.
@@ -417,6 +415,33 @@ pub fn write(mesh: &Mesh, version: &str) -> String {
         }
     }
 
+    if mesh.curved.ishighorder {
+        // a TextOutArchive on the same stream: one value per line
+        let c = &mesh.curved;
+        o.s("curvedelements").endl();
+        for v in [&c.edgeorder, &c.faceorder, &c.edgecoeffsindex, &c.facecoeffsindex] {
+            o.i(v.len() as i64).s("\n");
+            for &x in v {
+                o.i(i64::from(x)).s("\n");
+            }
+        }
+        for v in [&c.edgecoeffs, &c.facecoeffs] {
+            o.i(v.len() as i64).s("\n");
+            for x in v {
+                for k in 0..3 {
+                    o.f(x[k]).s("\n");
+                }
+            }
+        }
+        o.i(c.edgeweight.len() as i64).s("\n");
+        for &x in &c.edgeweight {
+            o.f(x).s("\n");
+        }
+        o.i(i64::from(c.order)).s("\n");
+        o.s(if c.rational { "t" } else { "f" }).s("\n");
+        o.s(if c.ishighorder { "t" } else { "f" }).s("\n");
+    }
+
     o.endl().endl().s("endmesh").endl().endl();
     o.into_string()
 }
@@ -805,7 +830,30 @@ pub fn read(text: &str) -> Result<Mesh, ParseError> {
                 }
                 mesh.topology_numbering = TopologyNumbering { edges: std::mem::take(&mut topo_edges), faces };
             }
-            "curvedelements" => return Err(is.error("curved elements are not supported yet")),
+            "curvedelements" => {
+                let mut c = crate::curved::CurvedElements::new();
+                let ints = |is: &mut Istream| -> Result<Vec<i32>, ParseError> {
+                    let n = is.int()?;
+                    (0..n).map(|_| is.int()).collect()
+                };
+                c.edgeorder = ints(is)?;
+                c.faceorder = ints(is)?;
+                c.edgecoeffsindex = ints(is)?;
+                c.facecoeffsindex = ints(is)?;
+                let vecs = |is: &mut Istream| -> Result<Vec<netgen_gprim::Vec3>, ParseError> {
+                    let n = is.int()?;
+                    (0..n).map(|_| Ok(netgen_gprim::Vec3::new(is.double()?, is.double()?, is.double()?))).collect()
+                };
+                c.edgecoeffs = vecs(is)?;
+                c.facecoeffs = vecs(is)?;
+                let n = is.int()?;
+                c.edgeweight = (0..n).map(|_| is.double()).collect::<Result<_, _>>()?;
+                c.order = is.int()?;
+                let flag = |is: &mut Istream| is.word().is_some_and(|w| w == "t");
+                c.rational = flag(is);
+                c.ishighorder = flag(is);
+                mesh.curved = c;
+            }
             "endmesh" => break,
             _ => {}
         }
