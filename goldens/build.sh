@@ -90,3 +90,9 @@ dest="$repo/crates/geom2d/tests/data/vol"
 rm -rf "$dest" && mkdir -p "$dest"
 "$out/geom2d_golden" "$repo/crates/geom2d/tests/data/in2d" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
+
+build stl_golden
+dest="$repo/crates/stl/tests/data/vol"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/stl_golden" "$repo/crates/stl/tests/data/stl" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"

@@ -100,6 +100,50 @@ pub trait Meshing2Chart {
     /// The surface point of chart point `plainpoint`, updating `gi`
     /// (`TransformFromPlain`).
     fn transform_from_plain(&self, plainpoint: &Point2, gi: &mut PointGeomInfo, h: f64) -> Point3;
+
+    /// [`transform_from_plain`](Self::transform_from_plain) with upstream's
+    /// error flag: `true` if the point could not be mapped back.
+    fn try_transform_from_plain(&self, plainpoint: &Point2, gi: &mut PointGeomInfo, h: f64) -> (Point3, bool) {
+        (self.transform_from_plain(plainpoint, gi, h), false)
+    }
+
+    /// The mesh size at `p` given the size `gh` of the mesh size tree
+    /// (`CalcLocalH`).
+    fn calc_local_h(&self, _p: &Point3, gh: f64) -> f64 {
+        gh
+    }
+
+    /// Whether the inner end `endpoint` (1 or 2) of a line leaving the chart
+    /// lies on it (`IsLineVertexOnChart`).
+    fn is_line_vertex_on_chart(&self, _p1: &Point3, _p2: &Point3, _endpoint: usize, _gi: &PointGeomInfo) -> bool {
+        true
+    }
+
+    /// The boundary of the current chart in chart coordinates, its 3D
+    /// points, and lines between them (1-based) (`GetChartBoundary`).
+    fn chart_boundary(&self, _h: f64) -> (Vec<Point2>, Vec<Point3>, Vec<[usize; 2]>) {
+        (Vec::new(), Vec::new(), Vec::new())
+    }
+
+    /// Picks the geometry information valid in the current chart; `true`
+    /// if there is none (`ChooseChartPointGeomInfo`).
+    fn choose_chart_point_geom_info(&self, mpgi: &MultiPointGeomInfo, pgi: &mut PointGeomInfo) -> bool {
+        *pgi = mpgi.0.first().copied().unwrap_or_default();
+        false
+    }
+
+    /// Computes the geometry information of `p`; `true` on failure
+    /// (`ComputePointGeomInfo`).
+    fn compute_point_geom_info(&self, _p: &Point3, gi: &mut PointGeomInfo) -> bool {
+        gi.trignum = 1;
+        false
+    }
+
+    /// Whether a mesh point belongs to the current chart
+    /// (`BelongsToActiveChart`).
+    fn belongs_to_active_chart(&self, _p: &Point3, _gi: &PointGeomInfo) -> bool {
+        true
+    }
 }
 
 /// Upstream's base class chart: the plane tangent to the surface at the
@@ -701,7 +745,7 @@ impl<'g> Meshing2<'g> {
             let mut found = true;
             let his = dist(&p1, &p2);
             let pmid = center2(&p1, &p2);
-            let mut hshould = mesh.get_h(pmid, layer);
+            let mut hshould = self.chart.calc_local_h(&pmid, mesh.get_h(pmid, layer));
             if gh < hshould {
                 hshould = gh;
             }
@@ -745,10 +789,19 @@ impl<'g> Meshing2<'g> {
                 while i <= loc.lines.len() {
                     let z1 = plainzones[lpi(loc.lines[i - 1][0])];
                     let z2 = plainzones[lpi(loc.lines[i - 1][1])];
-                    if (z1 >= 0) != (z2 >= 0) {
-                        // IsLineVertexOnChart is always true for the base
-                        // class; morerisc is always false
-                        let innerp = if z1 >= 0 { 1 } else { 2 };
+                    let innerp = if z1 >= 0 { 1 } else { 2 };
+                    let on_chart = (z1 >= 0) != (z2 >= 0) && {
+                        let l = loc.lines[i - 1];
+                        let gi = *self.adfront.line_geom_info(loc.lindex[i - 1], innerp);
+                        self.chart.is_line_vertex_on_chart(&loc.points[lpi(l[0])], &loc.points[lpi(l[1])], innerp, &gi)
+                    };
+                    if (z1 >= 0) != (z2 >= 0) && !on_chart {
+                        // remove the line (DeleteElement swaps in the last one)
+                        loc.lines.swap_remove(i - 1);
+                        loc.lindex.swap_remove(i - 1);
+                        i -= 1;
+                    } else if (z1 >= 0) != (z2 >= 0) {
+                        // morerisc is always false
                         let pouti = loc.lines[i - 1][3 - innerp - 1];
                         let newpout = plainpoints[lpi(pouti)];
                         plainpoints.push(newpout);
@@ -760,8 +813,8 @@ impl<'g> Meshing2<'g> {
                         oldnp += 1;
                         loc.lines[i - 1][3 - innerp - 1] = LocalPointIndex::from_nr1(oldnp as i32);
                     } else if (z1 > 0 && z2 > 0 && z1 != z2) || (z1 < 0 && z2 < 0) {
-                        loc.lines.remove(i - 1);
-                        loc.lindex.remove(i - 1);
+                        loc.lines.swap_remove(i - 1);
+                        loc.lindex.swap_remove(i - 1);
                         i -= 1;
                     }
                     i += 1;
@@ -786,9 +839,25 @@ impl<'g> Meshing2<'g> {
                     }
                 }
 
-                // GetChartBoundary: no chart boundary for the base class
+                let (cbpoints, cbpoints3d, cblines) = self.chart.chart_boundary(h);
+                let np0 = plainpoints.len();
                 maxlegalpoint = loc.points.len();
                 maxlegalline = loc.lines.len();
+                if mp.checkchartboundary {
+                    for k in 0..cbpoints.len() {
+                        loc.pindex.push(Front2PointIndex::INVALID);
+                        plainpoints.push(cbpoints[k]);
+                        loc.points.push(cbpoints3d[k]);
+                        loc.geominfo.push(MultiPointGeomInfo::default());
+                        legalpoints.push(0);
+                    }
+                    for l in &cblines {
+                        loc.lines.push([
+                            LocalPointIndex::from_usize(l[0] + np0 - 1),
+                            LocalPointIndex::from_usize(l[1] + np0 - 1),
+                        ]);
+                    }
+                }
                 oldnl = loc.lines.len();
                 oldnp = plainpoints.len();
             }
@@ -829,8 +898,13 @@ impl<'g> Meshing2<'g> {
                 for i in oldnp..plainpoints.len() {
                     upgeominfo[i] = blgeominfo1;
                     let mut gi = upgeominfo[i];
-                    loc.points[i] = self.chart.transform_from_plain(&plainpoints[i], &mut gi, h);
+                    let (p, err) = self.chart.try_transform_from_plain(&plainpoints[i], &mut gi, h);
+                    loc.points[i] = p;
                     upgeominfo[i] = gi;
+                    if err {
+                        found = false;
+                        break;
+                    }
                 }
             }
 
@@ -871,12 +945,18 @@ impl<'g> Meshing2<'g> {
             }
 
             if found {
-                // ChooseChartPointGeomInfo: the first geometry information
                 for el in &locelements {
                     for j in 0..el.np() {
                         let pi = lpi(el[j]);
                         if pi < oldnp {
-                            upgeominfo[pi] = loc.geominfo[pi].0.first().copied().unwrap_or_default();
+                            let mut gi = upgeominfo[pi];
+                            if self.chart.choose_chart_point_geom_info(&loc.geominfo[pi], &mut gi) {
+                                // cannot select, compute a new one
+                                if self.chart.compute_point_geom_info(&loc.points[pi], &mut gi) {
+                                    found = false;
+                                }
+                            }
+                            upgeominfo[pi] = gi;
                         }
                     }
                 }
@@ -941,7 +1021,12 @@ impl<'g> Meshing2<'g> {
                         for jl in 1..=ntrig {
                             let (tp1, tp2, tp3) =
                                 if jl == 1 { (mp_(0), mp_(1), mp_(2)) } else { (mp_(0), mp_(2), mp_(3)) };
-                            // BelongsToActiveChart is always true for the base class
+                            let onchart = (0..el.np()).any(|k| {
+                                self.chart.belongs_to_active_chart(&mp_(k), &el.geominfo()[k])
+                            });
+                            if !onchart {
+                                continue;
+                            }
                             let e1: Vec3 = tp2 - tp1;
                             let e2: Vec3 = tp3 - tp1;
                             let mut n = e1.cross(&e2);
