@@ -124,6 +124,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "netgen-stl"
+version = "0.1.0"
+dependencies = [
+ "netgen-gprim",
+ "netgen-mesh",
+ "netgen-meshing",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

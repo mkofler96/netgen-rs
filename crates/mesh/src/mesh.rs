@@ -72,6 +72,11 @@ pub struct Mesh {
     pub(crate) volelements: Vec<Element>,
     /// Point elements, e.g. geometry vertices.
     pub pointelements: Vec<Element0d>,
+    /// Boundary segments of the surface mesh not yet covered by surface
+    /// elements, from [`Mesh::find_open_segments`] (`opensegments`).
+    pub opensegments: Vec<Segment>,
+    /// The face of each open segment (`opensegment_faces`).
+    pub opensegment_faces: Vec<i32>,
     volume_regions: Vec<VolumeRegion>,
     face_regions: Vec<FaceRegion>,
     edge_regions: Vec<EdgeRegion>,
@@ -126,6 +131,8 @@ impl Mesh {
             surfelements: Vec::new(),
             volelements: Vec::new(),
             pointelements: Vec::new(),
+            opensegments: Vec::new(),
+            opensegment_faces: Vec::new(),
             volume_regions: Vec::new(),
             face_regions: Vec::new(),
             edge_regions: Vec::new(),

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/solidcore-geom"]
+members = ["crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/stl", "crates/solidcore-geom"]
 # netgen-solidcore pulls in the solidcore kernel (a long first build)
-default-members = ["crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d"]
+default-members = ["crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/stl"]
 
 [workspace.package]
 edition = "2021"

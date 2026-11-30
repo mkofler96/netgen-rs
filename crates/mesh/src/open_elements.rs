@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::element::{Element2d, ElementType, PointType};
+use crate::element::{Element2d, ElementType, PointType, Segment};
 use crate::hashtable::ClosedHashTable;
 use crate::index::{FaceRegionIndex, PointIndex};
 use crate::mesh::Mesh;
@@ -607,5 +607,108 @@ impl Mesh {
                 }
             }
         }
+    }
+}
+
+impl Mesh {
+    /// The face of segment `s`, or -1 (`seg_fdi` of `FindOpenSegments`).
+    fn segment_face(&self, s: &Segment) -> i32 {
+        if self.has_edge_descriptor(s) {
+            if let Some(ed) = self.edge_descriptor(s.index()) {
+                if ed.index().is_valid() {
+                    return ed.index().nr1();
+                }
+            }
+        }
+        -1
+    }
+
+    /// Finds the segments of face `surfnr` (all faces for 0) that no
+    /// surface element covers, and the element edges not matched by another
+    /// element or a segment (`FindOpenSegments`): oriented so that the
+    /// missing element lies to their left, in hash table order, with the
+    /// geometry information of the element or segment they come from.
+    pub fn find_open_segments(&mut self, surfnr: i32) {
+        let size = 2 * (4 * self.surface_elements().len() + self.segments().len()) + 8;
+        let mut faceht: ClosedHashTable<([PointIndex; 2], i32), i32> = ClosedHashTable::new(size);
+        for (i, seg) in self.segments().iter().enumerate() {
+            let f = self.segment_face(seg);
+            if surfnr == 0 || f == surfnr {
+                // upstream prints an error for segments used twice
+                faceht.set(([seg[0], seg[1]], f), -(i as i32 + 1));
+            }
+        }
+        for (i, el) in self.surface_elements().iter().enumerate() {
+            if el.is_deleted() {
+                continue;
+            }
+            let f = el.index().nr1();
+            if surfnr == 0 || f == surfnr {
+                let np = el.np();
+                for j in 0..np {
+                    let (pi1, pi2) = (el[j], el[(j + 1) % np]);
+                    if faceht.contains(&([pi1, pi2], f)) {
+                        faceht.set(([pi1, pi2], f), 0);
+                    } else {
+                        faceht.set(([pi2, pi1], f), i as i32 + 1);
+                    }
+                }
+            }
+        }
+        let mut opensegments = Vec::new();
+        let mut faces = Vec::new();
+        for (key, data) in faceht.iter() {
+            if data == 0 {
+                continue;
+            }
+            let ([p0, p1], face) = key;
+            let mut seg = Segment::new(p0, p1);
+            if data > 0 {
+                let el = &self.surface_elements()[data as usize - 1];
+                for k in 0..el.np() {
+                    if seg[0] == el[k] {
+                        seg.epgeominfo_mut(0).gi = el.geominfo()[k];
+                    }
+                    if seg[1] == el[k] {
+                        seg.epgeominfo_mut(1).gi = el.geominfo()[k];
+                    }
+                }
+            } else {
+                let lseg = &self.segments()[(-data) as usize - 1];
+                seg.epgeominfo_mut(0).gi = lseg.epgeominfo(0).gi;
+                seg.epgeominfo_mut(1).gi = lseg.epgeominfo(1).gi;
+            }
+            opensegments.push(seg);
+            faces.push(face);
+        }
+        self.opensegments = opensegments;
+        self.opensegment_faces = faces;
+    }
+
+    /// Removes the surface elements touching an open segment, moving the
+    /// last element into each freed slot (`RemoveOneLayerSurfaceElements`).
+    pub fn remove_one_layer_surface_elements(&mut self) {
+        let np = self.points().len();
+        self.find_open_segments(0);
+        let mut frontpoints = vec![false; np];
+        for seg in &self.opensegments {
+            frontpoints[seg[0].idx().expect("invalid point")] = true;
+            frontpoints[seg[1].idx().expect("invalid point")] = true;
+        }
+        let remove: Vec<bool> = self
+            .surface_elements()
+            .iter()
+            .map(|el| el.pnums().iter().any(|p| p.idx().is_some_and(|k| frontpoints[k])))
+            .collect();
+        let mut i = self.surfelements.len();
+        while i >= 1 {
+            if remove[i - 1] || !self.surfelements[i - 1][0].is_valid() {
+                let last = self.surfelements.len() - 1;
+                self.surfelements.swap(i - 1, last);
+                self.surfelements.pop();
+            }
+            i -= 1;
+        }
+        self.rebuild_surface_element_lists();
     }
 }

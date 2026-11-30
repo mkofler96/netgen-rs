@@ -1021,9 +1021,8 @@ impl<'g> Meshing2<'g> {
                         for jl in 1..=ntrig {
                             let (tp1, tp2, tp3) =
                                 if jl == 1 { (mp_(0), mp_(1), mp_(2)) } else { (mp_(0), mp_(2), mp_(3)) };
-                            let onchart = (0..el.np()).any(|k| {
-                                self.chart.belongs_to_active_chart(&mp_(k), &el.geominfo()[k])
-                            });
+                            let onchart =
+                                (0..el.np()).any(|k| self.chart.belongs_to_active_chart(&mp_(k), &el.geominfo()[k]));
                             if !onchart {
                                 continue;
                             }
