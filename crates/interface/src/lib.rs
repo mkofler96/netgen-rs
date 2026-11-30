@@ -9,6 +9,7 @@ use std::path::Path;
 use netgen_mesh::cpp_io::Ostream;
 use netgen_mesh::Mesh;
 
+pub mod abaqus;
 pub mod gmsh;
 pub mod medit;
 pub mod writeuser;
@@ -48,6 +49,20 @@ pub struct WriteOptions {
     pub inverttrigs: bool,
 }
 
+/// A path as `ostream << filesystem::path` prints it: quoted, with `"`
+/// and `\\` escaped (`std::quoted`).
+pub fn quoted(path: &Path) -> String {
+    let mut s = String::from("\"");
+    for c in path.to_string_lossy().chars() {
+        if c == '"' || c == '\\' {
+            s.push('\\');
+        }
+        s.push(c);
+    }
+    s.push('"');
+    s
+}
+
 pub(crate) fn save(path: &Path, o: Ostream) -> Result<(), FormatError> {
     std::fs::write(path, o.into_string())?;
     Ok(())
@@ -59,6 +74,7 @@ pub type Writer = fn(&Mesh, &Path, &WriteOptions) -> Result<(), FormatError>;
 /// The writable formats: upstream's name, first extension and writer.
 pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
     vec![
+        ("Abaqus Format", ".mesh", abaqus::write_abaqus_format),
         ("EdgeElement Format", "*", writeuser::write_edge_element_format),
         ("Fepp Format", "*", writeuser::write_fepp_format),
         ("Gmsh Format", ".gmsh", gmsh::write_gmsh_format),

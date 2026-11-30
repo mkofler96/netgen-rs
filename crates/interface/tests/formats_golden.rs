@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use netgen_interface::{write_formats, WriteOptions};
+use netgen_interface::{quoted, write_formats, WriteOptions};
 use netgen_mesh::Mesh;
 
 fn data(f: &str) -> PathBuf {
@@ -92,7 +92,11 @@ fn formats_match_cpp() {
             }
             for f in gf {
                 let expected = std::fs::read(golden.join(&f)).expect("golden");
+                // the C++ generator writes relative to the output directory
                 let got = std::fs::read(dir.join(&f)).expect("output");
+                let got = String::from_utf8_lossy(&got)
+                    .replace(&quoted(&file), &quoted(Path::new(&format!("mesh{ext}"))))
+                    .into_bytes();
                 if expected != got {
                     let (e, g) = (String::from_utf8_lossy(&expected), String::from_utf8_lossy(&got));
                     failures.push(first_diff(&format!("{id}/{}", f.display()), &e, &g).unwrap_or(format!("{id}: bytes differ")));

@@ -43,9 +43,9 @@ int main(int argc, char **argv) {
   }
   static std::ostringstream sink;
   ngcore::testout = &sink;
-  fs::path out = argv[1];
+  fs::path out = fs::absolute(argv[1]);
   {
-    fs::path in = argv[2];
+    fs::path in = fs::absolute(argv[2]);
     std::string name = in.filename().string();
     name = name.substr(0, name.size() - 4);  // .vol
     for (auto &[key, e] : UserFormatRegister::getFormats()) {
@@ -56,8 +56,10 @@ int main(int argc, char **argv) {
       fs::create_directories(dir);
       std::string ext = e.extensions[0];
       if (ext == "*" || ext == ".*") ext = "";
+      // relative, as some formats print the file name
+      fs::current_path(dir);
       try {
-        (*e.write)(mesh, dir / ("mesh" + ext));
+        (*e.write)(mesh, "mesh" + ext);
       } catch (const std::exception &ex) {
         std::ofstream(dir / "error.txt") << ex.what() << "\n";
       }

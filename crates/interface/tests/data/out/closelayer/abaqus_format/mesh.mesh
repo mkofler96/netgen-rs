@@ -1,5 +1,5 @@
 *Heading
- "/Users/mkofler/netgen-rs/crates/interface/tests/data/out/closelayer/abaqus_format/mesh.mesh"
+ "mesh.mesh"
 *Node
 1, 0, 0, 0.45
 2, 0, 0, 0.5

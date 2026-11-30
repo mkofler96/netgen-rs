@@ -1,5 +1,5 @@
 (Nodes and Elements generated with NETGEN
- "/Users/mkofler/netgen-rs/crates/interface/tests/data/out/twobricks/tochnog_format/mesh.mesh")
+ "mesh.mesh")
 (Nodes)
 node  1 0.5 0 0
 node  2 1 0 0

@@ -1,5 +1,5 @@
 (Nodes and Elements generated with NETGEN
- "/Users/mkofler/netgen-rs/crates/interface/tests/data/out/closelayer/tochnog_format/mesh.mesh")
+ "mesh.mesh")
 (Nodes)
 node  1 0 0 0.45
 node  2 0 0 0.5
