@@ -13,6 +13,7 @@ pub mod genmesh;
 pub mod identify;
 pub mod meshsurf;
 pub mod parser;
+pub mod revolution;
 pub mod solid;
 pub mod specpoin;
 pub mod surface;

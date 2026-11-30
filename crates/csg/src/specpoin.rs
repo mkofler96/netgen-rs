@@ -7,6 +7,7 @@ use netgen_gprim::{dist, dist2, Inverse, Mat, Point3, PointTree3, Vec3, Vector};
 
 use crate::algprim::{Plane, Sphere};
 use crate::csgeom::CsGeometry;
+use crate::revolution::RevolutionFace;
 use crate::solid::Solid;
 use crate::surface::{InSolid, Surface};
 
@@ -276,7 +277,19 @@ impl<'a> SpecialPointCalculation<'a> {
                 }
                 return Ok(());
             }
-            // two revolution faces: not supported yet
+            if numprim == 2 {
+                let rev = |i: usize| self.surf(locsurf[i]).as_any().downcast_ref::<RevolutionFace>().cloned();
+                if let (Some(rev0), Some(rev1)) = (rev(0), rev(1)) {
+                    if let Some(pts) = compute_extremal_points_revolutions(&rev0, &rev1, size) {
+                        for p in pts {
+                            if b.bbox().contains(&p) {
+                                self.add_point(&p, layer);
+                            }
+                        }
+                        return Ok(());
+                    }
+                }
+            }
         }
 
         let mut possiblecrossp = numprim >= 3 && calccp;
@@ -1009,4 +1022,42 @@ fn compute_extremal_points_spheres(s1: &Sphere, s2: &Sphere) -> Vec<Point3> {
         return extremal_line_points(quad_a, quad_b, &quad_c, sol, t);
     }
     Vec::new()
+}
+
+/// `ComputeExtremalPoints (RevolutionFace*, RevolutionFace*)`: the
+/// extremal points of the circle where two faces of one revolution meet;
+/// `None` if they are not adjacent faces of one revolution.
+fn compute_extremal_points_revolutions(rev1: &RevolutionFace, rev2: &RevolutionFace, size: f64) -> Option<Vec<Point3>> {
+    if dist2(&rev1.p0(), &rev2.p0()) > 1e-20 * sqr(size) {
+        return None;
+    }
+    if (rev1.axis() - rev2.axis()).length2() > 1e-16 {
+        return None;
+    }
+    let p1s = rev1.spline().start_pi().p;
+    let p1e = rev1.spline().end_pi().p;
+    let p2s = rev2.spline().start_pi().p;
+    let p2e = rev2.spline().end_pi().p;
+    let p2d = if dist2(&p1s, &p2e) < 1e-20 * sqr(size) {
+        p1s
+    } else if dist2(&p1e, &p2s) < 1e-20 * sqr(size) {
+        p1e
+    } else {
+        return None;
+    };
+    let center = rev1.p0() + p2d[0] * rev1.axis();
+    let n = rev1.axis();
+    let mut pts = Vec::new();
+    for i in 0..3 {
+        let lam1 = -n[i] / n.length2();
+        let mut ei = Vec3::new(0., 0., 0.);
+        ei[i] = 1.0;
+        let fac = 1. - sqr(n[i]) / n.length2();
+        if fac > 1e-10 {
+            let lam2 = 1. / (2. * p2d[1]) * fac.sqrt();
+            pts.push(center - 1.0 / (2. * lam2) * (ei + lam1 * n));
+            pts.push(center + 1.0 / (2. * lam2) * (ei + lam1 * n));
+        }
+    }
+    Some(pts)
 }

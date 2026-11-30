@@ -2,12 +2,14 @@
 
 use std::rc::Rc;
 
-use netgen_gprim::{BBox, Point3, Transformation, Vec3};
+use netgen_gprim::spline::{CircleSeg, GeomPoint2, SplineSeg, SplineSeg3};
+use netgen_gprim::{BBox, Point2, Point3, Transformation, Vec3};
 
 use crate::algprim::{Cone, Cylinder, Ellipsoid, EllipticCone, EllipticCylinder, Plane, Sphere, Torus};
 use crate::brick::Brick;
 use crate::csgeom::{BcModification, CsGeometry, Flags, SingularEdgeSpec, SingularFaceSpec, SingularPointSpec};
 use crate::identify::Identification;
+use crate::revolution::Revolution;
 use crate::solid::{Solid, SolidOp};
 use crate::surface::Primitive;
 
@@ -481,7 +483,21 @@ impl Parser<'_> {
                         }
                         Ok(hsol)
                     }
-                    Prim::Polyhedron | Prim::Revolution | Prim::Extrusion | Prim::Tube | Prim::Gencyl => {
+                    Prim::Revolution => {
+                        self.expect(b'(')?;
+                        let p0 = self.scan.parse_point()?;
+                        self.expect(b';')?;
+                        let p1 = self.scan.parse_point()?;
+                        self.expect(b';')?;
+                        let spline = self.scan.string_value.clone();
+                        self.scan.read_next();
+                        self.expect(b')')?;
+                        let Some(spl) = self.geom.spline_curve2d(&spline) else {
+                            return self.scan.error(&format!("2D Spline curve not found: {spline}"));
+                        };
+                        Ok(self.add(Box::new(Revolution::new(p0, p1, &spl))))
+                    }
+                    Prim::Polyhedron | Prim::Extrusion | Prim::Tube | Prim::Gencyl => {
                         let name = self.scan.string_value.clone();
                         self.scan.error(&format!("primitive {name} not supported yet"))
                     }
@@ -530,6 +546,48 @@ impl Parser<'_> {
             sol = Solid::new(SolidOp::Union(sol, sol2));
         }
         Ok(sol)
+    }
+
+    /// `LoadSpline<2>`
+    fn load_spline2d(&mut self) -> PResult<Vec<SplineSeg>> {
+        let nump = self.scan.parse_int()?;
+        self.expect(b';')?;
+        let mut geompoints = Vec::new();
+        for _ in 0..nump {
+            let x = self.scan.parse_number()?;
+            self.expect(b',')?;
+            let y = self.scan.parse_number()?;
+            self.expect(b';')?;
+            geompoints.push(GeomPoint2::new(Point2::new(x, y), 1.0, 0.0));
+        }
+        let numseg = self.scan.parse_int()?;
+        let mut splines = Vec::new();
+        for _ in 0..numseg {
+            self.expect(b';')?;
+            let pnums = self.scan.parse_int()?;
+            self.expect(b',')?;
+            let gp = |i: i32| geompoints[(i - 1) as usize].clone();
+            if pnums == 2 {
+                let pnum1 = self.scan.parse_int()?;
+                self.expect(b',')?;
+                let pnum2 = self.scan.parse_int()?;
+                splines.push(SplineSeg::line(gp(pnum1), gp(pnum2)));
+            } else if pnums == 3 || pnums == 4 {
+                let pnum1 = self.scan.parse_int()?;
+                self.expect(b',')?;
+                let pnum2 = self.scan.parse_int()?;
+                self.expect(b',')?;
+                let pnum3 = self.scan.parse_int()?;
+                if pnums == 3 {
+                    splines.push(SplineSeg::Spline3(SplineSeg3::new(gp(pnum1), gp(pnum2), gp(pnum3))));
+                } else {
+                    splines.push(SplineSeg::Circle(CircleSeg::new(gp(pnum1), gp(pnum2), gp(pnum3))));
+                }
+            } else {
+                return self.scan.error("spline segments have 2, 3 or 4 points");
+            }
+        }
+        Ok(splines)
     }
 
     /// `ParseFlags`
@@ -783,8 +841,21 @@ impl Parser<'_> {
                 self.expect(b';')?;
                 self.geom.set_bounding_box(BBox::new(p1, p2));
             }
-            Tok::Curve2d | Tok::Curve3d => {
-                return self.scan.error("spline curves not supported yet");
+            Tok::Curve2d => {
+                self.scan.read_next();
+                if self.scan.token != Tok::Str {
+                    return self.scan.error("name identifier expected");
+                }
+                let curvename = self.name();
+                self.expect(b'=')?;
+                self.expect(b'(')?;
+                let spl = self.load_spline2d()?;
+                self.expect(b')')?;
+                self.expect(b';')?;
+                self.geom.set_spline_curve2d(&curvename, spl);
+            }
+            Tok::Curve3d => {
+                return self.scan.error("3D spline curves not supported yet");
             }
             Tok::BoundaryCondition | Tok::BoundaryConditionName => {
                 let named = self.scan.token == Tok::BoundaryConditionName;

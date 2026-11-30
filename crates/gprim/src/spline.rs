@@ -555,3 +555,181 @@ impl SplineSeg {
         }
     }
 }
+
+/// Solves `a x = f` for a dense square matrix by Gaussian elimination
+/// without pivoting (`DenseMatrix::Solve`).
+fn dense_solve<const N: usize>(mut a: [[f64; N]; N], f: [f64; N]) -> [f64; N] {
+    let mut sol = f;
+    for i in 0..N {
+        for j in i + 1..N {
+            let q = a[j][i] / a[i][i];
+            if q != 0.0 {
+                for k in i + 1..N {
+                    a[j][k] -= q * a[i][k];
+                }
+                sol[j] -= q * sol[i];
+            }
+        }
+    }
+    for i in (0..N).rev() {
+        let mut q = sol[i];
+        for j in i + 1..N {
+            q -= a[i][j] * sol[j];
+        }
+        sol[i] = q / a[i][i];
+    }
+    sol
+}
+
+impl SplineSeg3 {
+    /// The implicit conic through the curve, in coordinates relative to
+    /// `pref` (`GetCoeff (u)` / `GetCoeff (u, pref)`), as a least squares
+    /// fit through five points with `u(0) = 1`, signed so that the
+    /// gradient points to the right of the curve.
+    fn coeff_impl(&self, pref: Option<Point2>) -> [f64; 6] {
+        let mut a = [[0.0; 6]; 6];
+        let mut t = 0.0;
+        for row in a.iter_mut().take(5) {
+            let q = self.point(t);
+            let p = match pref {
+                Some(r) => q - r,
+                None => q.to_vector(),
+            };
+            *row = [p[0] * p[0], p[1] * p[1], p[0] * p[1], p[0], p[1], 1.0];
+            t += 0.25;
+        }
+        a[5][0] = 1.0;
+        let mut ata = [[0.0; 6]; 6];
+        for i in 0..6 {
+            for j in 0..6 {
+                let mut sum = 0.0;
+                for row in &a {
+                    sum += row[i] * row[j];
+                }
+                ata[i][j] = sum;
+            }
+        }
+        let mut u = [0.0; 6];
+        u[5] = 1.0;
+        let mut f = [0.0; 6];
+        for (i, row) in a.iter().enumerate() {
+            let val = u[i];
+            for j in 0..6 {
+                f[j] += val * row[j];
+            }
+        }
+        let mut u = dense_solve(ata, f);
+        let ht = self.tangent(0.0);
+        let tang = Vec2::new(ht[0], ht[1]);
+        let (gradx, grady) = match pref {
+            Some(_) => (u[3], u[4]),
+            None => {
+                let p0 = self.point(0.0);
+                (2. * u[0] * p0[0] + u[2] * p0[1] + u[3], 2. * u[1] * p0[1] + u[2] * p0[0] + u[4])
+            }
+        };
+        let gradn = Vec2::new(grady, -gradx);
+        if tang * gradn < 0.0 {
+            for x in &mut u {
+                *x *= -1.0;
+            }
+        }
+        u
+    }
+
+    /// Intersections with the line `a x + b y + c = 0`, with parameters
+    /// in `[-eps, 1 + eps]` (`LineIntersections`).
+    pub fn line_intersections(&self, a: f64, b: f64, c: f64, eps: f64) -> Vec<Point2> {
+        let mut points = Vec::new();
+        let (p1, p2, p3, weight) = (self.p1.p, self.p2.p, self.p3.p, self.weight);
+        let c1 =
+            a * p1[0] - weight * a * p2[0] + a * p3[0] + b * p1[1] - weight * b * p2[1] + b * p3[1] + (2. - weight) * c;
+        let c2 = -2. * a * p1[0] + weight * a * p2[0] - 2. * b * p1[1] + weight * b * p2[1] + (weight - 2.) * c;
+        let c3 = a * p1[0] + b * p1[1] + c;
+        let mut push = |t: f64| {
+            if t > -eps && t < 1. + eps {
+                points.push(self.point(t));
+            }
+        };
+        if c1.abs() < 1e-20 {
+            if c2.abs() < 1e-20 {
+                return points;
+            }
+            push(-c3 / c2);
+            return points;
+        }
+        let discr = c2 * c2 - 4. * c1 * c3;
+        if discr < 0.0 {
+            return points;
+        }
+        if (discr / (c1 * c1)).abs() < 1e-14 {
+            push(-0.5 * c2 / c1);
+            return points;
+        }
+        push((-c2 + discr.sqrt()) / (2. * c1));
+        push((-c2 - discr.sqrt()) / (2. * c1));
+        points
+    }
+}
+
+impl SplineSeg {
+    /// The implicit curve `u0 x^2 + u1 y^2 + u2 xy + u3 x + u4 y + u5`
+    /// (`GetCoeff`), for lines and rational splines.
+    pub fn coeff(&self) -> [f64; 6] {
+        self.coeff_rel(None)
+    }
+
+    /// [`coeff`](Self::coeff) in coordinates relative to `pref`
+    /// (`GetCoeff (coeffs, p0)`).
+    pub fn coeff_shifted(&self, pref: Point2) -> [f64; 6] {
+        self.coeff_rel(Some(pref))
+    }
+
+    fn coeff_rel(&self, pref: Option<Point2>) -> [f64; 6] {
+        match self {
+            Self::Line { p1, p2 } => {
+                let dx = p2.p[0] - p1.p[0];
+                let dy = p2.p[1] - p1.p[1];
+                let r = pref.unwrap_or_default();
+                let c5 = match pref {
+                    Some(_) => -dx * (p1.p[1] - r[1]) + dy * (p1.p[0] - r[0]),
+                    None => -dx * p1.p[1] + dy * p1.p[0],
+                };
+                [0., 0., 0., -dy, dx, c5]
+            }
+            Self::Spline3(s) => s.coeff_impl(pref),
+            _ => [0.0; 6],
+        }
+    }
+
+    /// Intersections with the line `a x + b y + c = 0`
+    /// (`LineIntersections`), for lines and rational splines.
+    pub fn line_intersections(&self, a: f64, b: f64, c: f64, eps: f64) -> Vec<Point2> {
+        match self {
+            Self::Line { p1, p2 } => {
+                let (p1, p2) = (p1.p, p2.p);
+                let denom = -a * p2[0] + a * p1[0] - b * p2[1] + b * p1[1];
+                if denom.abs() < 1e-20 {
+                    return Vec::new();
+                }
+                let t = (a * p1[0] + b * p1[1] + c) / denom;
+                if t > -eps && t < 1. + eps {
+                    vec![self.point(t)]
+                } else {
+                    Vec::new()
+                }
+            }
+            Self::Spline3(s) => s.line_intersections(a, b, c, eps),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Is `p` within `eps` of the control polygon's hull (`InConvexHull`)?
+    pub fn in_convex_hull(&self, p: &Point2, eps: f64) -> bool {
+        match self {
+            Self::Line { p1, p2 } => crate::geomtest3d::min_dist_lp2_2d(&p1.p, &p2.p, p) < eps * eps,
+            Self::Spline3(s) => crate::geomtest3d::min_dist_tp2_2d(&s.p1.p, &s.p2.p, &s.p3.p, p) < eps * eps,
+            _ => false,
+        }
+    }
+}

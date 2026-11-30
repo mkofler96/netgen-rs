@@ -202,6 +202,8 @@ pub struct CsGeometry {
     pub singpoints: Vec<SingularPointSpec>,
     /// Boundary condition changes.
     pub bcmodifications: Vec<BcModification>,
+    /// Named 2D spline curves (`splinecurves2d`).
+    pub splinecurves2d: Vec<(String, std::rc::Rc<Vec<netgen_gprim::spline::SplineSeg>>)>,
     cntsurfs: usize,
 }
 
@@ -232,8 +234,24 @@ impl CsGeometry {
             singedges: Vec::new(),
             singpoints: Vec::new(),
             bcmodifications: Vec::new(),
+            splinecurves2d: Vec::new(),
             cntsurfs: 0,
         }
+    }
+
+    /// Defines a named 2D spline curve (`SetSplineCurve`).
+    pub fn set_spline_curve2d(&mut self, name: &str, spl: Vec<netgen_gprim::spline::SplineSeg>) {
+        let spl = std::rc::Rc::new(spl);
+        if let Some(e) = self.splinecurves2d.iter_mut().find(|(n, _)| n == name) {
+            e.1 = spl;
+        } else {
+            self.splinecurves2d.push((name.to_owned(), spl));
+        }
+    }
+
+    /// The 2D spline curve named `name` (`GetSplineCurve2d`).
+    pub fn spline_curve2d(&self, name: &str) -> Option<std::rc::Rc<Vec<netgen_gprim::spline::SplineSeg>>> {
+        self.splinecurves2d.iter().find(|(n, _)| n == name).map(|(_, s)| s.clone())
     }
 
     /// The primitives as a slice.
