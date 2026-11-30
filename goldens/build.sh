@@ -104,3 +104,19 @@ rm -rf "$dest" && mkdir -p "$dest"
 # manyholes' surface and volume meshes are 11 MB; keep its early stages only
 rm -f "$dest/manyholes.surf.vol" "$dest/manyholes.vol"
 echo "wrote $dest (netgen $rev)"
+
+build interface_golden
+dest="$repo/crates/interface/tests/data/out"
+rm -rf "$dest" && mkdir -p "$dest"
+# one process per mesh and format: some upstream writers crash on some
+# meshes (those pairs are left out); run from a scratch directory, as some
+# writers leave files in the working directory
+work="$(mktemp -d)"
+for m in "$repo"/crates/interface/tests/data/vol/*.vol; do
+  for f in $("$out/interface_golden" list); do
+    (cd "$work" && "$out/interface_golden" "$dest" "$m" "$f" > /dev/null 2>&1) ||
+      { echo "crash: $(basename "$m") $f"; rm -rf "$dest/$(basename "$m" .vol)/$f"; }
+  done
+done
+rm -rf "$work"
+echo "wrote $dest (netgen $rev)"
