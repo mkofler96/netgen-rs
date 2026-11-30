@@ -9,6 +9,8 @@ use std::path::Path;
 use netgen_mesh::cpp_io::Ostream;
 use netgen_mesh::Mesh;
 
+pub mod gmsh;
+pub mod medit;
 pub mod writeuser;
 
 /// An error of writing or reading a mesh file.
@@ -59,6 +61,9 @@ pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
     vec![
         ("EdgeElement Format", "*", writeuser::write_edge_element_format),
         ("Fepp Format", "*", writeuser::write_fepp_format),
+        ("Gmsh Format", ".gmsh", gmsh::write_gmsh_format),
+        ("Gmsh2 Format", ".gmsh2", gmsh::write_gmsh2_format),
+        ("Medit Format", ".mesh", medit::write_medit_format),
         ("Neutral Format", ".mesh", writeuser::write_neutral_format),
         ("STL Extended Format", ".stl", writeuser::write_stl_ext_format),
         ("STL Format", ".stl", writeuser::write_stl_format),
