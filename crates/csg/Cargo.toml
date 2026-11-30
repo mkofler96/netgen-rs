@@ -1,0 +1,15 @@
+[package]
+name = "netgen-csg"
+description = "Constructive solid geometry of netgen (port of libsrc/csg)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+netgen-gprim = { path = "../gprim" }
+netgen-mesh = { path = "../mesh" }
+netgen-meshing = { path = "../meshing" }
+
+[lints]
+workspace = true

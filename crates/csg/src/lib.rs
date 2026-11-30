@@ -1,0 +1,14 @@
+//! Constructive solid geometry (`libsrc/csg`): solids built from
+//! half-space primitives (planes, spheres, cylinders, cones, ellipsoids,
+//! tori, bricks) by intersection, union and complement, read from `.geo`
+//! files, and meshed: special points are found by box subdivision, edges
+//! traced between them, surfaces meshed in tangent planes, and the volume
+//! meshed.
+
+pub mod algprim;
+pub mod brick;
+pub mod csgeom;
+pub mod parser;
+pub mod solid;
+pub mod specpoin;
+pub mod surface;

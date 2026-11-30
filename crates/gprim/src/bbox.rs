@@ -217,6 +217,12 @@ impl<const D: usize> BoxSphere<D> {
         sub
     }
 
+    /// Enlarges the box by `dist` in every direction without updating the
+    /// cached center and sizes (`Box::Increase` on a `BoxSphere`).
+    pub fn increase(&mut self, dist: f64) {
+        self.bbox.increase(dist);
+    }
+
     /// Recomputes center, diameter and inner size (`CalcDiamCenter`).
     pub fn calc_diam_center(&mut self) {
         let (pmin, pmax) = (&self.bbox.pmin, &self.bbox.pmax);
