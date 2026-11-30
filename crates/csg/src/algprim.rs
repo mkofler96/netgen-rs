@@ -196,6 +196,9 @@ impl Plane {
 
 impl Surface for Plane {
     surface_common!();
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        Some(("plane", vec![self.p[0], self.p[1], self.p[2], self.n[0], self.n[1], self.n[2]]))
+    }
     fn is_quadratic(&self) -> bool {
         true
     }
@@ -321,6 +324,9 @@ impl Sphere {
 
 impl Surface for Sphere {
     surface_common!();
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        Some(("sphere", vec![self.c[0], self.c[1], self.c[2], self.r]))
+    }
     fn is_quadratic(&self) -> bool {
         true
     }
@@ -497,6 +503,9 @@ impl Cylinder {
 
 impl Surface for Cylinder {
     surface_common!();
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        Some(("cylinder", vec![self.a[0], self.a[1], self.a[2], self.b[0], self.b[1], self.b[2], self.r]))
+    }
     quadric_fns!();
     fn hesse_norm(&self) -> f64 {
         2. / self.r
@@ -645,6 +654,14 @@ impl EllipticCylinder {
 
 impl Surface for EllipticCylinder {
     surface_common!();
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        Some((
+            "ellipticcylinder",
+            vec![
+                self.a[0], self.a[1], self.a[2], self.vl[0], self.vl[1], self.vl[2], self.vs[0], self.vs[1], self.vs[2],
+            ],
+        ))
+    }
     quadric_fns!();
     fn hesse_norm(&self) -> f64 {
         1.0 / min2(self.vs.length2(), self.vl.length2())
@@ -742,6 +759,15 @@ impl Ellipsoid {
 
 impl Surface for Ellipsoid {
     surface_common!();
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        Some((
+            "ellipsoid",
+            vec![
+                self.a[0], self.a[1], self.a[2], self.v1[0], self.v1[1], self.v1[2], self.v2[0], self.v2[1],
+                self.v2[2], self.v3[0], self.v3[1], self.v3[2],
+            ],
+        ))
+    }
     quadric_fns!();
     fn hesse_norm(&self) -> f64 {
         1.0 / (self.rmin * self.rmin)
@@ -849,6 +875,9 @@ impl Cone {
 
 impl Surface for Cone {
     surface_common!();
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        Some(("cone", vec![self.a[0], self.a[1], self.a[2], self.b[0], self.b[1], self.b[2], self.ra, self.rb]))
+    }
     quadric_fns!();
     fn hesse_norm(&self) -> f64 {
         2. / self.minr
@@ -955,6 +984,15 @@ impl EllipticCone {
 
 impl Surface for EllipticCone {
     surface_common!();
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        Some((
+            "ellipticcone",
+            vec![
+                self.a[0], self.a[1], self.a[2], self.vl[0], self.vl[1], self.vl[2], self.vs[0], self.vs[1],
+                self.vs[2], self.h, self.vlr,
+            ],
+        ))
+    }
     quadric_fns!();
     fn hesse_norm(&self) -> f64 {
         1.0 / min2(self.vs.length2(), self.vl.length2())
@@ -1011,6 +1049,9 @@ impl Torus {
 
 impl Surface for Torus {
     surface_common!();
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        Some(("torus", vec![self.c[0], self.c[1], self.c[2], self.n[0], self.n[1], self.n[2], self.big_r, self.r]))
+    }
     fn calc_function_value(&self, p: &Point3) -> f64 {
         let v1 = *p - self.c;
         let abs2 = v1.length2();

@@ -153,6 +153,26 @@ impl Mesh {
         }
     }
 
+    /// Removes points, elements, face and edge descriptors and
+    /// identifications; keeps mesh sizes, domains and point elements
+    /// (`DeleteMesh`).
+    pub fn delete_mesh(&mut self) {
+        self.points.clear();
+        self.segments.clear();
+        self.surfelements.clear();
+        self.volelements.clear();
+        self.lockedpoints.clear();
+        self.boundaryedges = None;
+        self.segmentht.clear();
+        self.surfelementht.clear();
+        self.openelements.clear();
+        self.face_regions.clear();
+        self.edge_regions.clear();
+        self.ident = Identifications::new();
+        self.topology_numbering = TopologyNumbering::default();
+        self.curved = crate::curved::CurvedElements::new();
+    }
+
     /// Spatial dimension: 3 for volume meshes, 2 for planar meshes
     /// (`GetDimension`).
     pub fn dimension(&self) -> i32 {

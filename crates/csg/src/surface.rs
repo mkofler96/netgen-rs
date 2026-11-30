@@ -62,6 +62,11 @@ pub trait Surface: Any {
     fn data_mut(&mut self) -> &mut SurfaceData;
     /// For downcasts in [`Surface::is_identic`].
     fn as_any(&self) -> &dyn Any;
+    /// Class name and coefficients of a one-surface primitive
+    /// (`OneSurfacePrimitive::GetPrimitiveData`).
+    fn primitive_data(&self) -> Option<(&'static str, Vec<f64>)> {
+        None
+    }
     /// Is the surface a `QuadraticSurface`?
     fn is_quadratic(&self) -> bool {
         false

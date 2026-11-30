@@ -8,6 +8,8 @@
 pub mod algprim;
 pub mod brick;
 pub mod csgeom;
+pub mod edgeflw;
+pub mod genmesh;
 pub mod parser;
 pub mod solid;
 pub mod specpoin;

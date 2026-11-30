@@ -131,6 +131,12 @@ impl Mesh {
 /// Writes `mesh` in `.vol` format with `version` in the header line
 /// (`Mesh::Save(ostream&)`).
 pub fn write(mesh: &Mesh, version: &str) -> String {
+    write_with(mesh, version, |_| {})
+}
+
+/// Like [`write`], then `geometry` appends to the stream in its final
+/// state, the way upstream's `geometry->SaveToMeshFile` does.
+pub fn write_with(mesh: &Mesh, version: &str, geometry: impl FnOnce(&mut Ostream)) -> String {
     let mut o = Ostream::default();
     let fds = mesh.face_descriptors();
     let fd_of = |i: FaceRegionIndex| mesh.face_descriptor(i);
@@ -443,6 +449,7 @@ pub fn write(mesh: &Mesh, version: &str) -> String {
     }
 
     o.endl().endl().s("endmesh").endl().endl();
+    geometry(&mut o);
     o.into_string()
 }
 
