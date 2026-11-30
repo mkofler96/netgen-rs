@@ -1,0 +1,111 @@
+// Golden-data generator for CSG geometries (crates/csg).
+//
+// Parses .geo files with ParseCSG (and FindIdenticSurfaces, like netgen's
+// loader) and meshes them with CSGeometry::GenerateMesh up to each stage:
+// <case>.points.vol after the special points, <case>.edges.vol after the
+// edges, <case>.surf.vol after the surfaces, <case>.vol the volume mesh.
+// <case>.specpoints.txt lists the analysed special points. <case>.txt holds
+// the error if meshing threw. Linked against netgen's object files.
+
+#include <mystdlib.h>
+#include <meshing.hpp>
+#include <csg/csg.hpp>
+
+#include <cstdio>
+#include <fstream>
+#include <sstream>
+#include <string>
+
+namespace netgen {
+extern CSGeometry *ParseCSG(istream &istr, CSGeometry *instance);
+extern DLL_HEADER Array<SpecialPoint> global_specpoints;
+}  // namespace netgen
+
+using namespace netgen;
+
+static std::string indir, outdir;
+
+static void WriteFile(const std::string &name, const std::string &text) {
+  std::ofstream f(outdir + "/" + name, std::ios::binary);
+  f << text;
+}
+
+static shared_ptr<CSGeometry> LoadGeo(const std::string &file) {
+  std::ifstream ist(indir + "/" + file + ".geo");
+  auto geo = shared_ptr<CSGeometry>(ParseCSG(ist, nullptr));
+  geo->FindIdenticSurfaces(1e-8 * geo->MaxSize());
+  return geo;
+}
+
+static void Run(const std::string &name, const std::string &file, double maxh) {
+  struct Stage {
+    int end;
+    const char *suffix;
+  };
+  for (auto st : {Stage{MESHCONST_ANALYSE, ".points.vol"}, Stage{MESHCONST_MESHEDGES, ".edges.vol"},
+                  Stage{MESHCONST_OPTSURFACE, ".surf.vol"}, Stage{MESHCONST_OPTVOLUME, ".vol"}}) {
+    auto geo = LoadGeo(file);
+    auto mesh = make_shared<Mesh>();
+    mesh->SetGeometry(geo);
+    MeshingParameters mp;
+    mp.maxh = maxh;
+    mp.perfstepsend = st.end;
+    mp.parallel_meshing = false;
+    try {
+      geo->GenerateMesh(mesh, mp);
+      std::ostringstream os;
+      mesh->Save(os);
+      WriteFile(name + st.suffix, os.str());
+      std::printf("%s%s: %d points, %d segments, %d surface elements, %d volume elements\n", name.c_str(), st.suffix,
+                  int(mesh->GetNP()), int(mesh->GetNSeg()), int(mesh->GetNSE()), int(mesh->GetNE()));
+    } catch (const std::exception &e) {
+      WriteFile(name + st.suffix + ".txt", std::string(e.what()) + "\n");
+      std::printf("%s%s: error %s\n", name.c_str(), st.suffix, e.what());
+    }
+    if (st.end == MESHCONST_ANALYSE) {
+      std::ostringstream os;
+      char buf[512];
+      for (auto &sp : global_specpoints) {
+        std::snprintf(buf, sizeof(buf), "%.17g %.17g %.17g  v %.17g %.17g %.17g  l %d u %d s %d %d o %d %d\n",
+                      sp.p(0), sp.p(1), sp.p(2), sp.v(0), sp.v(1), sp.v(2), sp.layer, int(sp.unconditional), sp.s1,
+                      sp.s2, sp.s1_orig, sp.s2_orig);
+        os << buf;
+      }
+      WriteFile(name + ".specpoints.txt", os.str());
+    }
+  }
+}
+
+int main(int argc, char **argv) {
+  if (argc != 3) {
+    std::fprintf(stderr, "usage: %s <input directory> <output directory>\n", argv[0]);
+    return 1;
+  }
+  indir = argv[1];
+  outdir = argv[2];
+  static std::ostringstream sink;
+  ngcore::testout = &sink;
+
+  Run("cube", "cube", 0.3);
+  Run("sphere", "sphere", 1e10);
+  Run("cylinder", "cylinder", 1e10);
+  Run("cone", "cone", 1e10);
+  Run("torus", "torus", 1e10);
+  Run("ellipsoid", "ellipsoid", 1e10);
+  Run("cubemcyl", "cubemcyl", 1e10);
+  Run("sphereincube", "sphereincube", 1e10);
+  Run("cubemsphere", "cubemsphere", 1e10);
+  Run("twocubes", "twocubes", 1e10);
+  Run("boxcyl", "boxcyl", 1e10);
+  Run("matrix", "matrix", 1e10);
+  Run("lshape3d", "lshape3d", 1e10);
+  Run("ortho", "ortho", 1e10);
+  Run("period", "period", 1e10);
+  Run("shaft", "shaft", 1e10);
+  Run("cubeandspheres", "cubeandspheres", 1e10);
+  Run("trafo", "trafo", 1e10);
+  Run("ellipticcone", "ellipticcone", 1e10);
+  Run("ellipticcyl", "ellipticcyl", 1e10);
+  Run("fichera", "fichera", 1e10);
+  return 0;
+}

@@ -96,3 +96,9 @@ dest="$repo/crates/stl/tests/data/vol"
 rm -rf "$dest" && mkdir -p "$dest"
 "$out/stl_golden" "$repo/crates/stl/tests/data/stl" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
+
+build csg_golden
+dest="$repo/crates/csg/tests/data/vol"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/csg_golden" "$repo/crates/csg/tests/data/geo" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"
