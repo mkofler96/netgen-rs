@@ -13,7 +13,7 @@ use std::fmt;
 use netgen_gprim::geomtest3d::intersect_triangle_triangle;
 use netgen_gprim::{BBox, BoxTree};
 use netgen_mesh::identifications::IdType;
-use netgen_mesh::{ElementIndex, Mesh, PointIndex, SurfaceElementIndex, VolumeRegionIndex};
+use netgen_mesh::{Element, Element2d, ElementIndex, Mesh, PointIndex, SurfaceElementIndex, VolumeRegionIndex};
 
 use crate::improve3::{MeshOptimize3d, OptimizeGoal};
 use crate::meshing3::{Meshing3, Meshing3Result};
@@ -486,18 +486,87 @@ fn mesh_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters) -> Resu
 }
 
 /// The per-domain part of `MeshVolume`.
-fn mesh_one_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters) -> Result<(), MeshingError> {
+fn mesh_one_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters, occ: bool) -> Result<(), MeshingError> {
     if mp.checkoverlappingboundary && check_overlapping_boundary(mesh) {
         return Err(MeshingError("Stop meshing since boundary mesh is overlapping".into()));
     }
+    if occ {
+        fill_close_surface(mesh, domain);
+    }
     close_open_quads(mesh, domain, mp)?;
     mesh_domain(mesh, domain, mp)
+}
+
+/// Fills the gap between close surfaces with prisms (hexes for quads)
+/// (`FillCloseSurface`): every open element of the domain whose points are
+/// all identified as close surfaces gets the element spanned with its
+/// image, if that is not degenerate and lies inside the domain.
+fn fill_close_surface(mesh: &mut Mesh, domain: i32) {
+    let nmax = mesh.identifications().max_nr();
+    if !(1..=nmax).any(|i| mesh.identifications().typ(i) == IdType::CLOSESURFACES) {
+        return;
+    }
+    let mut hex_faces: std::collections::BTreeSet<[PointIndex; 3]> = std::collections::BTreeSet::new();
+    for identnr in 1..=nmax {
+        if mesh.identifications().typ(identnr) != IdType::CLOSESURFACES {
+            continue;
+        }
+        let map = mesh.identifications().map(identnr, mesh.points().len(), false);
+        mesh.find_open_elements(domain);
+        let open: Vec<Element2d> = mesh.open_elements().to_vec();
+        for sel in &open {
+            // a quad already closed by a hex (identifications in two
+            // directions)
+            if sel.np() == 4 {
+                let mut face = *sel;
+                face.normalize_numbering();
+                if hex_faces.contains(&[face[0], face[1], face[2]]) {
+                    continue;
+                }
+            }
+            if !sel.pnums().iter().all(|pi| map[pidx(*pi)].is_valid()) {
+                continue;
+            }
+            let np = sel.np();
+            let mut el = Element::from_np(2 * np).expect("prism or hex");
+            let mut pis = std::collections::BTreeSet::new();
+            for i in 0..np {
+                el[i] = sel[i];
+                el[i + np] = map[pidx(sel[i])];
+                pis.insert(sel[i]);
+                pis.insert(map[pidx(sel[i])]);
+            }
+            // degenerate: the element mapped onto itself
+            if pis.len() < 2 * np {
+                continue;
+            }
+            // inside the current domain?
+            let pt = |pi: PointIndex| *mesh.points()[pidx(pi)].point();
+            let p0 = pt(sel[0]);
+            let n = -(pt(sel[1]) - p0).cross(&(pt(sel[2]) - p0));
+            if n * (pt(el[np]) - p0) < 0.0 {
+                continue;
+            }
+            el.set_index(VolumeRegionIndex::from_nr1(domain));
+            mesh.add_volume_element(el);
+            if el.np() == 8 {
+                for facei in 1..=6 {
+                    let mut face = Element2d::default();
+                    el.get_face(facei, &mut face);
+                    face.normalize_numbering();
+                    hex_faces.insert([face[0], face[1], face[2]]);
+                }
+            }
+        }
+    }
 }
 
 /// Fills the domains of a surface mesh with volume elements
 /// (`MeshVolume`): `GiveUp` if a domain failed (its elements so far are
 /// kept).
 pub fn mesh_volume(mp: &MeshingParameters, mesh3d: &mut Mesh) -> Meshing3Result {
+    // upstream asks the mesh's geometry; the port takes the mesh's type
+    let occ = mesh3d.geomtype == netgen_mesh::GeomType::OCC;
     mesh3d.compress();
     if mesh3d.n_domains() == 0 {
         return Meshing3Result::Ok;
@@ -509,7 +578,7 @@ pub fn mesh_volume(mp: &MeshingParameters, mesh3d: &mut Mesh) -> Meshing3Result 
     if mesh3d.n_domains() == 1 || mp.only3d_domain_nr != 0 {
         let domain = if mp.only3d_domain_nr != 0 { mp.only3d_domain_nr } else { 1 };
         let mut dmp = mp.clone();
-        return match mesh_one_domain(mesh3d, domain, &mut dmp) {
+        return match mesh_one_domain(mesh3d, domain, &mut dmp, occ) {
             Ok(()) => Meshing3Result::Ok,
             Err(_) => Meshing3Result::GiveUp,
         };
@@ -522,7 +591,7 @@ pub fn mesh_volume(mp: &MeshingParameters, mesh3d: &mut Mesh) -> Meshing3Result 
         for fd in mesh3d.face_descriptors() {
             d.mesh.add_face_descriptor(fd.clone());
         }
-        let res = mesh_one_domain(&mut d.mesh, d.domain, &mut d.mp);
+        let res = mesh_one_domain(&mut d.mesh, d.domain, &mut d.mp, occ);
         d.mesh.clear_face_descriptors();
         if res.is_err() {
             failed = true;

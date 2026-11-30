@@ -117,7 +117,14 @@ public:
 
 class TBox : public NetgenGeometry {
 public:
-  TBox(double x0, double y0, double z0, double x1, double y1, double z1, bool px = false, bool py = false) {
+  bool occ = false;
+  // GEOM_OCC: surface elements saved with parameters, close surfaces filled
+  // with prisms in MeshVolume
+  Mesh::GEOM_TYPE GetGeomType() const override { return occ ? Mesh::GEOM_OCC : Mesh::NO_GEOM; }
+
+  TBox(double x0, double y0, double z0, double x1, double y1, double z1, bool px = false, bool py = false,
+       bool cs = false)
+      : occ(cs) {
     double xs[2] = {x0, x1}, ys[2] = {y0, y1}, zs[2] = {z0, z1};
     for (int k = 0; k < 2; k++)
       for (int j = 0; j < 2; j++)
@@ -167,13 +174,17 @@ public:
     if (py)
       faces[2]->identifications.Append({faces[2].get(), faces[3].get(), Transformation<3>(Vec<3>(0, y1 - y0, 0)),
                                         Identifications::PERIODIC, "periodicy"});
+    // close surfaces: face 4 (z = z0) and face 5
+    if (cs)
+      faces[4]->identifications.Append({faces[4].get(), faces[5].get(), Transformation<3>(Vec<3>(0, 0, z1 - z0)),
+                                        Identifications::CLOSESURFACES, "closesurface"});
     ProcessIdentifications();
   }
 };
 
 static void RunCase(const std::string &name, double x1, double y1, double z1, double maxh, double grading,
-                    bool quad = false, bool px = false, bool py = false) {
-  auto geo = make_shared<TBox>(0, 0, 0, x1, y1, z1, px, py);
+                    bool quad = false, bool px = false, bool py = false, bool cs = false) {
+  auto geo = make_shared<TBox>(0, 0, 0, x1, y1, z1, px, py, cs);
   int res = 0;
   for (int stage : {MESHCONST_MESHEDGES, MESHCONST_OPTSURFACE, MESHCONST_OPTVOLUME}) {
     auto mesh = make_shared<Mesh>();
@@ -211,5 +222,7 @@ int main(int argc, char **argv) {
   RunCase("box_quad", 2, 1, 0.5, 0.2, 0.3, true);
   RunCase("cube_px", 1, 1, 1, 0.3, 0.3, false, true);
   RunCase("box_pxy", 2, 1, 0.7, 0.25, 0.4, false, true, true);
+  RunCase("plate_cs", 1, 1, 0.1, 0.25, 0.3, false, false, false, true);
+  RunCase("plate_cs_px", 2, 1, 0.2, 0.3, 0.3, false, true, false, true);
   return 0;
 }

@@ -7,23 +7,23 @@
 //! A geometry kernel (OpenCascade upstream, solidcore here later)
 //! implements [`GeometryVertex`], [`GeometryEdge`] and [`GeometryFace`].
 //!
-//! Faces identified by a transformation (periodic boundaries,
-//! [`crate::identify`]) are meshed once and mapped. Not ported yet: close
-//! surface identifications (connecting quads and prism layers), boundary
-//! layers, 1D/2D geometries, `meshsize_points` and mesh size files.
+//! Faces identified by a transformation (periodic boundaries and close
+//! surfaces, [`crate::identify`]) are meshed once and mapped; faces
+//! connecting close surfaces get quads. Not ported yet: boundary layers,
+//! 1D/2D geometries, `meshsize_points` and mesh size files.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use netgen_gprim::adtree::BoxTree;
 use netgen_gprim::{max2, min2, BBox, Box3d, Inverse, Point3, Vec3};
 use netgen_mesh::identifications::IdType;
 use netgen_mesh::{
-    EdgePointGeomInfo, EdgeRegion, Element0d, FaceRegion, FaceRegionIndex, Mesh, PointGeomInfo, PointIndex, PointType,
-    Segment, SurfaceElementIndex, VertexRegionIndex,
+    EdgePointGeomInfo, EdgeRegion, Element0d, Element2d, FaceRegion, FaceRegionIndex, GeomType, Mesh, PointGeomInfo,
+    PointIndex, PointType, Segment, SurfaceElementIndex, VertexRegionIndex,
 };
 
 use crate::geometry::SurfaceGeometry;
-use crate::identify::{GeometryIdentifications, PointTree};
+use crate::identify::{GeometryIdentifications, PointTree, ShapeIdentification};
 use crate::improve2::optimize_surface;
 use crate::meshfunc::{mesh_volume, optimize_volume};
 use crate::meshing2::{Meshing2, Meshing2Result};
@@ -395,6 +395,10 @@ pub struct NetgenGeometry {
     /// The shapes' identifications (periodic faces), with their primaries;
     /// see [`NetgenGeometry::identify_faces`].
     pub identifications: GeometryIdentifications,
+    /// The geometry type the mesh gets (`GetGeomType`): with
+    /// [`GeomType::OCC`] its surface elements are saved with parameters and
+    /// close surfaces are filled with prisms (`FillCloseSurface`).
+    pub geomtype: GeomType,
 }
 
 impl SurfaceGeometry for NetgenGeometry {
@@ -1227,10 +1231,10 @@ impl NetgenGeometry {
             if self.identifications.faces.primary(k) != k {
                 continue;
             }
-            assert!(
-                !self.is_connecting_close_surfaces(k),
-                "faces connecting close surfaces (connecting quads) are not ported"
-            );
+            if self.is_connecting_close_surfaces(k) {
+                self.mesh_connecting_face(mesh, k);
+                continue;
+            }
             if glob2loc.len() < mesh.points().len() {
                 glob2loc.resize(mesh.points().len(), 0);
             }
@@ -1333,6 +1337,142 @@ impl NetgenGeometry {
 
         mesh.calc_surfaces_of_node();
         0
+    }
+
+    /// Meshes face `k`, which connects two close surfaces, with one quad per
+    /// boundary segment mapped onto the other surface (the
+    /// `IsConnectingCloseSurfaces` branch of `MeshSurface`); a face
+    /// connecting close surfaces in several directions takes one in which
+    /// the quads are conforming.
+    fn mesh_connecting_face(&self, mesh: &mut Mesh, k: usize) {
+        let edge_ids = &self.identifications.edges;
+        let segments = self.faces[k].boundary(mesh);
+        let edgenr_of =
+            |m: &Mesh, s: &Segment| (m.edge_descriptor(s.index()).expect("edge descriptor").edgenr() - 1) as usize;
+        let relevant_edges: BTreeSet<usize> = segments.iter().map(|s| edgenr_of(mesh, s)).collect();
+
+        let np = mesh.points().len();
+        let mut is_point_in_tree = vec![false; np];
+        let mut tree = PointTree::new(self.bounding_box);
+        for s in &segments {
+            for pi in [s[0], s[1]] {
+                let i = pi.idx().expect("invalid point");
+                if !is_point_in_tree[i] {
+                    tree.insert(*mesh.points()[i].point(), pi, -1);
+                    is_point_in_tree[i] = true;
+                }
+            }
+        }
+
+        let mut p2seg: Vec<Vec<usize>> = vec![Vec::new(); np];
+        for (si, s) in segments.iter().enumerate() {
+            p2seg[s[0].idx().expect("invalid point")].push(si);
+            p2seg[s[1].idx().expect("invalid point")].push(si);
+        }
+
+        let is_closesurface_ident = |ident: &ShapeIdentification| {
+            ident.typ == IdType::CLOSESURFACES
+                && relevant_edges.contains(&ident.from)
+                && relevant_edges.contains(&ident.to)
+        };
+        let bb = &self.bounding_box;
+        let same_trafo = |a: &ShapeIdentification, b: &ShapeIdentification| match (&a.trafo, &b.trafo) {
+            (Some(ta), Some(tb)) => {
+                let p0 = *bb.pmin();
+                let d = bb.diam();
+                [p0, p0 + Vec3::new(d, 0.0, 0.0), p0 + Vec3::new(0.0, d, 0.0), p0 + Vec3::new(0.0, 0.0, d)]
+                    .iter()
+                    .all(|p| netgen_gprim::dist(&ta.apply(p), &tb.apply(p)) <= 1e-8 * d)
+            }
+            _ => a.name == b.name,
+        };
+        let is_mapped = |edgenr: usize, dir: &ShapeIdentification| {
+            edge_ids.of(edgenr).iter().any(|ident| is_closesurface_ident(ident) && same_trafo(ident, dir))
+        };
+
+        let mut nsegs_on_edge = vec![0usize; self.edges.len()];
+        for s in &segments {
+            nsegs_on_edge[edgenr_of(mesh, s)] += 1;
+        }
+        let mut candidates: Vec<&ShapeIdentification> = Vec::new();
+        for &edgenr in &relevant_edges {
+            for ident in edge_ids.of(edgenr) {
+                if is_closesurface_ident(ident) && ident.from == edgenr {
+                    candidates.push(ident);
+                }
+            }
+        }
+        // prefer a direction in which every edge not mapped has a single
+        // segment, otherwise the quads are not conforming
+        let mut face_ident = candidates.first().copied();
+        for &cand in &candidates {
+            if relevant_edges.iter().all(|&e| nsegs_on_edge[e] <= 1 || is_mapped(e, cand)) {
+                face_ident = Some(cand);
+                break;
+            }
+        }
+
+        const UNINITIALIZED: i32 = -2;
+        const NOT_MAPPED: i32 = -1;
+        let mut mapped_edges = vec![UNINITIALIZED; self.edges.len()];
+        let mut trafo: Option<netgen_gprim::transform::Transformation<3>> = None;
+        for s in &segments {
+            let edgenr = edgenr_of(mesh, s);
+            if mapped_edges[edgenr] == UNINITIALIZED {
+                mapped_edges[edgenr] = NOT_MAPPED;
+                for edge_ident in edge_ids.of(edgenr) {
+                    if edge_ident.typ == IdType::CLOSESURFACES
+                        && edge_ident.from == edgenr
+                        && relevant_edges.contains(&edge_ident.to)
+                        && face_ident.is_none_or(|fi| same_trafo(edge_ident, fi))
+                    {
+                        trafo = edge_ident.trafo;
+                        mapped_edges[edgenr] = edge_ident.to as i32;
+                        break;
+                    }
+                }
+            }
+            if mapped_edges[edgenr] == NOT_MAPPED {
+                continue;
+            }
+            let mut sel = Element2d::from_np(4).expect("quad");
+            sel[0] = s[0];
+            sel[1] = s[1];
+            for i in 0..2 {
+                sel.geominfo_mut()[i].u = s.geominfo(i).u;
+                sel.geominfo_mut()[i].v = s.geominfo(i).v;
+            }
+            let mut p2 = *mesh.points()[s[1].idx().expect("invalid point")].point();
+            let mut p3 = *mesh.points()[s[0].idx().expect("invalid point")].point();
+            match &trafo {
+                Some(t) => {
+                    p2 = t.apply(&p2);
+                    p3 = t.apply(&p3);
+                }
+                None => {
+                    let other = &self.edges[mapped_edges[edgenr] as usize];
+                    other.project_point(&mut p2, None);
+                    other.project_point(&mut p3, None);
+                }
+            }
+            sel[2] = tree.find(p2, -1);
+            sel[3] = tree.find(p3, -1);
+            // the mapped segment, for the parameters of the other two points
+            let mut s_other = Segment::default();
+            for &si_other in &p2seg[sel[2].idx().expect("invalid point")] {
+                s_other = segments[si_other];
+                if (s_other[0] == sel[2] && s_other[1] == sel[3]) || (s_other[0] == sel[3] && s_other[1] == sel[2]) {
+                    break;
+                }
+            }
+            for i in 0..2 {
+                let i_other = if sel[i + 2] == s_other[i] { i } else { 1 - i };
+                sel.geominfo_mut()[i + 2].u = s_other.geominfo(i_other).u;
+                sel.geominfo_mut()[i + 2].v = s_other.geominfo(i_other).v;
+            }
+            sel.set_index(FaceRegionIndex::from_usize(k));
+            mesh.add_surface_element(sel);
+        }
     }
 
     /// Do all vertices of face `k` have a close-surface identification with
@@ -1560,6 +1700,7 @@ impl NetgenGeometry {
     /// meshing failed, else 0.
     pub fn generate_mesh(&self, mesh: &mut Mesh, mp: &MeshingParameters) -> i32 {
         if mp.perfstepsstart <= MESHCONST_ANALYSE {
+            mesh.geomtype = self.geomtype;
             self.analyse(mesh, mp);
         }
         if mp.perfstepsend <= MESHCONST_ANALYSE {
