@@ -10,6 +10,7 @@ use netgen_mesh::cpp_io::Ostream;
 use netgen_mesh::Mesh;
 
 pub mod abaqus;
+pub mod chemnitz;
 pub mod diffpack;
 pub mod feap_fluent;
 pub mod gmsh;
@@ -78,6 +79,7 @@ pub type Writer = fn(&Mesh, &Path, &WriteOptions) -> Result<(), FormatError>;
 pub fn write_formats() -> Vec<(&'static str, &'static str, Writer)> {
     vec![
         ("Abaqus Format", ".mesh", abaqus::write_abaqus_format),
+        ("Chemnitz Format", "*", chemnitz::write_chemnitz_format),
         ("DIFFPACK Format", ".mesh", diffpack::write_diffpack_format),
         ("EdgeElement Format", "*", writeuser::write_edge_element_format),
         ("FEAP Format", ".mesh", feap_fluent::write_feap_format),
