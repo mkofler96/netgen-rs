@@ -1899,6 +1899,19 @@ impl crate::geometry::RefinementGeometry for NetgenGeometry {
         }
     }
 
+    fn project_point_edge(
+        &self,
+        _surfi1: i32,
+        _surfi2: i32,
+        p: &mut Point3,
+        gi: Option<&mut EdgePointGeomInfo>,
+        edgenr: i32,
+    ) {
+        if edgenr > 0 && ((edgenr - 1) as usize) < self.edges.len() {
+            self.edges[(edgenr - 1) as usize].project_point(p, gi);
+        }
+    }
+
     fn bisect_update_geom_info(&self, surfnr: i32, p: &Point3, gi: &mut PointGeomInfo) -> bool {
         if surfnr < 1 || surfnr as usize > self.faces.len() {
             return false;

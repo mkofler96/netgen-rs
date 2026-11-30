@@ -106,9 +106,12 @@ static void RunRefine(const std::string &name, double maxh, bool refine) {
     geo->GetRefinement().MakeSecondOrder(*mesh);
     save(".second.vol", *mesh);
   }
+  for (bool rational : {false, true}) {
   auto mesh = mesh_of(geo);
-  mesh->BuildCurvedElements(&geo->GetRefinement(), 3);
-  save(".curved3.vol", *mesh);
+  mesh->BuildCurvedElements(&geo->GetRefinement(), rational ? 2 : 3, rational);
+  std::string tag = rational ? "rational" : "curved3";
+  std::string etag = rational ? ".evalr.txt" : ".eval3.txt";
+  save("." + tag + ".vol", *mesh);
   std::ostringstream ev;
   char buf[64];
   auto put = [&](double v) {
@@ -145,7 +148,8 @@ static void RunRefine(const std::string &name, double maxh, bool refine) {
         for (int l = 0; l < 3; l++) put(d(k, l));
       ev << "\n";
     }
-  WriteFile(name + ".eval3.txt", ev.str());
+  WriteFile(name + etag, ev.str());
+  }
   std::printf("%s: refined/second/curved\n", name.c_str());
 }
 

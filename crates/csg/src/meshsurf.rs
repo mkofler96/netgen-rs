@@ -114,4 +114,27 @@ impl RefinementGeometry for CsGeometry {
         }
         (hnewp, EdgePointGeomInfo::default())
     }
+
+    /// `CSGeometry::GetTangent`: along the intersection of the two
+    /// surfaces.
+    fn tangent(&self, p: &Point3, surfi1: i32, surfi2: i32, _egi: &EdgePointGeomInfo, _edgenr: i32) -> Vec3 {
+        let n1 = self.surface(surfi1 as usize).normal_vector(p);
+        let n2 = self.surface(surfi2 as usize).normal_vector(p);
+        let mut tau = n1.cross(&n2);
+        tau.normalize();
+        tau
+    }
+
+    /// `CSGeometry::ProjectPointEdge`: onto the intersection of the two
+    /// surfaces.
+    fn project_point_edge(
+        &self,
+        surfi1: i32,
+        surfi2: i32,
+        p: &mut Point3,
+        _gi: Option<&mut EdgePointGeomInfo>,
+        _edgenr: i32,
+    ) {
+        project_to_edge(self.surface(surfi1 as usize), self.surface(surfi2 as usize), p);
+    }
 }

@@ -300,4 +300,38 @@ impl RefinementGeometry for SplineGeometry2d {
         let p2d = spline.point(newdist);
         (Point3::from([p2d[0], p2d[1], 0.0]), EdgePointGeomInfo { dist: newdist, ..EdgePointGeomInfo::default() })
     }
+
+    /// `SplineGeometry2d::GetTangent`: the curve's tangent at the
+    /// parameter `dist`.
+    ///
+    /// # Panics
+    ///
+    /// For edges not from the geometry (upstream's base geometry throws).
+    fn tangent(&self, _p: &Point3, _surfi1: i32, _surfi2: i32, egi: &EdgePointGeomInfo, edgenr: i32) -> Vec3 {
+        assert!(edgenr >= 1 && edgenr as usize <= self.splines.len(), "Base geometry get tangent called");
+        let t = self.splines[edgenr as usize - 1].seg.tangent(egi.dist);
+        Vec3::new(t[0], t[1], 0.0)
+    }
+
+    /// `SplineGeometry2d::ProjectPointEdge`: onto lines and rational
+    /// splines (other curves give the origin, like upstream), setting
+    /// `dist`.
+    fn project_point_edge(
+        &self,
+        _surfi1: i32,
+        _surfi2: i32,
+        p: &mut Point3,
+        gi: Option<&mut EdgePointGeomInfo>,
+        edgenr: i32,
+    ) {
+        let Some(gi) = gi else { return };
+        if edgenr < 1 || edgenr as usize > self.splines.len() {
+            return;
+        }
+        let spline = &self.splines[edgenr as usize - 1].seg;
+        let (pp, t) = spline.project(Point2::from([p[0], p[1]])).unwrap_or((Point2::from([0.0, 0.0]), 0.0));
+        p[0] = pp[0];
+        p[1] = pp[1];
+        gi.dist = t;
+    }
 }

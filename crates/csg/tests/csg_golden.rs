@@ -227,44 +227,46 @@ fn refinement_and_curving_match_cpp() {
         make_second_order(&geom, &mut mesh);
         check(&mut failures, &geom, &mesh, &format!("{name}.second.vol"));
 
-        let (geom, mut mesh) = mesh_of(name);
-        build_curved_elements(&geom, &mut mesh, 3, false);
-        check(&mut failures, &geom, &mesh, &format!("{name}.curved3.vol"));
-        let ev = CurvedEvaluator::new(&mesh);
-        let mut out = String::new();
-        let mut put = |v: f64| {
-            out.push_str(&g(v));
-            out.push(' ');
-        };
-        for i in 0..mesh.segments().len() {
-            for xi in [0.2, 0.7] {
-                let (x, d) = ev.segment_transformation(i, xi);
-                (0..3).for_each(|k| put(x[k]));
-                (0..3).for_each(|k| put(d[k]));
-                put(f64::NAN);
+        for (order, rational, tag, etag) in [(3, false, "curved3", "eval3"), (2, true, "rational", "evalr")] {
+            let (geom, mut mesh) = mesh_of(name);
+            build_curved_elements(&geom, &mut mesh, order, rational);
+            check(&mut failures, &geom, &mesh, &format!("{name}.{tag}.vol"));
+            let ev = CurvedEvaluator::new(&mesh);
+            let mut out = String::new();
+            let mut put = |v: f64| {
+                out.push_str(&g(v));
+                out.push(' ');
+            };
+            for i in 0..mesh.segments().len() {
+                for xi in [0.2, 0.7] {
+                    let (x, d) = ev.segment_transformation(i, xi);
+                    (0..3).for_each(|k| put(x[k]));
+                    (0..3).for_each(|k| put(d[k]));
+                    put(f64::NAN);
+                }
             }
-        }
-        for i in 0..mesh.surface_elements().len() {
-            for xi in [[0.2, 0.3], [1.0 / 3.0, 1.0 / 3.0], [0.6, 0.1]] {
-                let (x, d) = ev.surface_transformation(i, xi);
-                (0..3).for_each(|k| put(x[k]));
-                d.iter().flatten().for_each(|&v| put(v));
-                put(f64::NAN);
+            for i in 0..mesh.surface_elements().len() {
+                for xi in [[0.2, 0.3], [1.0 / 3.0, 1.0 / 3.0], [0.6, 0.1]] {
+                    let (x, d) = ev.surface_transformation(i, xi);
+                    (0..3).for_each(|k| put(x[k]));
+                    d.iter().flatten().for_each(|&v| put(v));
+                    put(f64::NAN);
+                }
             }
-        }
-        for i in 0..mesh.volume_elements().len() {
-            for xi in [[0.1, 0.2, 0.3], [0.25, 0.25, 0.25], [0.3, 0.1, 0.5]] {
-                let (x, d) = ev.element_transformation(i, xi);
-                (0..3).for_each(|k| put(x[k]));
-                d.iter().flatten().for_each(|&v| put(v));
-                put(f64::NAN);
+            for i in 0..mesh.volume_elements().len() {
+                for xi in [[0.1, 0.2, 0.3], [0.25, 0.25, 0.25], [0.3, 0.1, 0.5]] {
+                    let (x, d) = ev.element_transformation(i, xi);
+                    (0..3).for_each(|k| put(x[k]));
+                    d.iter().flatten().for_each(|&v| put(v));
+                    put(f64::NAN);
+                }
             }
-        }
-        let out = out.replace("nan ", "\n");
-        let file = format!("{name}.eval3.txt");
-        let expected = std::fs::read_to_string(data(&format!("vol/{file}"))).expect("golden");
-        if let Some(d) = first_diff(&file, &expected, &out) {
-            failures.push(d);
+            let out = out.replace("nan ", "\n");
+            let file = format!("{name}.{etag}.txt");
+            let expected = std::fs::read_to_string(data(&format!("vol/{file}"))).expect("golden");
+            if let Some(d) = first_diff(&file, &expected, &out) {
+                failures.push(d);
+            }
         }
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));

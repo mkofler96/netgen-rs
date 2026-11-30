@@ -76,6 +76,28 @@ pub trait RefinementGeometry: SurfaceGeometry {
     /// that face (`GetFace(surfnr-1).UpdateGeomInfo`).
     fn update_geom_info(&self, _surfnr: i32, _p: &Point3, _gi: &mut PointGeomInfo) {}
 
+    /// The tangent of geometry edge `edgenr` (or of the intersection of
+    /// surfaces `surfi1` and `surfi2`) at `p` (`GetTangent`).
+    ///
+    /// # Panics
+    ///
+    /// Like upstream's base geometry, which throws.
+    fn tangent(&self, _p: &Point3, _surfi1: i32, _surfi2: i32, _egi: &EdgePointGeomInfo, _edgenr: i32) -> Vec3 {
+        panic!("Base geometry get tangent called")
+    }
+
+    /// Projects `p` onto geometry edge `edgenr` (or the intersection of
+    /// the two surfaces), updating `gi` (`ProjectPointEdge`).
+    fn project_point_edge(
+        &self,
+        _surfi1: i32,
+        _surfi2: i32,
+        _p: &mut Point3,
+        _gi: Option<&mut EdgePointGeomInfo>,
+        _edgenr: i32,
+    ) {
+    }
+
     /// After bisection: recomputes the parameters of `p` on face `surfnr`
     /// if the geometry has that face and its point at `gi` is farther than
     /// 1e-8 times the face size from `p`; `true` if `gi` was updated.

@@ -188,6 +188,70 @@ fn calc_quad_shape(n: i32, x: f64, y: f64, shape: &mut [f64], jac22: &JacobiRecP
 /// `CalcInverse` of a dense matrix (row-major): the closed forms up to
 /// 3 x 3; larger matrices are left zero, as upstream's compiled-out general
 /// case leaves them.
+/// `CalcInverse (Mat<2,2>)`: zero for a singular matrix.
+fn inverse2(m: &[[f64; 2]; 2]) -> [[f64; 2]; 2] {
+    let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+    if det == 0.0 {
+        return [[0.0; 2]; 2];
+    }
+    let idet = 1.0 / det;
+    [[idet * m[1][1], -idet * m[0][1]], [-idet * m[1][0], idet * m[0][0]]]
+}
+
+/// `CalcInverse (Mat<3,2>, Mat<2,3>)`: (A^T A)^-1 A^T.
+fn pseudo_inverse32(m: &[[f64; 2]; 3]) -> [[f64; 3]; 2] {
+    let mut a = [[0.0f64; 2]; 2];
+    for i in 0..2 {
+        for j in 0..2 {
+            let mut sum = 0.0;
+            for k in 0..3 {
+                sum += m[k][i] * m[k][j];
+            }
+            a[i][j] = sum;
+        }
+    }
+    let ainv = inverse2(&a);
+    let mut inv = [[0.0f64; 3]; 2];
+    for i in 0..2 {
+        for j in 0..3 {
+            let mut sum = 0.0;
+            for k in 0..2 {
+                sum += ainv[i][k] * m[j][k];
+            }
+            inv[i][j] = sum;
+        }
+    }
+    inv
+}
+
+/// The weight of a rational quadratic edge through `p1`, `p3`, `p2`: the
+/// line search of upstream for the weight whose midpoint is closest to its
+/// projection.
+fn rational_weight(p1: &Point3, p2: &Point3, p3: &Point3, mut project: impl FnMut(&mut Point3)) -> f64 {
+    let (mut wold, mut w, mut dw) = (1.0f64, 1.0f64, 0.1f64);
+    let mut dold = 1e99;
+    while dw.abs() > 1e-12 {
+        let mut v05 = 0.25 * p1.to_vector() + (0.5 * w) * p3.to_vector() + 0.25 * p2.to_vector();
+        let den = 1.0 + (w - 1.0) * 0.5;
+        for k in 0..3 {
+            v05[k] /= den;
+        }
+        let p05 = v05.to_point();
+        let mut pp05 = p05;
+        project(&mut pp05);
+        let d = netgen_gprim::dist(&pp05, &p05);
+        if d < dold {
+            dold = d;
+            wold = w;
+            w += dw;
+        } else {
+            dw *= -0.7;
+            w = wold + dw;
+        }
+    }
+    w
+}
+
 fn calc_inverse(m: &[f64], n: usize) -> Vec<f64> {
     let mut inv = vec![0.0; n * n];
     match n {
@@ -532,7 +596,31 @@ pub fn build_curved_elements(geo: &dyn RefinementGeometry, mesh: &mut Mesh, aord
             let (p1, p2) = (pt(pi1), pt(pi2));
             let order1 = ce.edgeorder[e];
             if rational && order1 >= 2 {
-                // rational second-order edges are not ported
+                // the middle control point from the normals at the ends,
+                // the weight by a line search on the projected midpoint
+                let pm = netgen_gprim::point::center2(&p1, &p2);
+                let n1 = geo.normal(surfnr[e], &p1, Some(&gi0[e]));
+                let n2 = geo.normal(surfnr[e], &p2, Some(&gi1[e]));
+                let m = [[n1 * n1, n1 * n2], [n1 * n2, n2 * n2]];
+                let rhs = [n1 * (p1 - pm), n2 * (p2 - pm)];
+                let det = m[0][0] * m[1][1] - m[0][1] * m[1][0];
+                let p3 = if det.abs() > 1e-10 {
+                    let inv = inverse2(&m);
+                    let mut sol = [0.0; 2];
+                    for i in 0..2 {
+                        for j in 0..2 {
+                            sol[i] += inv[i][j] * rhs[j];
+                        }
+                    }
+                    pm + sol[0] * n1 + sol[1] * n2
+                } else {
+                    pm
+                };
+                ce.edgecoeffs[ce.edgecoeffsindex[e] as usize] = p3.to_vector();
+                let w = rational_weight(&p1, &p2, &p3, |pp| {
+                    geo.project_point_gi(surfnr[e], pp, &mut gi0[e]);
+                });
+                ce.edgeweight[e] = w;
                 continue;
             }
             let between = |x: f64| {
@@ -566,7 +654,7 @@ pub fn build_curved_elements(geo: &dyn RefinementGeometry, mesh: &mut Mesh, aord
         swap_edge[e] = seg[0] > seg[1];
     }
     for e in 0..nedges {
-        if !use_edge[e] || rational {
+        if !use_edge[e] {
             continue;
         }
         let [mut pi1, mut pi2] = top.edges[e];
@@ -577,6 +665,33 @@ pub fn build_curved_elements(geo: &dyn RefinementGeometry, mesh: &mut Mesh, aord
         let (p1, p2) = (pt(pi1), pt(pi2));
         let order1 = ce.edgeorder[e];
         let edgenr = edge_geoedgenr[e];
+        if rational {
+            // the middle control point where the end tangents meet
+            let tau1 = geo.tangent(&p1, edge_surfnr2[e], edge_surfnr1[e], &edge_gi0[e], edgenr);
+            let tau2 = geo.tangent(&p2, edge_surfnr2[e], edge_surfnr1[e], &edge_gi1[e], edgenr);
+            let mut m = [[0.0f64; 2]; 3];
+            let mut rhs = [0.0f64; 3];
+            for j in 0..3 {
+                m[j][0] = tau1[j];
+                m[j][1] = -tau2[j];
+                rhs[j] = p2[j] - p1[j];
+            }
+            let inv = pseudo_inverse32(&m);
+            let mut sol = [0.0f64; 2];
+            for i in 0..2 {
+                for j in 0..3 {
+                    sol[i] += inv[i][j] * rhs[j];
+                }
+            }
+            let p3 = p1 + sol[0] * tau1;
+            ce.edgecoeffs[ce.edgecoeffsindex[e] as usize] = p3.to_vector();
+            let (s1, s2) = (edge_surfnr1[e], edge_surfnr2[e]);
+            let w = rational_weight(&p1, &p2, &p3, |pp| {
+                geo.project_point_edge(s1, s2, pp, Some(&mut edge_gi0[e]), edgenr);
+            });
+            ce.edgeweight[e] = w;
+            continue;
+        }
         let pbe = |a: &Point3, b: &Point3, x: f64, g1: &EdgePointGeomInfo, g2: &EdgePointGeomInfo| {
             geo.point_between_edge(a, b, x, edge_surfnr2[e], edge_surfnr1[e], edgenr, g1, g2).0
         };
@@ -1165,9 +1280,13 @@ impl<'m> CurvedEvaluator<'m> {
     ///
     /// # Panics
     ///
-    /// For rational curving and element types other than triangles and
-    /// quads (and their second-order variants).
+    /// For element types other than triangles and quads (and their
+    /// second-order variants), and rational curving of other than
+    /// triangles.
     pub fn surface_transformation(&self, sei: usize, xi: [f64; 2]) -> (Point3, [[f64; 2]; 3]) {
+        if self.mesh.curved.rational && self.mesh.curved.order >= 2 {
+            return self.rational_surface_transformation(sei, xi);
+        }
         let m = self.mapping(sei, Ad2::var(xi[0], 0), Ad2::var(xi[1], 1));
         (Point3::new(m[0].v, m[1].v, m[2].v), [m[0].d, m[1].d, m[2].d])
     }
@@ -1351,9 +1470,12 @@ impl CurvedEvaluator<'_> {
     ///
     /// # Panics
     ///
-    /// For rational curving and element types other than tets, prisms,
-    /// pyramids and hexes.
+    /// For element types other than tets, prisms, pyramids and hexes, and
+    /// rational curving of other than tets.
     pub fn element_transformation(&self, ei: usize, xi: [f64; 3]) -> (Point3, [[f64; 3]; 3]) {
+        if self.mesh.curved.rational && self.mesh.curved.order >= 2 {
+            return self.rational_element_transformation(ei, xi);
+        }
         let m = self.volume_mapping(ei, Ad::<3>::var(xi[0], 0), Ad::<3>::var(xi[1], 1), Ad::<3>::var(xi[2], 2));
         (Point3::new(m[0].v, m[1].v, m[2].v), [m[0].d, m[1].d, m[2].d])
     }
@@ -1671,5 +1793,135 @@ impl CurvedEvaluator<'_> {
             t => panic!("curved volume element of type {t:?} not handled"),
         }
         mx
+    }
+}
+
+impl CurvedEvaluator<'_> {
+    /// The coefficients of an element (`GetCoefficients`): its vertices,
+    /// then its edges' and faces' coefficients.
+    fn rational_coefs(&self, vertices: &[PointIndex], edgenrs: &[usize], facenrs: &[usize]) -> Vec<Vec3> {
+        let ce = &self.mesh.curved;
+        let mut coefs: Vec<Vec3> = vertices.iter().map(|&p| self.pt(p).to_vector()).collect();
+        for &e in edgenrs {
+            for j in ce.edgecoeffsindex[e]..ce.edgecoeffsindex[e + 1] {
+                coefs.push(ce.edgecoeffs[j as usize]);
+            }
+        }
+        for &f in facenrs {
+            for j in ce.facecoeffsindex[f]..ce.facecoeffsindex[f + 1] {
+                coefs.push(ce.facecoeffs[j as usize]);
+            }
+        }
+        coefs
+    }
+
+    /// Rational quadratic shapes on barycentric coordinates `lami` with
+    /// derivatives `dlami`: squares, then 2 w_e lam_a lam_b per edge, over
+    /// the weight function (`CalcElementShapes`, `CalcElementDShapes`).
+    fn rational_shapes<const D: usize>(
+        &self,
+        lami: &[f64],
+        dlami: &[[f64; D]],
+        edges: &[[i32; 2]],
+        edgenrs: &[usize],
+    ) -> (Vec<f64>, Vec<[f64; D]>) {
+        let ce = &self.mesh.curved;
+        let nv = lami.len();
+        let n = nv + edges.len();
+        let mut shapes = vec![0.0f64; n];
+        let mut dshapes = vec![[0.0f64; D]; n];
+        let mut w = 1.0f64;
+        let mut dw = [0.0f64; D];
+        for j in 0..nv {
+            shapes[j] = lami[j] * lami[j];
+            for k in 0..D {
+                dshapes[j][k] = 2.0 * lami[j] * dlami[j][k];
+            }
+        }
+        for (j, e) in edges.iter().enumerate() {
+            let (a, b) = (e[0] as usize, e[1] as usize);
+            let wi = ce.edgeweight[edgenrs[j]];
+            shapes[j + nv] = 2.0 * wi * lami[a] * lami[b];
+            for k in 0..D {
+                dshapes[j + nv][k] = 2.0 * wi * (lami[a] * dlami[b][k] + lami[b] * dlami[a][k]);
+            }
+            w += (wi - 1.0) * 2.0 * lami[a] * lami[b];
+            for k in 0..D {
+                dw[k] += 2.0 * (wi - 1.0) * (lami[a] * dlami[b][k] + lami[b] * dlami[a][k]);
+            }
+        }
+        let iw = 1.0 / w;
+        let nshapes: Vec<f64> = shapes.iter().map(|s| s * iw).collect();
+        for ds in &mut dshapes {
+            for v in ds.iter_mut() {
+                *v *= iw;
+            }
+        }
+        for i in 0..n {
+            for j in 0..D {
+                dshapes[i][j] -= shapes[i] * dw[j] / (w * w);
+            }
+        }
+        (nshapes, dshapes)
+    }
+
+    /// `CalcSurfaceTransformation` of a rational curved triangle.
+    fn rational_surface_transformation(&self, sei: usize, xi: [f64; 2]) -> (Point3, [[f64; 2]; 3]) {
+        let el = &self.mesh.surface_elements()[sei];
+        let enrs = self.topo.element_edges(el.typ(), el.pnums());
+        let facenr = self.topo.face_of[&Topo::key(el.vertices())];
+        let coefs = self.rational_coefs(el.vertices(), &enrs, &[facenr]);
+        let lami = [xi[0], xi[1], 1.0 - xi[0] - xi[1]];
+        let dlami = [[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]];
+        let (shapes, dshapes) = self.rational_shapes(&lami, &dlami, ElementType::Trig.edges(), &enrs);
+        let mut x = [0.0f64; 3];
+        for i in 0..coefs.len() {
+            for j in 0..3 {
+                x[j] += shapes[i] * coefs[i][j];
+            }
+        }
+        let mut d = [[0.0f64; 2]; 3];
+        for i in 0..coefs.len() {
+            for j in 0..3 {
+                for k in 0..2 {
+                    d[j][k] += dshapes[i][k] * coefs[i][j];
+                }
+            }
+        }
+        (Point3::new(x[0], x[1], x[2]), d)
+    }
+
+    /// `CalcElementTransformation` of a rational curved tet.
+    fn rational_element_transformation(&self, ei: usize, xi: [f64; 3]) -> (Point3, [[f64; 3]; 3]) {
+        let el = &self.mesh.volume_elements()[ei];
+        let typ = el.typ();
+        let enrs = self.topo.element_edges(typ, el.pnums());
+        let facenrs: Vec<usize> = typ
+            .faces()
+            .iter()
+            .map(|f| {
+                let vs: Vec<PointIndex> = f.iter().filter(|&&v| v >= 0).map(|&v| el[v as usize]).collect();
+                self.topo.face_of[&Topo::key(&vs)]
+            })
+            .collect();
+        let coefs = self.rational_coefs(el.vertices(), &enrs, &facenrs);
+        let lami = [xi[0], xi[1], xi[2], 1.0 - xi[0] - xi[1] - xi[2]];
+        let dlami = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, -1.0, -1.0]];
+        let (shapes, dshapes) = self.rational_shapes(&lami, &dlami, ElementType::Tet.edges(), &enrs);
+        let mut x = [0.0f64; 3];
+        for i in 0..shapes.len() {
+            for j in 0..3 {
+                x[j] += shapes[i] * coefs[i][j];
+            }
+        }
+        let mut d = [[0.0f64; 3]; 3];
+        for i in 0..shapes.len() {
+            for j in 0..3 {
+                for k in 0..3 {
+                    d[j][k] += dshapes[i][k] * coefs[i][j];
+                }
+            }
+        }
+        (Point3::new(x[0], x[1], x[2]), d)
     }
 }
