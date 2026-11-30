@@ -283,14 +283,23 @@ static void Run2d(const std::string &name, double w, double h, double maxh,
 
 // A box with a bumped top face meshed through the pipeline, then curved
 // to orders 2, 3 and 4: <name>.curved<order>.vol.
-static void RunCurved(const std::string &name, double x1, double y1, double z1, double maxh, double bump) {
+static void RunCurved(const std::string &name, double x1, double y1, double z1, double maxh, double bump,
+                      bool quad = false, int bl_face = 0) {
   auto geo = make_shared<TBox>(0, 0, 0, x1, y1, z1, false, false, false, bump);
   auto mesh = make_shared<Mesh>();
   mesh->SetGeometry(geo);
   MeshingParameters mp;
   mp.maxh = maxh;
   mp.parallel_meshing = false;
+  mp.quad = quad;
   int res = geo->GenerateMesh(mesh, mp);
+  if (bl_face) {
+    BoundaryLayerParameters blp;
+    blp.thickness = 0.05;
+    blp.domain = 1;
+    blp.boundary = std::vector<int>{bl_face};
+    GenerateBoundaryLayer(*mesh, blp);
+  }
   WriteFile(name + ".vol", SaveString(*mesh));
   for (int order : {2, 3, 4}) {
     mesh->BuildCurvedElements(&geo->GetRefinement(), order);
@@ -320,6 +329,16 @@ static void RunCurved(const std::string &name, double x1, double y1, double z1, 
         for (int k = 0; k < 3; k++) put(x(k));
         for (int k = 0; k < 3; k++)
           for (int l = 0; l < 2; l++) put(d(k, l));
+        ev << "\n";
+      }
+    for (int i = 0; i < int(mesh->GetNE()); i++)
+      for (auto xi : {Point<3>(0.1, 0.2, 0.3), Point<3>(0.25, 0.25, 0.25), Point<3>(0.3, 0.1, 0.5)}) {
+        Point<3> x;
+        Mat<3, 3> d;
+        ce.CalcElementTransformation(xi, ElementIndex::FromNr0(i), x, d);
+        for (int k = 0; k < 3; k++) put(x(k));
+        for (int k = 0; k < 3; k++)
+          for (int l = 0; l < 3; l++) put(d(k, l));
         ev << "\n";
       }
     WriteFile(name + ".eval" + std::to_string(order) + ".txt", ev.str());
@@ -450,6 +469,8 @@ int main(int argc, char **argv) {
   // (grow_edges = false on a single face segfaults upstream, no case)
 
   RunCurved("cube_bump", 1, 1, 1, 0.35, 0.3);
+  RunCurved("quad_bump", 1, 1, 1, 0.35, 0.3, true);
+  RunCurved("bl_bump", 1, 1, 1, 0.35, 0.3, false, 6);
 
   // planar geometries, with 2D boundary layers
   Run2d("rect2d", 2, 1, 0.25);

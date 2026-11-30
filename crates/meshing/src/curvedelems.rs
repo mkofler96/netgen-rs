@@ -905,6 +905,10 @@ pub(crate) trait Scalar: Copy {
     fn rsub(self, s: f64) -> Self;
     /// `self - s`
     fn subs(self, s: f64) -> Self;
+    /// `self / o`
+    fn div(self, o: Self) -> Self;
+    /// `ClampPyramidApex`: keeps `1 - z > 0` (the value only)
+    fn clamp_apex(self) -> Self;
 }
 
 impl Scalar for f64 {
@@ -932,50 +936,75 @@ impl Scalar for f64 {
     fn subs(self, s: f64) -> Self {
         self - s
     }
+    fn div(self, o: Self) -> Self {
+        self / o
+    }
+    fn clamp_apex(self) -> Self {
+        let zmax = 1.0 - 1e-12;
+        if self > zmax {
+            zmax
+        } else {
+            self
+        }
+    }
 }
 
-/// `AutoDiff<2, double>`: a value and its two partial derivatives.
+/// `AutoDiff<N, double>` (ngcore's `AutoDiffRec`): a value and its `N`
+/// partial derivatives.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Ad2 {
+pub struct Ad<const N: usize> {
     /// The value.
     pub v: f64,
     /// The derivatives.
-    pub d: [f64; 2],
+    pub d: [f64; N],
 }
 
-impl Ad2 {
+/// `AutoDiff<2>`.
+pub type Ad2 = Ad<2>;
+
+impl<const N: usize> Ad<N> {
     /// The variable `diffindex` with value `v`.
     pub fn var(v: f64, diffindex: usize) -> Self {
-        let mut d = [0.0; 2];
+        let mut d = [0.0; N];
         d[diffindex] = 1.0;
         Self { v, d }
     }
 }
 
-impl Scalar for Ad2 {
+impl<const N: usize> Scalar for Ad<N> {
     fn cst(v: f64) -> Self {
-        Self { v, d: [0.0; 2] }
+        Self { v, d: [0.0; N] }
     }
     fn add(self, o: Self) -> Self {
-        Self { v: self.v + o.v, d: [self.d[0] + o.d[0], self.d[1] + o.d[1]] }
+        Self { v: self.v + o.v, d: std::array::from_fn(|k| self.d[k] + o.d[k]) }
     }
     fn sub(self, o: Self) -> Self {
-        Self { v: self.v - o.v, d: [self.d[0] - o.d[0], self.d[1] - o.d[1]] }
+        Self { v: self.v - o.v, d: std::array::from_fn(|k| self.d[k] - o.d[k]) }
     }
     fn mul(self, o: Self) -> Self {
-        Self { v: self.v * o.v, d: [0, 1].map(|k| self.v * o.d[k] + o.v * self.d[k]) }
+        Self { v: self.v * o.v, d: std::array::from_fn(|k| self.v * o.d[k] + o.v * self.d[k]) }
     }
     fn smul(self, s: f64) -> Self {
-        Self { v: s * self.v, d: [s * self.d[0], s * self.d[1]] }
+        Self { v: s * self.v, d: std::array::from_fn(|k| s * self.d[k]) }
     }
     fn sdiv(self, s: f64) -> Self {
         self.smul(1.0 / s)
     }
     fn rsub(self, s: f64) -> Self {
-        Self { v: s - self.v, d: [-self.d[0], -self.d[1]] }
+        Self { v: s - self.v, d: std::array::from_fn(|k| -self.d[k]) }
     }
     fn subs(self, s: f64) -> Self {
         Self { v: self.v - s, d: self.d }
+    }
+    /// `x * Inv1 (y)`
+    fn div(self, o: Self) -> Self {
+        let iv = 1.0 / o.v;
+        let inv = Self { v: 1.0 / o.v, d: std::array::from_fn(|k| (-(iv * iv)) * o.d[k]) };
+        self.mul(inv)
+    }
+    fn clamp_apex(mut self) -> Self {
+        self.v = self.v.clamp_apex();
+        self
     }
 }
 
@@ -1316,6 +1345,335 @@ impl<'m> CurvedEvaluator<'m> {
                 }
             }
             t => panic!("curved surface element of type {t:?} not handled"),
+        }
+        mx
+    }
+}
+
+impl CurvedEvaluator<'_> {
+    /// The point of volume element `ei` at `xi` and its Jacobian
+    /// (`CalcElementTransformation` through `EvaluateMappingAD`).
+    ///
+    /// # Panics
+    ///
+    /// For rational curving and element types other than tets, prisms,
+    /// pyramids and hexes.
+    pub fn element_transformation(&self, ei: usize, xi: [f64; 3]) -> (Point3, [[f64; 3]; 3]) {
+        let m = self.volume_mapping(ei, Ad::<3>::var(xi[0], 0), Ad::<3>::var(xi[1], 1), Ad::<3>::var(xi[2], 2));
+        (Point3::new(m[0].v, m[1].v, m[2].v), [m[0].d, m[1].d, m[2].d])
+    }
+
+    /// `EvaluateMappingAD (ElementInfo, x, y, z)`.
+    fn volume_mapping<T: Scalar>(&self, ei: usize, x: T, y: T, z: T) -> [T; 3] {
+        let ce = &self.mesh.curved;
+        assert!(!(ce.rational && ce.order >= 2), "rational curved elements are not ported");
+        let el = &self.mesh.volume_elements()[ei];
+        let typ = el.typ();
+        let mut mx = [T::cst(0.0); 3];
+        let add = |mx: &mut [T; 3], c: Vec3, s: T| {
+            for k in 0..3 {
+                mx[k] = mx[k].add(s.smul(c[k]));
+            }
+        };
+        let pt = |j: usize| self.pt(el[j]).to_vector();
+        let order1 = ce.order == 1;
+        let (edgenrs, facenrs) = if order1 {
+            (Vec::new(), Vec::new())
+        } else {
+            let edges = self.topo.element_edges(typ, el.pnums());
+            let faces = typ
+                .faces()
+                .iter()
+                .map(|f| {
+                    let nv = if f[3] < 0 { 3 } else { 4 };
+                    let v: Vec<PointIndex> = f[..nv].iter().map(|&k| el[k as usize]).collect();
+                    self.topo.face_of[&Topo::key(&v)]
+                })
+                .collect();
+            (edges, faces)
+        };
+        let ecoef = |e: usize, i: usize| ce.edgecoeffs[ce.edgecoeffsindex[e] as usize + i];
+        let fcoef = |f: usize, i: usize| ce.facecoeffs[ce.facecoeffsindex[f] as usize + i];
+        let sorted_edge = |i: usize| {
+            let e = typ.edges()[i];
+            let (mut a, mut b) = (e[0] as usize, e[1] as usize);
+            if el[a] > el[b] {
+                std::mem::swap(&mut a, &mut b);
+            }
+            (a, b)
+        };
+        let scaled_trig = |mx: &mut [T; 3], forder: i32, f: usize, sx: T, sy: T, t: T, lamf: Option<T>| {
+            let bub = t.add(sx).sub(sy).mul(sy).mul(t.sub(sx).sub(sy));
+            let mut ii = 0;
+            self.jacpols2[2].evaluate_scaled_lambda(forder - 3, sx, t.sub(sy), |ix, valx| {
+                self.jacpols2[2 * ix + 5].evaluate_scaled_lambda(
+                    forder - 3 - ix as i32,
+                    sy.smul(2.0).subs(1.0),
+                    t,
+                    |_, valy| {
+                        let shape = bub.mul(valx).mul(valy);
+                        let c = fcoef(f, ii);
+                        for k in 0..3 {
+                            mx[k] = match lamf {
+                                Some(l) => mx[k].add(l.smul(c[k]).mul(shape)),
+                                None => mx[k].add(shape.smul(c[k])),
+                            };
+                        }
+                        ii += 1;
+                    },
+                );
+            });
+        };
+        match typ {
+            ElementType::Tet => {
+                let lami = [x, y, z, x.rsub(1.0).sub(y).sub(z)];
+                for j in 0..4 {
+                    add(&mut mx, pt(j), lami[j]);
+                }
+                if order1 {
+                    return mx;
+                }
+                for i in 0..6 {
+                    let eorder = ce.edgeorder[edgenrs[i]];
+                    if eorder >= 2 {
+                        let (a, b) = sorted_edge(i);
+                        scaled_edge_shape_lambda(eorder, lami[a].sub(lami[b]), lami[a].add(lami[b]), |j, shape| {
+                            add(&mut mx, ecoef(edgenrs[i], j), shape)
+                        });
+                    }
+                }
+                let faces = typ.faces();
+                for i in 0..4 {
+                    let forder = ce.faceorder[facenrs[i]];
+                    if forder >= 3 {
+                        let mut fnums = [faces[i][0] as usize, faces[i][1] as usize, faces[i][2] as usize];
+                        if el[fnums[0]] > el[fnums[1]] {
+                            fnums.swap(0, 1);
+                        }
+                        if el[fnums[1]] > el[fnums[2]] {
+                            fnums.swap(1, 2);
+                        }
+                        if el[fnums[0]] > el[fnums[1]] {
+                            fnums.swap(0, 1);
+                        }
+                        let t = lami[fnums[0]].add(lami[fnums[1]]).add(lami[fnums[2]]);
+                        scaled_trig(
+                            &mut mx,
+                            forder,
+                            facenrs[i],
+                            lami[fnums[1]].sub(lami[fnums[0]]),
+                            lami[fnums[2]],
+                            t,
+                            None,
+                        );
+                    }
+                }
+            }
+            ElementType::Hex => {
+                let (ox, oy, oz) = (x.rsub(1.0), y.rsub(1.0), z.rsub(1.0));
+                let lami = [
+                    ox.mul(oy).mul(oz),
+                    x.mul(oy).mul(oz),
+                    x.mul(y).mul(oz),
+                    ox.mul(y).mul(oz),
+                    ox.mul(oy).mul(z),
+                    x.mul(oy).mul(z),
+                    x.mul(y).mul(z),
+                    ox.mul(y).mul(z),
+                ];
+                for j in 0..8 {
+                    add(&mut mx, pt(j), lami[j]);
+                }
+                if order1 {
+                    return mx;
+                }
+                let mu = [
+                    ox.add(oy).add(oz),
+                    x.add(oy).add(oz),
+                    x.add(y).add(oz),
+                    ox.add(y).add(oz),
+                    ox.add(oy).add(z),
+                    x.add(oy).add(z),
+                    x.add(y).add(z),
+                    ox.add(y).add(z),
+                ];
+                for i in 0..12 {
+                    let eorder = ce.edgeorder[edgenrs[i]];
+                    if eorder >= 2 {
+                        let (a, b) = sorted_edge(i);
+                        let lame = lami[a].add(lami[b]);
+                        edge_shape_lambda(eorder, mu[a].sub(mu[b]), |j, shape| {
+                            add(&mut mx, ecoef(edgenrs[i], j), lame.mul(shape))
+                        });
+                    }
+                }
+                let faces = typ.faces();
+                for i in 0..6 {
+                    let forder = ce.faceorder[facenrs[i]];
+                    if forder >= 2 {
+                        let fv = |j: usize| faces[i][j] as usize;
+                        let mut fmin = 0;
+                        for j in 1..4 {
+                            if el[fv(j)] < el[fv(fmin)] {
+                                fmin = j;
+                            }
+                        }
+                        let (mut fx, mut fy) = ((fmin + 1) % 4, (fmin + 3) % 4);
+                        if el[fv(fy)] < el[fv(fx)] {
+                            std::mem::swap(&mut fx, &mut fy);
+                        }
+                        let lamf = lami[fv(0)].add(lami[fv(1)]).add(lami[fv(2)]).add(lami[fv(3)]);
+                        let (qx, qy) = (mu[fv(fx)].sub(mu[fv(fmin)]), mu[fv(fy)].sub(mu[fv(fmin)]));
+                        let bub = qx.mul(qx).rsub(1.0).mul(qy.mul(qy).rsub(1.0));
+                        let mut ii = 0;
+                        self.jacpol22.evaluate_lambda(forder - 2, qx, |_, valx| {
+                            self.jacpol22.evaluate_lambda(forder - 2, qy, |_, valy| {
+                                let shape = bub.mul(valx).mul(valy);
+                                let c = fcoef(facenrs[i], ii);
+                                for k in 0..3 {
+                                    mx[k] = mx[k].add(lamf.smul(c[k]).mul(shape));
+                                }
+                                ii += 1;
+                            });
+                        });
+                    }
+                }
+            }
+            ElementType::Prism => {
+                let l3 = x.rsub(1.0).sub(y);
+                let lami = [x, y, l3, x, y, l3];
+                let oz = z.rsub(1.0);
+                let lamiz = [oz, oz, oz, z, z, z];
+                let sigma: [T; 6] = std::array::from_fn(|i| lami[i].add(lamiz[i]));
+                for j in 0..6 {
+                    add(&mut mx, pt(j), lami[j].mul(lamiz[j]));
+                }
+                if order1 {
+                    return mx;
+                }
+                for i in 0..6 {
+                    let eorder = ce.edgeorder[edgenrs[i]];
+                    if eorder >= 2 {
+                        let (a, b) = sorted_edge(i);
+                        scaled_edge_shape_lambda(eorder, lami[a].sub(lami[b]), lami[a].add(lami[b]), |j, shape| {
+                            add(&mut mx, ecoef(edgenrs[i], j), lamiz[a].mul(shape))
+                        });
+                    }
+                }
+                for i in 6..9 {
+                    let eorder = ce.edgeorder[edgenrs[i]];
+                    if eorder >= 2 {
+                        let (a, b) = sorted_edge(i);
+                        let bubxy = lami[a];
+                        edge_shape_lambda(eorder, lamiz[a].sub(lamiz[b]), |j, shape| {
+                            add(&mut mx, ecoef(edgenrs[i], j), bubxy.mul(shape))
+                        });
+                    }
+                }
+                let faces = typ.faces();
+                for i in 0..2 {
+                    let forder = ce.faceorder[facenrs[i]];
+                    if forder < 3 {
+                        continue;
+                    }
+                    let mut fav = [faces[i][0] as usize, faces[i][1] as usize, faces[i][2] as usize];
+                    if el[fav[0]] > el[fav[1]] {
+                        fav.swap(0, 1);
+                    }
+                    if el[fav[1]] > el[fav[2]] {
+                        fav.swap(1, 2);
+                    }
+                    if el[fav[0]] > el[fav[1]] {
+                        fav.swap(0, 1);
+                    }
+                    let lamf = lamiz[fav[0]];
+                    scaled_trig(
+                        &mut mx,
+                        forder,
+                        facenrs[i],
+                        lami[fav[2]].sub(lami[fav[1]]),
+                        lami[fav[0]],
+                        T::cst(1.0),
+                        Some(lamf),
+                    );
+                }
+                for i in 2..5 {
+                    let forder = ce.faceorder[facenrs[i]];
+                    if forder >= 2 {
+                        let fv = |j: usize| faces[i][j] as usize;
+                        let mut fmin = 0;
+                        for j in 1..4 {
+                            if el[fv(j)] < el[fv(fmin)] {
+                                fmin = j;
+                            }
+                        }
+                        let (mut fx, mut fy) = ((fmin + 1) % 4, (fmin + 3) % 4);
+                        if el[fv(fy)] < el[fv(fx)] {
+                            std::mem::swap(&mut fx, &mut fy);
+                        }
+                        let qx = sigma[fv(fx)].sub(sigma[fv(fmin)]);
+                        let qy = sigma[fv(fy)].sub(sigma[fv(fmin)]);
+                        let (mut sx, mut sy) = (T::cst(1.0), T::cst(1.0));
+                        if fv(fmin) / 3 == fv(fx) / 3 {
+                            sx = lami[fv(fmin)].add(lami[fv(fx)]);
+                        } else {
+                            sy = lami[fv(fmin)].add(lami[fv(fy)]);
+                        }
+                        let bub = qx.mul(qx).rsub(1.0).mul(qy.mul(qy).rsub(1.0));
+                        let mut ii = 0;
+                        self.jacpol22.evaluate_scaled_lambda(forder - 2, qx, sx, |_, valx| {
+                            self.jacpol22.evaluate_scaled_lambda(forder - 2, qy, sy, |_, valy| {
+                                let shape = bub.mul(valx).mul(valy);
+                                add(&mut mx, fcoef(facenrs[i], ii), shape);
+                                ii += 1;
+                            });
+                        });
+                    }
+                }
+            }
+            ElementType::Pyramid => {
+                let z = z.clamp_apex();
+                let den = z.rsub(1.0);
+                let xt = x.div(den);
+                let yt = y.div(den);
+                let (oxt, oyt) = (xt.rsub(1.0), yt.rsub(1.0));
+                let sigma = [oxt.add(oyt), xt.add(oyt), xt.add(yt), oxt.add(yt)];
+                let lambda = [oxt.mul(oyt), xt.mul(oyt), xt.mul(yt), oxt.mul(yt)];
+                let oz = z.rsub(1.0);
+                let lambda3d = [lambda[0].mul(oz), lambda[1].mul(oz), lambda[2].mul(oz), lambda[3].mul(oz), z];
+                for j in 0..5 {
+                    add(&mut mx, pt(j), lambda3d[j]);
+                }
+                if order1 {
+                    return mx;
+                }
+                for i in 0..4 {
+                    let eorder = ce.edgeorder[edgenrs[i]];
+                    if eorder >= 2 {
+                        let (a, b) = sorted_edge(i);
+                        let fac = lambda[a].add(lambda[b]);
+                        scaled_edge_shape_lambda(
+                            eorder,
+                            sigma[a].sub(sigma[b]).mul(z.rsub(1.0)),
+                            z.rsub(1.0),
+                            |j, shape| add(&mut mx, ecoef(edgenrs[i], j), fac.mul(shape)),
+                        );
+                    }
+                }
+                for i in 4..8 {
+                    let eorder = ce.edgeorder[edgenrs[i]];
+                    if eorder >= 2 {
+                        let (a, b) = sorted_edge(i);
+                        scaled_edge_shape_lambda(
+                            eorder,
+                            lambda3d[a].sub(lambda3d[b]),
+                            lambda3d[a].add(lambda3d[b]),
+                            |j, shape| add(&mut mx, ecoef(edgenrs[i], j), shape),
+                        );
+                    }
+                }
+            }
+            t => panic!("curved volume element of type {t:?} not handled"),
         }
         mx
     }
