@@ -329,6 +329,11 @@ impl Parser<'_> {
     fn parse_primary(&mut self) -> PResult<Rc<Solid>> {
         let s = &mut self.scan;
         match s.token {
+            Tok::Primitive(Prim::Tube | Prim::Gencyl) => {
+                // upstream's parser has no case for these keywords
+                let name = s.string_value.clone();
+                s.error(&format!("unknown primary {name}"))
+            }
             Tok::Primitive(p) => {
                 s.read_next();
                 match p {
@@ -573,10 +578,7 @@ impl Parser<'_> {
                         }
                         Ok(self.add(Box::new(polyhedron)))
                     }
-                    Prim::Tube | Prim::Gencyl => {
-                        let name = self.scan.string_value.clone();
-                        self.scan.error(&format!("primitive {name} not supported yet"))
-                    }
+                    Prim::Tube | Prim::Gencyl => unreachable!(),
                 }
             }
             Tok::Str if self.geom.solid(&s.string_value).is_some() => {
