@@ -89,9 +89,12 @@ fn step_keeps_names_colours_and_sizes() {
     }
     assert_eq!(g.faces[bt].properties().name.as_deref(), Some("top's lid"));
     assert_eq!(g.faces[bt].properties().hpref, 1.0);
-    let named: Vec<_> = g.edges.iter().filter(|e| e.properties().name.as_deref() == Some("edge0")).collect();
+    let named: Vec<usize> =
+        (0..g.edges.len()).filter(|&e| g.edges[e].properties().name.as_deref() == Some("edge0")).collect();
     assert_eq!(named.len(), 1, "edge name");
-    assert_eq!(named[0].properties().maxh, 0.2);
+    // the faces' sizes pass on to their edges, as upstream
+    let expected = if g.faces[bi].edges().contains(&named[0]) { 0.1 } else { 0.2 };
+    assert_eq!(g.edges[named[0]].properties().maxh, expected);
     for (k, f) in g.faces.iter().enumerate() {
         if k != bi && k != bt {
             assert!(f.properties().name.is_none() && f.properties().col.is_none(), "face {k} got properties");
@@ -374,4 +377,39 @@ fn glued_cylinder_on_a_box() {
     let exact = 4.0 + std::f64::consts::PI * 0.25;
     assert!((volume(&mesh) - exact).abs() / exact < 0.02, "volume {}", volume(&mesh));
     check_glued(&sg, volume(&mesh));
+}
+
+/// 2D geometries of sheets: faces are domains, a sheet whose normal points
+/// down is turned over, and the triangles run counterclockwise.
+#[test]
+fn sheets_mesh_in_2d() {
+    let rect = record(|k| api::create_plane(k, Vec3::new(0.0, 0.0, 0.0), 2.0, 1.0).expect("plane"));
+    let down = solidcore_ops::surface::reverse_sheet(&rect).expect("turn over").0;
+    for (name, rec) in [("up", rect), ("down", down)] {
+        let sg = SolidGeometry::from_records_2d(vec![rec]).expect("geometry");
+        assert_eq!(sg.geometry.dimension, 2);
+        let mut mesh = Mesh::new();
+        let mp = MeshingParameters { maxh: 0.2, ..MeshingParameters::default() };
+        assert_eq!(sg.generate_mesh(&mut mesh, &mp), 0, "{name}");
+        assert_eq!(mesh.dimension(), 2, "{name}");
+        let mut area = 0.0;
+        for sel in mesh.surface_elements() {
+            let p: Vec<_> = sel.pnums()[..3].iter().map(|q| *mesh.points()[q.idx().expect("p")].point()).collect();
+            let a = 0.5 * ((p[1][0] - p[0][0]) * (p[2][1] - p[0][1]) - (p[1][1] - p[0][1]) * (p[2][0] - p[0][0]));
+            assert!(a > 0.0, "{name}: clockwise triangle");
+            area += a;
+        }
+        assert!((area - 2.0).abs() < 1e-9, "{name}: area {area}");
+        for seg in mesh.segments() {
+            let ed = mesh.edge_descriptor(seg.index()).expect("edge descriptor");
+            assert!(ed.domain_in() == 1 || ed.domain_out() == 1, "{name}: boundary segment without the face");
+        }
+    }
+    let disc = record(|k| api::create_planar_circle(k, Vec3::new(0.0, 0.0, 0.0), 1.0).expect("disc"));
+    let sg = SolidGeometry::from_records_2d(vec![disc]).expect("geometry");
+    let mut mesh = Mesh::new();
+    let mp = MeshingParameters { maxh: 0.2, ..MeshingParameters::default() };
+    assert_eq!(sg.generate_mesh(&mut mesh, &mp), 0, "disc");
+    let n = mesh.surface_elements().len();
+    assert!(n > 50, "disc triangles {n}");
 }

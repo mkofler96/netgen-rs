@@ -88,6 +88,9 @@ struct ScEdge {
     t1: f64,
     length: f64,
     props: ShapeProperties,
+    /// 2D geometries: the faces on the edge's left and right.
+    domin: i32,
+    domout: i32,
 }
 
 impl ScEdge {
@@ -206,6 +209,12 @@ impl GeometryEdge for ScEdge {
     fn properties_mut(&mut self) -> &mut ShapeProperties {
         &mut self.props
     }
+    fn domin(&self) -> i32 {
+        self.domin
+    }
+    fn domout(&self) -> i32 {
+        self.domout
+    }
 }
 
 /// One use of an edge in a face loop: the edge, whether the loop runs from
@@ -234,6 +243,9 @@ struct ScFace {
     domout: i32,
     /// solidcore's display tessellation of the face, in its parameters
     triangulation: Option<UvTriangulation>,
+    /// Turned over (2D geometries whose face normal pointed down):
+    /// normal and boundary the other way.
+    reversed: bool,
 }
 
 impl ScFace {
@@ -376,7 +388,12 @@ impl ParametricSurface for ScFace {
                 f *= 4.0;
             }
         }
-        nv.normalized()
+        let nv = nv.normalized();
+        if self.reversed {
+            -1.0 * nv
+        } else {
+            nv
+        }
     }
     /// Newton from the given parameters, the global projection if that
     /// fails (`OCCSurface::Project`, which leaves trignum 1).
@@ -457,6 +474,20 @@ impl GeometryFace for ScFace {
                 }
             }
             segs.extend(es);
+        }
+        if self.reversed {
+            segs.reverse();
+            for s in &mut segs {
+                let (a, b) = (s[0], s[1]);
+                s[0] = b;
+                s[1] = a;
+                let (g0, g1) = (*s.epgeominfo(0), *s.epgeominfo(1));
+                *s.epgeominfo_mut(0) = g1;
+                *s.epgeominfo_mut(1) = g0;
+                let (h0, h1) = (*s.geominfo(0), *s.geominfo(1));
+                *s.geominfo_mut(0) = h1;
+                *s.geominfo_mut(1) = h0;
+            }
         }
         segs
     }
@@ -567,13 +598,18 @@ impl GeometryFace for ScFace {
         }
     }
     fn normal(&self, p: &Point3, gi: Option<&PointGeomInfo>) -> Vec3 {
-        match gi {
+        let n = match gi {
             Some(gi) => self.normal_uv(gi.u, gi.v),
             None => {
                 let mut q = *p;
                 let g = GeometryFace::project(self, &mut q);
                 self.normal_uv(g.u, g.v)
             }
+        };
+        if self.reversed {
+            -1.0 * n
+        } else {
+            n
         }
     }
     fn properties(&self) -> &ShapeProperties {
@@ -671,6 +707,8 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
             t1: e.interval[1],
             length: 0.0,
             props: ShapeProperties::default(),
+            domin: -1,
+            domout: -1,
         };
         if let Some(tol) = parts.glue {
             if let Some(m) = (0..eo).find_map(|k| same_edge(&parts.edges[k], &edge, tol).map(|f| (k, f))) {
@@ -771,6 +809,7 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
             domin: domin[fi],
             domout: domout[fi],
             triangulation: None,
+            reversed: false,
         };
         // the surface inside the parameter box, sampled
         let mut bbox = face.bbox;
@@ -866,7 +905,19 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
 ///
 /// If a curve or surface of a record cannot be evaluated.
 pub fn geometry_from_records(recs: &[Brep]) -> Result<NetgenGeometry, GeometryError> {
-    build(recs, None)
+    build(recs, None, 3)
+}
+
+/// A 2D geometry of planar sheets in the xy plane (upstream's OCC geometry
+/// of dimension 2): the faces are the domains, each edge has the faces on
+/// its left and right, and faces whose normal points down are turned over
+/// (`FixFaceOrientation`, judged at the face's first vertex).
+///
+/// # Errors
+///
+/// As [`geometry_from_records`].
+pub fn geometry_from_records_2d(recs: &[Brep]) -> Result<NetgenGeometry, GeometryError> {
+    build(recs, None, 2)
 }
 
 /// [`geometry_from_records`] with the records glued: vertices, edges and
@@ -886,13 +937,33 @@ pub fn geometry_from_records_glued(recs: &[Brep]) -> Result<NetgenGeometry, Geom
             b.add(&Point3::new(v.point[0], v.point[1], v.point[2]));
         }
     }
-    build(recs, Some(1e-6 * b.diam().max(1e-300)))
+    build(recs, Some(1e-6 * b.diam().max(1e-300)), 3)
 }
 
-fn build(recs: &[Brep], glue: Option<f64>) -> Result<NetgenGeometry, GeometryError> {
+fn build(recs: &[Brep], glue: Option<f64>, dimension: i32) -> Result<NetgenGeometry, GeometryError> {
     let mut parts = Parts { glue, ..Parts::default() };
     for rec in recs {
         add_record(&mut parts, rec)?;
+    }
+    if dimension == 2 {
+        for (k, f) in parts.faces.iter_mut().enumerate() {
+            if let Some(u) = f.uses.first() {
+                let e = &parts.edges[u.edge];
+                let v = if u.forward { e.v[0] } else { e.v[1] };
+                let p = parts.vertices[v].p;
+                if GeometryFace::normal(f, &p, None)[2] < 0.0 {
+                    f.reversed = true;
+                }
+            }
+            for u in &f.uses {
+                let e = &mut parts.edges[u.edge];
+                if u.forward != f.reversed {
+                    e.domin = k as i32;
+                } else {
+                    e.domout = k as i32;
+                }
+            }
+        }
     }
     let mut bounding_box = BBox::<3>::empty();
     for f in &parts.faces {
@@ -916,7 +987,7 @@ fn build(recs: &[Brep], glue: Option<f64>) -> Result<NetgenGeometry, GeometryErr
         bounding_box,
         face_meshing: FaceMeshing::Occ,
         identifications: Default::default(),
-        dimension: 3,
+        dimension,
         geomtype: netgen_mesh::GeomType::OCC,
     })
 }

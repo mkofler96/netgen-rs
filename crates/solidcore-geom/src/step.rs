@@ -632,6 +632,7 @@ pub fn read_step_geometry(text: &str) -> Result<(SolidGeometry, Vec<String>), Ge
     if have_idents {
         geo.process_identifications();
     }
+    sg.propagate_maxh();
     Ok((sg, failures))
 }
 
@@ -734,5 +735,41 @@ impl SolidGeometry {
             *self = Self::from_records(records)?;
         }
         Ok(changed)
+    }
+}
+
+impl SolidGeometry {
+    /// A 2D geometry of planar sheets in the xy plane (upstream's OCC
+    /// geometry with dimension 2), see
+    /// [`geometry_from_records_2d`](crate::geometry_from_records_2d).
+    ///
+    /// # Errors
+    ///
+    /// If a curve or surface cannot be evaluated.
+    pub fn from_records_2d(records: Vec<Brep>) -> Result<Self, GeometryError> {
+        Ok(Self { geometry: crate::geometry_from_records_2d(&records)?, records })
+    }
+
+    /// Passes the solids' maximal mesh sizes on to their faces and the
+    /// faces' to their edges, as upstream does when it builds the geometry
+    /// (`BuildFMap`); call it after changing solid or face sizes.
+    pub fn propagate_maxh(&mut self) {
+        let geo = &mut self.geometry;
+        for f in geo.faces.iter_mut() {
+            let mut h = f.properties().maxh;
+            for d in [f.domin(), f.domout()] {
+                if let Some(s) = usize::try_from(d).ok().and_then(|d| geo.solids.get(d)) {
+                    h = h.min(s.maxh);
+                }
+            }
+            f.properties_mut().maxh = h;
+        }
+        for k in 0..geo.faces.len() {
+            let h = geo.faces[k].properties().maxh;
+            for e in geo.faces[k].edges().to_vec() {
+                let p = geo.edges[e].properties_mut();
+                p.maxh = p.maxh.min(h);
+            }
+        }
     }
 }
