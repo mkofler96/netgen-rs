@@ -280,6 +280,17 @@ static void Dump(const std::string &name, Ngx_Mesh &m, bool hier) {
     for (int j = 0; j < ne; j++) os << " " << pe[2 * j] << "-" << pe[2 * j + 1];
   }
   os << "\n";
+  if (Ng_GetNSE() >= 2) {
+    Ng_SetSurfaceElementOrders(1, 3, 2);
+    Ng_SetSurfaceElementOrder(2, 4);
+    int ox, oy;
+    os << "sorder " << Ng_GetSurfaceElementOrder(1) << " " << m.GetSurfaceElementOrder(2);
+    for (int i : {1, 2}) {
+      Ng_GetSurfaceElementOrders(i, &ox, &oy);
+      os << " " << ox << " " << oy;
+    }
+    os << "\n";
+  }
   WriteFile(name + ".ngx.txt", os.str());
   std::printf("%s: %d elements\n", name.c_str(), Ng_GetNE());
 }

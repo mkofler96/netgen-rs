@@ -330,6 +330,20 @@ fn dump(m: &NgxMesh, hier: bool) -> String {
     os
 }
 
+fn sorder(m: &mut NgxMesh) -> String {
+    if m.ng_get_nse() < 2 {
+        return String::new();
+    }
+    m.set_surface_element_orders(1, 3, 2);
+    m.set_surface_element_order(2, 4);
+    let mut os = format!("sorder {} {}", m.surface_element_order(1), m.surface_element_order(2));
+    for i in [1, 2] {
+        let [ox, oy] = m.surface_element_orders(i);
+        os += &format!(" {ox} {oy}");
+    }
+    os + "\n"
+}
+
 fn csg(path: &str, maxh: f64) -> (netgen_csg::csgeom::CsGeometry, Mesh) {
     let src = std::fs::read_to_string(crates(path)).expect("geo");
     let mut geom = load_geo(&src).expect("parse geo");
@@ -352,7 +366,9 @@ fn ngx_mesh_matches_cpp() {
         let (geom, mesh) = csg("csg/tests/data/geo/sphere.geo", 1e10);
         let mut m = NgxMesh::new(mesh, Some(Box::new(geom)));
         m.curve(3);
-        cmp("sphere_curved.ngx.txt", dump(&m, false));
+        let mut s = dump(&m, false);
+        s += &sorder(&mut m);
+        cmp("sphere_curved.ngx.txt", s);
     }
     {
         let geo = SplineGeometry2d::load(crates("geom2d/tests/data/in2d/square.in2d")).expect("in2d");
@@ -361,12 +377,16 @@ fn ngx_mesh_matches_cpp() {
         mesh_from_spline_2d(&geo, &mut mesh, &mp).expect("2d mesh");
         let mut m = NgxMesh::new(mesh, Some(Box::new(geo)));
         m.curve(2);
-        cmp("square_quad.ngx.txt", dump(&m, false));
+        let mut s = dump(&m, false);
+        s += &sorder(&mut m);
+        cmp("square_quad.ngx.txt", s);
     }
     {
         let (geom, mesh) = csg("nglib/tests/data/bisect/periodcube.geo", 0.5);
-        let m = NgxMesh::new(mesh, Some(Box::new(geom)));
-        cmp("periodcube.ngx.txt", dump(&m, false));
+        let mut m = NgxMesh::new(mesh, Some(Box::new(geom)));
+        let mut s = dump(&m, false);
+        s += &sorder(&mut m);
+        cmp("periodcube.ngx.txt", s);
     }
     {
         let (geom, mesh) = csg("csg/tests/data/geo/sphere.geo", 1e10);
@@ -381,7 +401,9 @@ fn ngx_mesh_matches_cpp() {
             }
         }
         m.refine(RefinementType::H, false);
-        cmp("sphere_refined.ngx.txt", dump(&m, true));
+        let mut s = dump(&m, true);
+        s += &sorder(&mut m);
+        cmp("sphere_refined.ngx.txt", s);
     }
     {
         let (geom, mesh) = csg("nglib/tests/data/hp/lshape3d_hp.geo", 0.5);
@@ -393,7 +415,9 @@ fn ngx_mesh_matches_cpp() {
         }
         os += "\n";
         cmp("lshape3d_hp.levels.txt", os);
-        cmp("lshape3d_hp.ngx.txt", dump(&m, false));
+        let mut s = dump(&m, false);
+        s += &sorder(&mut m);
+        cmp("lshape3d_hp.ngx.txt", s);
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }

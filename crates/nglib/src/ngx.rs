@@ -871,6 +871,31 @@ impl NgxMesh {
         }
     }
 
+    /// The order of surface element `enr` (1-based)
+    /// (`GetSurfaceElementOrder`).
+    pub fn surface_element_order(&self, enr: usize) -> i32 {
+        i32::from(self.mesh.hp_info_surface(SurfaceElementIndex::from_usize(enr - 1)).orderx)
+    }
+
+    /// The orders of surface element `enr` (1-based)
+    /// (`Ng_GetSurfaceElementOrders`).
+    pub fn surface_element_orders(&self, enr: usize) -> [i32; 2] {
+        let h = self.mesh.hp_info_surface(SurfaceElementIndex::from_usize(enr - 1));
+        [i32::from(h.orderx), i32::from(h.ordery)]
+    }
+
+    /// Sets the order of surface element `enr` (1-based)
+    /// (`Ng_SetSurfaceElementOrder`).
+    pub fn set_surface_element_order(&mut self, enr: usize, order: i32) {
+        self.set_surface_element_orders(enr, order, order);
+    }
+
+    /// Sets the orders of surface element `enr` (1-based)
+    /// (`Ng_SetSurfaceElementOrders`).
+    pub fn set_surface_element_orders(&mut self, enr: usize, ox: i32, oy: i32) {
+        self.mesh.set_order_surface(SurfaceElementIndex::from_usize(enr - 1), ox, oy);
+    }
+
     /// The cluster representative of vertex `vi` (1-based)
     /// (`GetClusterRepVertex`).
     pub fn cluster_rep_vertex(&self, vi: usize) -> i32 {
