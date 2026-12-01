@@ -116,6 +116,46 @@ impl DenseMatrix {
             prod[i] = sum;
         }
     }
+
+    /// Solves `self * sol = v` by Gaussian elimination without pivoting,
+    /// leaving the eliminated matrix behind (`SolveDestroy`; upstream's
+    /// Cholesky branch is disabled).
+    ///
+    /// # Panics
+    ///
+    /// If the matrix is not square or `v` does not fit.
+    pub fn solve_destroy(&mut self, v: &[f64]) -> Vec<f64> {
+        assert!(self.width == self.height, "SolveDestroy: matrix not square");
+        assert!(self.width == v.len(), "SolveDestroy: matrix and vector don't fit");
+        let n = self.height;
+        let w = self.width;
+        let mut sol = v.to_vec();
+        for i in 0..n {
+            for j in i + 1..n {
+                let q = self.data[j * w + i] / self.data[i * w + i];
+                if q != 0.0 {
+                    for k in i + 1..n {
+                        self.data[j * w + k] -= q * self.data[i * w + k];
+                    }
+                    sol[j] -= q * sol[i];
+                }
+            }
+        }
+        for i in (0..n).rev() {
+            let mut q = sol[i];
+            for j in i + 1..n {
+                q -= self.data[i * w + j] * sol[j];
+            }
+            sol[i] = q / self.data[i * w + i];
+        }
+        sol
+    }
+
+    /// [`solve_destroy`](Self::solve_destroy) on a copy (`Solve`).
+    pub fn solve(&self, v: &[f64]) -> Vec<f64> {
+        let mut temp = Self { height: self.height, width: self.width, data: self.data.clone() };
+        temp.solve_destroy(v)
+    }
 }
 
 /// `m2 = m1^-1` (`CalcInverse(DenseMatrix, DenseMatrix)`).

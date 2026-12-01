@@ -553,6 +553,7 @@ pub fn generate_mesh(
     if mparam.perfstepsstart > mparam.perfstepsend {
         return Some(());
     }
+    geom.terminate = false;
     let mut success = true;
     if mparam.perfstepsstart <= MESHCONST_MESHEDGES {
         *mesh = Mesh::new();

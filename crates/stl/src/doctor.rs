@@ -1,11 +1,13 @@
-//! The batch functions of the STL doctor (`stlgeom.cpp`): marking dirty,
-//! reverted and inconsistent triangles, smoothing the normals of dirty
-//! triangles and moving the points of reverted ones. The interactive edge
-//! editing (selection, confirm/exclude/candidate edges, external edges)
-//! belongs to upstream's GUI and is not ported.
+//! The batch functions of the STL doctor (`stlgeom.cpp`, `stltopology.cpp`):
+//! marking dirty, reverted, inconsistent and non-smooth triangles, smoothing
+//! normals and points, normals from the geometry, removing dirty triangles,
+//! inverting, deleting and orienting triangles, and geometry statistics.
+//! The interactive edge editing (selection, confirm/exclude/candidate
+//! edges, external edges) belongs to upstream's GUI and is not ported.
 
 use netgen_gprim::geom3d::angle;
-use netgen_gprim::{dist, Point3};
+use netgen_gprim::{dist, Point3, Vec3};
+use netgen_meshing::linalg::DenseMatrix;
 
 use crate::geom::StlGeometry;
 use crate::tool::StlParameters;
@@ -19,11 +21,14 @@ pub struct StlDoctorParameters {
     /// Angle in degrees above which triangles are reverted
     /// (`smoothangle`).
     pub smoothangle: f64,
+    /// Weight of the neighbours' normals against the geometry when
+    /// smoothing normals (`smoothnormalsweight`).
+    pub smoothnormalsweight: f64,
 }
 
 impl Default for StlDoctorParameters {
     fn default() -> Self {
-        Self { dirtytrigfact: 0.001, smoothangle: 90.0 }
+        Self { dirtytrigfact: 0.001, smoothangle: 90.0, smoothnormalsweight: 0.2 }
     }
 }
 
@@ -211,5 +216,312 @@ impl StlGeometry {
         self.calcedgedataanglesnew = true;
         self.mark_dirty_trigs(stlparam, doctor);
         (1..=self.nt()).filter(|&i| self.is_marked_trig(i)).count()
+    }
+    /// Builds the edges per point if there are none, as upstream's
+    /// `GetNEPP` does on first use.
+    fn ensure_edges_per_point(&mut self) {
+        if self.edgesperpoint.is_empty() {
+            self.build_edges_per_point();
+        }
+    }
+
+    /// Marks the triangles whose stored normal is more than the `yangle`
+    /// away from a neighbour's across a non-edge (`MarkNonSmoothNormals`);
+    /// returns their number.
+    pub fn mark_non_smooth_normals(&mut self, stlparam: &StlParameters) -> usize {
+        self.init_marked_trigs();
+        self.ensure_edges_per_point();
+        let dirtyangle = stlparam.yangle / 180. * std::f64::consts::PI;
+        let mut cnt = 0;
+        for i in 1..=self.nt() {
+            for j in 1..=self.n_neighbour_trigs(i) {
+                let nb = self.neighbour_trig(i, j);
+                if self.trig_angle(i, nb) > dirtyangle {
+                    let (lp1, lp2) = self.triangle(i).neighbour_points(self.triangle(nb));
+                    if !self.is_edge(lp1, lp2) && !self.is_marked_trig(i) {
+                        self.set_marked_trig(i, 1);
+                        cnt += 1;
+                    }
+                }
+            }
+        }
+        cnt
+    }
+
+    /// Recomputes each normal as the least squares compromise between the
+    /// geometric normal (weight `1 - smoothnormalsweight`) and the
+    /// neighbours' normals across non-edges, both measured along the sides
+    /// (`SmoothNormals`). Builds the edges first.
+    ///
+    /// A side without a neighbour (an open surface) makes upstream read
+    /// triangle 0; its neighbour term is left out here.
+    pub fn smooth_normals(&mut self, stlparam: &StlParameters, doctor: &StlDoctorParameters) {
+        self.terminate = false;
+        self.build_edges(stlparam);
+        let wnb = doctor.smoothnormalsweight;
+        let wgeom = 1. - wnb;
+        for i in 1..=self.nt() {
+            let trig = self.triangle(i).clone();
+            let mut m = DenseMatrix::square(3);
+            let mut rhs = [0.0; 3];
+            let mut hv2 = [0.0; 3];
+            let ngeom = trig.geom_normal(&self.points).normalized();
+            for j in 1..=3 {
+                let pi1 = trig.pnum_mod(j);
+                let pi2 = trig.pnum_mod(j + 1);
+                let ri = self.point(pi2) - self.point(pi1);
+                let mut hm = DenseMatrix::square(3);
+                for k in 0..3 {
+                    for l in 0..3 {
+                        *hm.at_mut(k, l) = wgeom * ri[k] * ri[l];
+                    }
+                }
+                hm.mult(&[ngeom[0], ngeom[1], ngeom[2]], &mut hv2);
+                for k in 0..3 {
+                    rhs[k] += hv2[k];
+                    for l in 0..3 {
+                        *m.at_mut(k, l) += hm.at(k, l);
+                    }
+                }
+                let mut nbt = 0;
+                for k in 1..=self.n_neighbour_trigs(i) {
+                    let nb = self.neighbour_trig(i, k);
+                    let (fp1, fp2) = trig.neighbour_points(self.triangle(nb));
+                    if fp1 == pi1 && fp2 == pi2 {
+                        nbt = nb;
+                    }
+                }
+                if nbt == 0 {
+                    continue;
+                }
+                let nnb = self.triangle(nbt).normal().normalized();
+                if !self.is_edge(pi1, pi2) {
+                    let lr2 = ri * ri;
+                    for k in 0..3 {
+                        for l in 0..k {
+                            *hm.at_mut(k, l) = -wnb * ri[k] * ri[l];
+                            *hm.at_mut(l, k) = -wnb * ri[k] * ri[l];
+                        }
+                        *hm.at_mut(k, k) = wnb * (lr2 - ri[k] * ri[k]);
+                    }
+                    hm.mult(&[nnb[0], nnb[1], nnb[2]], &mut hv2);
+                    for k in 0..3 {
+                        rhs[k] += hv2[k];
+                        for l in 0..3 {
+                            *m.at_mut(k, l) += hm.at(k, l);
+                        }
+                    }
+                }
+            }
+            let sol = m.solve(&rhs);
+            let mut newn = Vec3::new(sol[0], sol[1], sol[2]);
+            let len = newn.length() + 1e-24;
+            for c in 0..3 {
+                newn[c] /= len;
+            }
+            self.triangle_mut(i).set_normal(newn);
+        }
+    }
+
+    /// Sets each normal to the normalized geometric normal
+    /// (`CalcNormalsFromGeometry`).
+    pub fn calc_normals_from_geometry(&mut self) {
+        for i in 1..=self.nt() {
+            let tr = self.triangle(i);
+            let (ap1, ap2, ap3) = (self.point(tr.p(0)), self.point(tr.p(1)), self.point(tr.p(2)));
+            let mut normal = (ap2 - ap1).cross(&(ap3 - ap1));
+            let len = normal.length();
+            if len != 0.0 {
+                for c in 0..3 {
+                    normal[c] /= len;
+                }
+            }
+            self.triangle_mut(i).set_normal(normal);
+        }
+        self.calcedgedataanglesnew = true;
+    }
+
+    /// Removes, one at a time, the triangles with fewer than three
+    /// neighbours, a point in at most two triangles or a repeated point,
+    /// then rebuilds the neighbours (`DestroyDirtyTrigs`).
+    ///
+    /// As upstream, the neighbour and point tables are not rebuilt between
+    /// removals, so later triangles are judged by the tables of the
+    /// triangles that were at their numbers before.
+    pub fn destroy_dirty_trigs(&mut self) {
+        loop {
+            self.clear();
+            let mut changed = false;
+            for i in 1..=self.nt() {
+                let mut dirty = self.n_neighbour_trigs(i) < 3;
+                for j in 1..=3 {
+                    if self.n_trigs_per_point(self.triangle(i).pnum(j)) <= 2 {
+                        dirty = true;
+                    }
+                }
+                let t = self.triangle(i);
+                let (pi1, pi2, pi3) = (t.p(0), t.p(1), t.p(2));
+                if pi1 == pi2 || pi1 == pi3 || pi2 == pi3 {
+                    dirty = true;
+                }
+                if dirty {
+                    self.trias.remove(i as usize - 1);
+                    changed = true;
+                    break;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        self.find_neighbour_trigs();
+    }
+
+    /// Moves the points not on edges whose triangles' stored normals are
+    /// more than 1.1 rad off their geometric normals a tenth towards each
+    /// triangle's centre in turn, keeping moves that halve that error
+    /// (`SmoothGeometry`).
+    pub fn smooth_geometry(&mut self) {
+        self.ensure_edges_per_point();
+        let max_err = |geo: &Self, i: i32| {
+            let mut maxerr = 0.0;
+            for j in 1..=geo.n_trigs_per_point(i) {
+                let t = geo.triangle(geo.trig_per_point(i, j));
+                let err = angle(&t.normal(), &t.geom_normal(&geo.points));
+                if err > maxerr {
+                    maxerr = err;
+                }
+            }
+            maxerr
+        };
+        for i in 1..=self.np() {
+            if self.n_edges_per_point(i) != 0 {
+                continue;
+            }
+            let mut maxerr0 = max_err(self, i);
+            let mut pi = self.point(i);
+            if maxerr0 < 1.1 {
+                continue;
+            }
+            maxerr0 /= 2.;
+            for k in 1..=self.n_trigs_per_point(i) {
+                let trig = self.triangle(self.trig_per_point(i, k));
+                let c = netgen_gprim::point::center3(
+                    &self.point(trig.p(0)),
+                    &self.point(trig.p(1)),
+                    &self.point(trig.p(2)),
+                );
+                let np = pi + 0.1 * (c - pi);
+                self.points[i as usize - 1] = np;
+                if max_err(self, i) < maxerr0 {
+                    pi = np;
+                }
+            }
+            self.points[i as usize - 1] = pi;
+        }
+    }
+
+    /// Flips triangle `trig` and rebuilds the neighbours (`InvertTrig`);
+    /// does nothing for an invalid number.
+    pub fn invert_trig(&mut self, trig: i32) {
+        if trig >= 1 && trig <= self.nt() {
+            self.triangle_mut(trig).change_orientation();
+            self.find_neighbour_trigs();
+        }
+    }
+
+    /// Removes triangle `trig`, moving the last triangle to its number, and
+    /// rebuilds the neighbours (`DeleteTrig`); does nothing for an invalid
+    /// number.
+    pub fn delete_trig(&mut self, trig: i32) {
+        if trig >= 1 && trig <= self.nt() {
+            self.trias.swap_remove(trig as usize - 1);
+            self.find_neighbour_trigs();
+        }
+    }
+
+    /// Orients the triangles connected to `trig` like it, flipping those
+    /// that run against a neighbour already oriented, front by front, then
+    /// rebuilds the neighbours (`OrientAfterTrig`); returns how many
+    /// triangles were reached.
+    ///
+    /// # Panics
+    ///
+    /// On a triangle without a neighbour across a side (upstream reads out
+    /// of bounds).
+    pub fn orient_after_trig(&mut self, trig: i32) -> usize {
+        if trig < 1 || trig > self.nt() {
+            return 0;
+        }
+        let mut oriented = vec![false; self.nt() as usize];
+        oriented[trig as usize - 1] = true;
+        let mut list1 = vec![trig];
+        let mut cnt = 1;
+        while !list1.is_empty() {
+            let mut list2 = Vec::new();
+            for &t in &list1 {
+                for k in 1..=3 {
+                    let nt = self.triangle(t).nb_trig_num(k);
+                    assert!(nt >= 1, "OrientAfterTrig: triangle {t} has no neighbour");
+                    if !oriented[nt as usize - 1] {
+                        if self.triangle(t).is_wrong_neighbour_from(self.triangle(nt)) {
+                            self.triangle_mut(nt).change_orientation();
+                        }
+                        oriented[nt as usize - 1] = true;
+                        list2.push(nt);
+                        cnt += 1;
+                    }
+                }
+            }
+            list1 = list2;
+        }
+        self.find_neighbour_trigs();
+        cnt
+    }
+
+    /// The number of triangles, the bounding box (x, y, z ranges) and
+    /// whether every triangle has three neighbours (`STLInfo`).
+    pub fn stl_info(&self) -> [f64; 8] {
+        let b = self.bounding_box();
+        let (pmin, pmax) = (b.pmin(), b.pmax());
+        let cons = (1..=self.nt()).all(|i| self.n_neighbour_trigs(i) == 3);
+        [f64::from(self.nt()), pmin[0], pmax[0], pmin[1], pmax[1], pmin[2], pmax[2], f64::from(u8::from(cons))]
+    }
+
+    /// The number of separate bodies: triangles connected through
+    /// neighbours (`GetNOBodys`).
+    pub fn n_bodies(&self) -> usize {
+        let nt = self.nt() as usize;
+        let mut bodynum = vec![0; nt];
+        let mut marked = 0;
+        let mut starttrig = 1;
+        let mut bodycnt = 0;
+        while marked < nt {
+            for i in starttrig..=nt {
+                if bodynum[i - 1] == 0 {
+                    starttrig = i;
+                    break;
+                }
+            }
+            bodycnt += 1;
+            marked += 1;
+            bodynum[starttrig - 1] = bodycnt;
+            let mut todo = vec![starttrig as i32];
+            while !todo.is_empty() {
+                let mut next = Vec::new();
+                for &t in &todo {
+                    for k in 1..=self.n_neighbour_trigs(t) {
+                        let nnt = self.neighbour_trig(t, k);
+                        if bodynum[nnt as usize - 1] == 0 {
+                            next.push(nnt);
+                            bodynum[nnt as usize - 1] = bodycnt;
+                            marked += 1;
+                        }
+                    }
+                }
+                todo = next;
+            }
+        }
+        bodycnt
     }
 }

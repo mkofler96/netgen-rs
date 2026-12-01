@@ -1,5 +1,7 @@
-//! The batch STL doctor functions (marking dirty, reverted and inconsistent
-//! triangles, smoothing normals and points) compared with the C++ results
+//! The batch STL doctor functions (marking dirty, reverted, inconsistent and
+//! non-smooth triangles, smoothing normals, points and geometry, normals
+//! from the geometry, inverting, orienting, deleting and destroying
+//! triangles, statistics) compared with the C++ results
 //! (`goldens/cpp/stldoctor_golden.cpp`).
 
 use netgen_mesh::cpp_io::format_general;
@@ -54,13 +56,77 @@ fn run(file: &str, doctor: &StlDoctorParameters) -> String {
     os
 }
 
+fn info(os: &mut String, geo: &StlGeometry) {
+    *os += "info";
+    for d in geo.stl_info() {
+        *os += &format!(" {}", g(d));
+    }
+    *os += &format!("\nbodies {}\n", geo.n_bodies());
+}
+
+fn triangles(os: &mut String, geo: &StlGeometry) {
+    *os += &format!("triangles {}\n", geo.nt());
+    for i in 1..=geo.nt() {
+        let t = geo.triangle(i);
+        *os += &format!("{} {} {} nb", t.p(0), t.p(1), t.p(2));
+        for j in 1..=geo.n_neighbour_trigs(i) {
+            *os += &format!(" {}", geo.neighbour_trig(i, j));
+        }
+        let n = t.normal();
+        *os += &format!(" n {} {} {}\n", g(n[0]), g(n[1]), g(n[2]));
+    }
+}
+
+fn normals(os: &mut String, geo: &StlGeometry) {
+    *os += "normals\n";
+    for i in 1..=geo.nt() {
+        let n = geo.triangle(i).normal();
+        *os += &format!("{} {} {}\n", g(n[0]), g(n[1]), g(n[2]));
+    }
+}
+
+fn points(os: &mut String, geo: &StlGeometry) {
+    *os += "points\n";
+    for i in 1..=geo.np() {
+        let p = geo.point(i);
+        *os += &format!("{} {} {}\n", g(p[0]), g(p[1]), g(p[2]));
+    }
+}
+
+fn run2(file: &str) -> String {
+    let stlparam = StlParameters::default();
+    let doctor = StlDoctorParameters::default();
+    let mut geo = StlGeometry::load(data(&format!("stl/{file}.stl")), false).expect("stl");
+    let mut os = String::new();
+    info(&mut os, &geo);
+    geo.mark_non_smooth_normals(&stlparam);
+    marked(&mut os, "nonsmooth", &geo);
+    geo.smooth_normals(&stlparam, &doctor);
+    normals(&mut os, &geo);
+    geo.mark_non_smooth_normals(&stlparam);
+    marked(&mut os, "nonsmooth", &geo);
+    geo.calc_normals_from_geometry();
+    normals(&mut os, &geo);
+    geo.smooth_geometry();
+    points(&mut os, &geo);
+    geo.invert_trig(5);
+    geo.orient_after_trig(1);
+    triangles(&mut os, &geo);
+    geo.delete_trig(3);
+    info(&mut os, &geo);
+    geo.destroy_dirty_trigs();
+    info(&mut os, &geo);
+    triangles(&mut os, &geo);
+    os
+}
+
 #[test]
 fn doctor_matches_cpp() {
     let mut failures = Vec::new();
     for file in ["cube", "cylinder", "part1", "hinge"] {
         for (suffix, doctor) in [
             ("default", StlDoctorParameters::default()),
-            ("strong", StlDoctorParameters { dirtytrigfact: 0.5, smoothangle: 10.0 }),
+            ("strong", StlDoctorParameters { dirtytrigfact: 0.5, smoothangle: 10.0, ..StlDoctorParameters::default() }),
         ] {
             let name = format!("{file}_{suffix}.doctor.txt");
             let expected = std::fs::read_to_string(data(&format!("doctor/{name}"))).expect("golden");
@@ -76,6 +142,22 @@ fn doctor_matches_cpp() {
                     gl.get(i).unwrap_or(&"<eof>")
                 ));
             }
+        }
+    }
+    for file in ["cube", "cylinder", "part1", "hinge"] {
+        let name = format!("{file}.doctor2.txt");
+        let expected = std::fs::read_to_string(data(&format!("doctor/{name}"))).expect("golden");
+        let got = run2(file);
+        if expected != got {
+            let el: Vec<&str> = expected.lines().collect();
+            let gl: Vec<&str> = got.lines().collect();
+            let i = el.iter().zip(&gl).position(|(a, b)| a != b).unwrap_or(el.len().min(gl.len()));
+            failures.push(format!(
+                "{name}: first diff at line {}:\n  cpp  {}\n  rust {}",
+                i + 1,
+                el.get(i).unwrap_or(&"<eof>"),
+                gl.get(i).unwrap_or(&"<eof>")
+            ));
         }
     }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));

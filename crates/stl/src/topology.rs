@@ -74,6 +74,15 @@ impl StlTriangle {
     }
 
     /// `SetNormal`: normalized, `(1, 0, 0)` for a zero vector.
+    /// Reverses the orientation: normal flipped, first two points swapped
+    /// (`ChangeOrientation`).
+    pub(crate) fn change_orientation(&mut self) {
+        for c in 0..3 {
+            self.normal[c] *= -1.0;
+        }
+        self.pts.swap(0, 1);
+    }
+
     pub(crate) fn set_normal(&mut self, n: Vec3) {
         if n.length() > 0.0 {
             self.normal = n;
@@ -759,6 +768,11 @@ impl StlGeometry {
         } else {
             let mut wrongneighbourfound = 0;
             for i in 1..=nt {
+                if self.terminate {
+                    // upstream returns here, with the neighbour lists
+                    // cleared and the topology not marked as changed
+                    return;
+                }
                 for k in 0..3 {
                     let pk = self.triangle(i).pts[k];
                     for jj in 0..self.trigsperpoint[pk as usize - 1].len() {
@@ -777,6 +791,7 @@ impl StlGeometry {
             }
             if wrongneighbourfound > 0 {
                 self.status = StlStatus::Error;
+                self.terminate = true;
             }
         }
         // TopologyChanged

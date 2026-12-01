@@ -47,6 +47,10 @@ pub struct StlGeometry {
     pub(crate) lineendpoints: Vec<i32>,
     pub(crate) normals: Vec<Vec3>,
     pub(crate) calcedgedataanglesnew: bool,
+    /// Upstream's global `multithread.terminate`, set when wrongly oriented
+    /// neighbours are found; mesh generation clears it upstream, and only
+    /// the topology search reads it here.
+    pub(crate) terminate: bool,
     pub(crate) facecnt: i32,
     pub(crate) atlas: Vec<StlChart>,
     pub(crate) chartmark: Vec<i32>,
@@ -89,6 +93,7 @@ impl Default for StlGeometry {
             lineendpoints: Vec::new(),
             normals: Vec::new(),
             calcedgedataanglesnew: false,
+            terminate: false,
             facecnt: 0,
             atlas: Vec::new(),
             chartmark: Vec::new(),

@@ -2,7 +2,10 @@
 // doctor.rs): MarkDirtyTrigs, SmoothDirtyTrigs, MarkTopErrorTrigs,
 // MarkRevertedTrigs, CalcTrigBadness and GeomSmoothRevertedTrigs on the
 // loaded STL files, with the default doctor parameters and with aggressive
-// ones that mark many triangles. Writes <case>.doctor.txt.
+// ones that mark many triangles (<case>.doctor.txt); STLInfo, GetNOBodys,
+// MarkNonSmoothNormals, SmoothNormals, CalcNormalsFromGeometry,
+// SmoothGeometry, InvertTrig, OrientAfterTrig, DeleteTrig and
+// DestroyDirtyTrigs (<file>.doctor2.txt).
 
 #include <mystdlib.h>
 #include <meshing.hpp>
@@ -76,6 +79,53 @@ static void Run(const std::string &name, const std::string &file, double dirtytr
   f << os.str();
 }
 
+static void Info(std::ostream &os, STLGeometry &geo) {
+  double data[8];
+  geo.STLInfo(data);
+  os << "info";
+  for (double d : data) os << " " << G(d);
+  os << "\nbodies " << geo.GetNOBodys() << "\n";
+}
+
+static void Triangles(std::ostream &os, STLGeometry &geo) {
+  os << "triangles " << geo.GetNT() << "\n";
+  for (int i = 1; i <= geo.GetNT(); i++) {
+    auto &t = geo.GetTriangle(i);
+    os << int(t[0]) << " " << int(t[1]) << " " << int(t[2]) << " nb";
+    for (int j = 1; j <= geo.NONeighbourTrigs(i); j++) os << " " << int(geo.NeighbourTrig(i, j));
+    os << " n " << G(t.Normal()(0)) << " " << G(t.Normal()(1)) << " " << G(t.Normal()(2)) << "\n";
+  }
+}
+
+static void Run2(const std::string &file) {
+  std::ifstream ist(indir + "/" + file + ".stl");
+  auto geo = shared_ptr<STLGeometry>(STLTopology::Load(ist));
+  stldoctor.dirtytrigfact = 0.001;
+  stldoctor.smoothangle = 90;
+  std::ostringstream os;
+  Info(os, *geo);
+  geo->MarkNonSmoothNormals(stlparam);
+  Marked(os, "nonsmooth", *geo);
+  geo->SmoothNormals(stlparam);
+  Normals(os, *geo);
+  geo->MarkNonSmoothNormals(stlparam);
+  Marked(os, "nonsmooth", *geo);
+  geo->CalcNormalsFromGeometry();
+  Normals(os, *geo);
+  geo->SmoothGeometry();
+  Points(os, *geo);
+  geo->InvertTrig(5);
+  geo->OrientAfterTrig(1);
+  Triangles(os, *geo);
+  geo->DeleteTrig(3);
+  Info(os, *geo);
+  geo->DestroyDirtyTrigs();
+  Info(os, *geo);
+  Triangles(os, *geo);
+  std::ofstream f(outdir + "/" + file + ".doctor2.txt", std::ios::binary);
+  f << os.str();
+}
+
 int main(int argc, char **argv) {
   if (argc < 3) return 1;
   indir = argv[1];
@@ -83,6 +133,7 @@ int main(int argc, char **argv) {
   for (const char *file : {"cube", "cylinder", "part1", "hinge"}) {
     Run(std::string(file) + "_default", file, 0.001, 90);
     Run(std::string(file) + "_strong", file, 0.5, 10);
+    Run2(file);
   }
   return 0;
 }
