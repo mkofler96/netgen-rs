@@ -265,3 +265,42 @@ fn assemblies_place_their_parts() {
     assert_eq!(sg.generate_mesh(&mut mesh, &mp), 0);
     assert!((volume(&mesh) - 2.0).abs() < 1e-9, "volume {}", volume(&mesh));
 }
+
+/// Curving to order 3 (`BuildCurvedElements` on the geometry): inside the
+/// curved lateral triangles the map stays close to the cylinder, much
+/// closer than the straight triangles.
+#[test]
+fn curved_elements_follow_the_surface() {
+    use netgen_meshing::curvedelems::{build_curved_elements, CurvedEvaluator};
+    let sg = SolidGeometry::from_records(vec![record(|k| {
+        api::create_cylinder(k, Vec3::new(0.0, 0.0, 0.0), 1.0, 2.0).expect("cylinder")
+    })])
+    .expect("geometry");
+    let lateral = face_at(&sg, [1.0, 0.0, 1.0]).min(face_at(&sg, [-1.0, 0.0, 1.0]));
+    let mp = MeshingParameters { maxh: 0.6, ..MeshingParameters::default() };
+    let mut mesh = Mesh::new();
+    assert_eq!(sg.generate_mesh(&mut mesh, &mp), 0);
+    let straight_error = |mesh: &Mesh| {
+        let mut e = 0.0f64;
+        for sel in mesh.surface_elements().iter().filter(|s| s.index().nr0() as usize == lateral) {
+            let p: Vec<_> = sel.pnums()[..3].iter().map(|q| *mesh.points()[q.idx().expect("p")].point()).collect();
+            let c = netgen_gprim::point::center3(&p[0], &p[1], &p[2]);
+            e = e.max((radius(&c) - 1.0).abs());
+        }
+        e
+    };
+    let flat = straight_error(&mesh);
+    build_curved_elements(&sg.geometry, &mut mesh, 3, false);
+    let ev = CurvedEvaluator::new(&mesh);
+    let mut curved = 0.0f64;
+    for (sei, sel) in mesh.surface_elements().iter().enumerate() {
+        if sel.index().nr0() as usize != lateral {
+            continue;
+        }
+        for xi in [[1.0 / 3.0, 1.0 / 3.0], [0.2, 0.6], [0.6, 0.2]] {
+            let (x, _) = ev.surface_transformation(sei, xi);
+            curved = curved.max((radius(&x) - 1.0).abs());
+        }
+    }
+    assert!(curved < flat / 20.0, "curved error {curved} vs straight {flat}");
+}
