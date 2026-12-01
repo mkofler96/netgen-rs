@@ -257,6 +257,31 @@ impl<K: ChtKey, V: Copy + Default> ClosedHashTable<K, V> {
     pub fn set_value_at(&mut self, pos: usize, value: V) {
         self.cont[pos] = value;
     }
+
+    /// The raw state as `DoArchive` stores it: keys and values per slot,
+    /// `size`, `mask` and `used`.
+    pub(crate) fn raw(&self) -> (&[K], &[V], usize, usize, usize) {
+        (&self.hash, &self.cont, self.size, self.mask, self.used)
+    }
+
+    /// A table from its raw state (the inverse of [`raw`](Self::raw)); the
+    /// values of unused slots are dropped. `None` unless the state is
+    /// consistent: a power-of-two size with matching mask and arrays, `used`
+    /// the number of used slots, and a free slot left (lookups stop there).
+    pub(crate) fn from_raw(hash: Vec<K>, cont: Vec<V>, size: usize, mask: usize, used: usize) -> Option<Self> {
+        let count = hash.iter().filter(|k| **k != K::invalid()).count();
+        let consistent = size.is_power_of_two()
+            && mask == size - 1
+            && hash.len() == size
+            && cont.len() == size
+            && used == count
+            && count < size;
+        if !consistent {
+            return None;
+        }
+        let cont = hash.iter().zip(cont).map(|(k, v)| if *k == K::invalid() { V::default() } else { v }).collect();
+        Some(Self { size, mask, used, hash, cont })
+    }
 }
 
 #[cfg(test)]

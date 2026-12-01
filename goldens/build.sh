@@ -227,6 +227,12 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/stldoctor_edit_golden" "$repo/crates/stl/tests/data/stl" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
 
+build volbin_golden
+dest="$repo/crates/mesh/tests/data/volbin"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/volbin_golden" "$repo/crates" "$dest" 2>&1 | grep -v 'WARNING: Mesh archive'
+echo "wrote $dest (netgen $rev)"
+
 # the DOLFIN writer (not registered upstream)
 dd="$repo/crates/interface/tests/data/dolfin"
 rm -rf "$dd" && mkdir -p "$dd"

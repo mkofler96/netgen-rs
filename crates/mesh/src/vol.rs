@@ -19,9 +19,11 @@
 //!   and upstream stops reading there.
 //! - Anything after `endmesh` (the geometry upstream appends) is ignored
 //!   here; the CSG surfaces there are read by `netgen_csg::loadsurf`.
-//! - Compressed (`.vol.gz`) files are read and written; binary archives
-//!   (`.vol.bin`, ngcore's `BinaryOutArchive` of the whole mesh) are not
-//!   supported.
+//! - Compressed (`.vol.gz`) files are read and written. Binary archives
+//!   (`.vol.bin`, ngcore's `BinaryOutArchive` of the whole mesh) are read
+//!   and written by [`Mesh::load_vol`] and [`Mesh::save_vol`] as the
+//!   default [`ArchiveFormat`](crate::volbin::ArchiveFormat); see
+//!   [`crate::volbin`].
 
 use std::fmt;
 use std::path::Path;
@@ -48,8 +50,10 @@ pub enum VolError {
     Io(std::io::Error),
     /// The file is malformed.
     Parse(ParseError),
-    /// The file format is not supported (compressed or binary).
+    /// The file format is not supported.
     Unsupported(String),
+    /// The binary archive (`.vol.bin`) is malformed or not supported.
+    Archive(crate::volbin::VolBinError),
 }
 
 impl fmt::Display for VolError {
@@ -58,6 +62,7 @@ impl fmt::Display for VolError {
             Self::Io(e) => write!(f, "{e}"),
             Self::Parse(e) => write!(f, "malformed .vol file, {e}"),
             Self::Unsupported(s) => write!(f, "unsupported mesh file: {s}"),
+            Self::Archive(e) => write!(f, "{e}"),
         }
     }
 }
@@ -68,6 +73,7 @@ impl std::error::Error for VolError {
             Self::Io(e) => Some(e),
             Self::Parse(e) => Some(e),
             Self::Unsupported(_) => None,
+            Self::Archive(e) => Some(e),
         }
     }
 }
@@ -75,6 +81,12 @@ impl std::error::Error for VolError {
 impl From<std::io::Error> for VolError {
     fn from(e: std::io::Error) -> Self {
         Self::Io(e)
+    }
+}
+
+impl From<crate::volbin::VolBinError> for VolError {
+    fn from(e: crate::volbin::VolBinError) -> Self {
+        Self::Archive(e)
     }
 }
 
@@ -113,18 +125,21 @@ impl Mesh {
         write(self, WRITER_VERSION)
     }
 
-    /// Loads a `.vol` or (gzip compressed) `.vol.gz` file
-    /// (`Mesh::Load(filename)`).
+    /// Loads a `.vol`, (gzip compressed) `.vol.gz` or binary archive
+    /// `.vol.bin` file (`Mesh::Load(filename)`). Archives are read as the
+    /// default [`ArchiveFormat`](crate::volbin::ArchiveFormat); use
+    /// [`Mesh::from_volbin`] for others.
     ///
     /// # Errors
     ///
-    /// If the file cannot be read, is compressed or binary, or is malformed.
+    /// If the file cannot be read or is malformed.
     pub fn load_vol(path: impl AsRef<Path>) -> Result<Mesh, VolError> {
         use std::io::Read;
         let path = path.as_ref();
         let (ext0, ext) = extensions(path);
         if ext0 == ".vol" && ext == ".bin" {
-            return Err(VolError::Unsupported(format!("{} (binary archives)", path.display())));
+            let data = std::fs::read(path)?;
+            return Ok(crate::volbin::read(&data, &crate::volbin::ArchiveFormat::default())?);
         }
         let text = if ext0 == ".vol" && ext == ".gz" {
             let mut s = String::new();
@@ -137,18 +152,21 @@ impl Mesh {
     }
 
     /// Saves as a `.vol` file, gzip compressed for `.vol.gz` and for names
-    /// without `.vol`, which get `.vol.gz` appended (`Mesh::Save(filename)`).
-    /// The compressed bytes need not equal zlib's, the content does.
+    /// without `.vol`, which get `.vol.gz` appended, or as a binary archive
+    /// for `.vol.bin` (the default
+    /// [`ArchiveFormat`](crate::volbin::ArchiveFormat); use
+    /// [`Mesh::to_volbin`] for others) (`Mesh::Save(filename)`). The
+    /// compressed bytes need not equal zlib's, the content does.
     ///
     /// # Errors
     ///
-    /// If the file cannot be written or is a binary archive (`.vol.bin`).
+    /// If the file cannot be written.
     pub fn save_vol(&self, path: impl AsRef<Path>) -> Result<(), VolError> {
         use std::io::Write;
         let path = path.as_ref();
         let (ext0, ext) = extensions(path);
         if ext0 == ".vol" && ext == ".bin" {
-            return Err(VolError::Unsupported(format!("{} (binary archives)", path.display())));
+            return Ok(std::fs::write(path, crate::volbin::write(self, &crate::volbin::ArchiveFormat::default()))?);
         }
         if ext == ".vol" {
             return Ok(std::fs::write(path, self.to_vol_string())?);

@@ -280,6 +280,50 @@ impl Identifications {
         self.names.store[(nr - 1) as usize] = name.to_owned();
     }
 
+    /// The state `DoArchive` stores: the largest number, the two hash
+    /// tables, the pairs per number, the types and the names.
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn archive_parts(
+        &self,
+    ) -> (
+        i32,
+        &ClosedHashTable<[PointIndex; 2], i32>,
+        &ClosedHashTable<([PointIndex; 2], i32), i32>,
+        &[Vec<[PointIndex; 2]>],
+        &[IdType],
+        &[String],
+    ) {
+        (
+            self.maxidentnr,
+            &self.identifiedpoints,
+            &self.identifiedpoints_nr,
+            &self.idpoints_table,
+            &self.types,
+            self.names.as_slice(),
+        )
+    }
+
+    /// Identifications from the state `DoArchive` restores (the inverse of
+    /// [`archive_parts`](Self::archive_parts)).
+    pub(crate) fn from_archive_parts(
+        maxidentnr: i32,
+        identifiedpoints: ClosedHashTable<[PointIndex; 2], i32>,
+        identifiedpoints_nr: ClosedHashTable<([PointIndex; 2], i32), i32>,
+        idpoints_table: Vec<Vec<[PointIndex; 2]>>,
+        types: Vec<IdType>,
+        names: Vec<String>,
+    ) -> Self {
+        let len = names.len();
+        Self {
+            identifiedpoints,
+            identifiedpoints_nr,
+            idpoints_table,
+            types,
+            maxidentnr,
+            names: NgStringArray { store: names, len },
+        }
+    }
+
     /// Renumbers the points with `op2np` (old -> new); pairs with an invalid
     /// new point are dropped (`MapPoints`).
     pub fn map_points(&mut self, op2np: &[PointIndex]) {

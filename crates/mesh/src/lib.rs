@@ -10,6 +10,7 @@
 //! | [`mesh`] | `Mesh` (storage, names, `CalcSurfacesOfNode`, edge descriptor bookkeeping, mesh size functions) |
 //! | [`localh`] | `LocalH`, `GradingBox`: the mesh size octree |
 //! | [`vol`] | `Mesh::Save` / `Mesh::Load` (`.vol` text format) |
+//! | [`volbin`] | `Mesh::DoArchive` (`.vol.bin` binary archives) |
 //! | [`hashtable`] | ngcore's `ClosedHashTable` |
 //! | [`cpp_io`] | C++ iostream number formatting and `>>` parsing, for byte-identical text formats |
 //!
@@ -25,8 +26,7 @@
 //! Everything that needs topology, search trees, curved
 //! elements, geometry or MPI: `MeshTopology`, `CurvedElements`,
 //! `AnisotropicClusters`, `LocalH::FindInnerBoxes`, element search trees, shape functions and
-//! quality measures, compression, refinement, archives (`DoArchive`) and the
-//! compressed and binary file variants.
+//! quality measures, compression, refinement, and archives of geometries.
 
 pub mod clusters;
 pub mod cpp_io;
@@ -45,6 +45,7 @@ mod open_elements;
 pub mod region;
 pub mod topology;
 pub mod vol;
+pub mod volbin;
 
 pub use cpp_io::ParseError;
 pub use element::{
@@ -61,3 +62,4 @@ pub use mesh::{GeomType, Mesh, TopologyNumbering};
 pub use mesh_size::RestrictH;
 pub use region::{EdgeRegion, FaceRegion, VertexRegion, VolumeRegion};
 pub use vol::VolError;
+pub use volbin::{ArchiveFormat, VolBinError};
