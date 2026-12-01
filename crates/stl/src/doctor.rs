@@ -528,7 +528,9 @@ impl StlGeometry {
 
 impl StlGeometry {
     /// The geometry as an ASCII STL file (`STLTopology::Save`): stored
-    /// normals and coordinates with nine significant digits.
+    /// normals and coordinates with nine significant digits. Upstream also
+    /// writes the triangles to `geom.surf` in the working directory; that
+    /// side effect is left out.
     pub fn to_ascii_stl(&self) -> String {
         use netgen_mesh::cpp_io::format_general;
         let g = |v: f64| format_general(v, 9, false);
