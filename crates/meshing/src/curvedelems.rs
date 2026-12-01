@@ -294,9 +294,10 @@ fn calc_inverse(m: &[f64], n: usize) -> Vec<f64> {
 }
 
 /// The topology queries curving needs, from the mesh's numbering.
-struct Topo {
-    edges: Vec<[PointIndex; 2]>,
-    faces: Vec<[PointIndex; 4]>,
+#[derive(Clone)]
+pub(crate) struct Topo {
+    pub(crate) edges: Vec<[PointIndex; 2]>,
+    pub(crate) faces: Vec<[PointIndex; 4]>,
     edge_of: HashMap<[PointIndex; 2], usize>,
     face_of: HashMap<Vec<PointIndex>, usize>,
     vert2element: Vec<Vec<usize>>,
@@ -304,7 +305,7 @@ struct Topo {
 }
 
 impl Topo {
-    fn new(mesh: &Mesh) -> Self {
+    pub(crate) fn new(mesh: &Mesh) -> Self {
         let t = mesh.topology_numbering();
         let mut edge_of = HashMap::new();
         for (i, e) in t.edges.iter().enumerate() {
@@ -330,7 +331,7 @@ impl Topo {
         Self { edges: t.edges.clone(), faces: t.faces.clone(), edge_of, face_of, vert2element, vert2surfel }
     }
 
-    fn sorted2(a: PointIndex, b: PointIndex) -> [PointIndex; 2] {
+    pub(crate) fn sorted2(a: PointIndex, b: PointIndex) -> [PointIndex; 2] {
         if b < a {
             [b, a]
         } else {
@@ -338,32 +339,45 @@ impl Topo {
         }
     }
 
-    fn key(v: &[PointIndex]) -> Vec<PointIndex> {
+    pub(crate) fn key(v: &[PointIndex]) -> Vec<PointIndex> {
         let mut k = v.to_vec();
         k.sort();
         k
     }
 
-    fn edge(&self, a: PointIndex, b: PointIndex) -> usize {
+    pub(crate) fn edge(&self, a: PointIndex, b: PointIndex) -> usize {
         self.edge_of[&Self::sorted2(a, b)]
     }
 
-    fn face_vertices(&self, f: usize) -> Vec<PointIndex> {
+    pub(crate) fn face_vertices(&self, f: usize) -> Vec<PointIndex> {
         let fv = self.faces[f];
         fv[..if fv[3].is_valid() { 4 } else { 3 }].to_vec()
     }
 
-    fn face_is_trig(&self, f: usize) -> bool {
+    pub(crate) fn face_is_trig(&self, f: usize) -> bool {
         !self.faces[f][3].is_valid()
     }
 
     /// `GetEdges` of a surface or volume element: the topology edges in the
     /// element type's local edge order.
-    fn element_edges(&self, typ: ElementType, pnums: &[PointIndex]) -> Vec<usize> {
+    pub(crate) fn element_edges(&self, typ: ElementType, pnums: &[PointIndex]) -> Vec<usize> {
         typ.edges().iter().map(|e| self.edge(pnums[e[0] as usize], pnums[e[1] as usize])).collect()
     }
 
-    fn surface_face(&self, mesh: &Mesh, sei: usize) -> usize {
+    /// `GetFaces` of a volume element: the topology faces in the element
+    /// type's local face order.
+    pub(crate) fn element_faces(&self, typ: ElementType, pnums: &[PointIndex]) -> Vec<usize> {
+        typ.faces()
+            .iter()
+            .map(|f| {
+                let nv = if f[3] < 0 { 3 } else { 4 };
+                let v: Vec<PointIndex> = f[..nv].iter().map(|&k| pnums[k as usize]).collect();
+                self.face_of[&Self::key(&v)]
+            })
+            .collect()
+    }
+
+    pub(crate) fn surface_face(&self, mesh: &Mesh, sei: usize) -> usize {
         self.face_of[&Self::key(mesh.surface_elements()[sei].vertices())]
     }
 
@@ -953,7 +967,7 @@ pub fn build_curved_elements(geo: &dyn RefinementGeometry, mesh: &mut Mesh, aord
 
 /// Drops the coefficients of straight edges and flat faces
 /// (`CompressCoefficients`); the arrays keep their length.
-fn compress_coefficients(ce: &mut CurvedElements) {
+pub(crate) fn compress_coefficients(ce: &mut CurvedElements) {
     let mut newbase = 0;
     for i in 0..ce.edgeorder.len() {
         let oldbase = ce.edgecoeffsindex[i];
@@ -1188,20 +1202,32 @@ impl JacobiRecPol {
 /// numbering.
 pub struct CurvedEvaluator<'m> {
     mesh: &'m Mesh,
-    topo: Topo,
-    jacpols2: Vec<JacobiRecPol>,
-    jacpol22: JacobiRecPol,
+    ce: &'m CurvedElements,
+    topo: std::borrow::Cow<'m, Topo>,
+}
+
+/// The Jacobi polynomials `P^(i, 2)`, `i < 100` (`jacpols2`).
+fn jacpols2() -> &'static [JacobiRecPol] {
+    static T: std::sync::OnceLock<Vec<JacobiRecPol>> = std::sync::OnceLock::new();
+    T.get_or_init(|| (0..100).map(|i| JacobiRecPol::new(100, i as f64, 2.0)).collect())
+}
+
+/// The Jacobi polynomials `P^(2, 2)` (`jacpol22`).
+fn jacpol22() -> &'static JacobiRecPol {
+    static T: std::sync::OnceLock<JacobiRecPol> = std::sync::OnceLock::new();
+    T.get_or_init(|| JacobiRecPol::new(100, 2.0, 2.0))
 }
 
 impl<'m> CurvedEvaluator<'m> {
     /// An evaluator for `mesh` (call [`Mesh::update_topology`] first).
     pub fn new(mesh: &'m Mesh) -> Self {
-        Self {
-            mesh,
-            topo: Topo::new(mesh),
-            jacpols2: (0..100).map(|i| JacobiRecPol::new(100, i as f64, 2.0)).collect(),
-            jacpol22: JacobiRecPol::new(100, 2.0, 2.0),
-        }
+        Self { mesh, ce: &mesh.curved, topo: std::borrow::Cow::Owned(Topo::new(mesh)) }
+    }
+
+    /// An evaluator for `mesh` with the coefficients `ce` and the topology
+    /// `topo` of the mesh.
+    pub(crate) fn with_parts(mesh: &'m Mesh, ce: &'m CurvedElements, topo: &'m Topo) -> Self {
+        Self { mesh, ce, topo: std::borrow::Cow::Borrowed(topo) }
     }
 
     fn pt(&self, pi: PointIndex) -> Point3 {
@@ -1211,7 +1237,7 @@ impl<'m> CurvedEvaluator<'m> {
     /// The point of segment `si` at `xi` and its derivative
     /// (`CalcSegmentTransformation`).
     pub fn segment_transformation(&self, si: usize, xi: f64) -> (Point3, Vec3) {
-        let ce = &self.mesh.curved;
+        let ce = &self.ce;
         let seg = self.mesh.segments()[si];
         if ce.order == 1 {
             let (p0, p1) = (self.pt(seg[0]).to_vector(), self.pt(seg[1]).to_vector());
@@ -1284,7 +1310,7 @@ impl<'m> CurvedEvaluator<'m> {
     /// second-order variants), and rational curving of other than
     /// triangles.
     pub fn surface_transformation(&self, sei: usize, xi: [f64; 2]) -> (Point3, [[f64; 2]; 3]) {
-        if self.mesh.curved.rational && self.mesh.curved.order >= 2 {
+        if self.ce.rational && self.ce.order >= 2 {
             return self.rational_surface_transformation(sei, xi);
         }
         let m = self.mapping(sei, Ad2::var(xi[0], 0), Ad2::var(xi[1], 1));
@@ -1293,7 +1319,7 @@ impl<'m> CurvedEvaluator<'m> {
 
     /// `EvaluateMappingAD<3>`.
     fn mapping<T: Scalar>(&self, sei: usize, x: T, y: T) -> [T; 3] {
-        let ce = &self.mesh.curved;
+        let ce = &self.ce;
         assert!(!(ce.rational && ce.order >= 2), "rational curved elements are not ported");
         let el = &self.mesh.surface_elements()[sei];
         let mut mx = [T::cst(0.0); 3];
@@ -1366,8 +1392,8 @@ impl<'m> CurvedEvaluator<'m> {
                     let (sx, sy, t) = (lami[fnums[1]].sub(lami[fnums[0]]), lami[fnums[2]], T::cst(1.0));
                     let bub = t.add(sx).sub(sy).mul(sy).mul(t.sub(sx).sub(sy));
                     let mut ii = 0;
-                    self.jacpols2[2].evaluate_scaled_lambda(forder - 3, sx, t.sub(sy), |ix, valx| {
-                        self.jacpols2[2 * ix + 5].evaluate_scaled_lambda(
+                    jacpols2()[2].evaluate_scaled_lambda(forder - 3, sx, t.sub(sy), |ix, valx| {
+                        jacpols2()[2 * ix + 5].evaluate_scaled_lambda(
                             forder - 3 - ix as i32,
                             sy.smul(2.0).subs(1.0),
                             t,
@@ -1427,8 +1453,8 @@ impl<'m> CurvedEvaluator<'m> {
                     let (qx, qy) = (mui[fnums[1]].sub(mui[fnums[0]]), mui[fnums[3]].sub(mui[fnums[0]]));
                     let bub = qx.mul(qx).rsub(1.0).mul(qy.mul(qy).rsub(1.0));
                     let mut ii = 0;
-                    self.jacpol22.evaluate_lambda(forder - 2, qx, |_ix, valx| {
-                        self.jacpol22.evaluate_lambda(forder - 2, qy, |_iy, valy| {
+                    jacpol22().evaluate_lambda(forder - 2, qx, |_ix, valx| {
+                        jacpol22().evaluate_lambda(forder - 2, qy, |_iy, valy| {
                             let shape = bub.mul(valx).mul(valy);
                             for k in 0..3 {
                                 mx[k] = mx[k].add(shape.smul(ce.facecoeffs[first + ii][k]));
@@ -1473,7 +1499,7 @@ impl CurvedEvaluator<'_> {
     /// For element types other than tets, prisms, pyramids and hexes, and
     /// rational curving of other than tets.
     pub fn element_transformation(&self, ei: usize, xi: [f64; 3]) -> (Point3, [[f64; 3]; 3]) {
-        if self.mesh.curved.rational && self.mesh.curved.order >= 2 {
+        if self.ce.rational && self.ce.order >= 2 {
             return self.rational_element_transformation(ei, xi);
         }
         let m = self.volume_mapping(ei, Ad::<3>::var(xi[0], 0), Ad::<3>::var(xi[1], 1), Ad::<3>::var(xi[2], 2));
@@ -1482,7 +1508,7 @@ impl CurvedEvaluator<'_> {
 
     /// `EvaluateMappingAD (ElementInfo, x, y, z)`.
     fn volume_mapping<T: Scalar>(&self, ei: usize, x: T, y: T, z: T) -> [T; 3] {
-        let ce = &self.mesh.curved;
+        let ce = &self.ce;
         assert!(!(ce.rational && ce.order >= 2), "rational curved elements are not ported");
         let el = &self.mesh.volume_elements()[ei];
         let typ = el.typ();
@@ -1522,8 +1548,8 @@ impl CurvedEvaluator<'_> {
         let scaled_trig = |mx: &mut [T; 3], forder: i32, f: usize, sx: T, sy: T, t: T, lamf: Option<T>| {
             let bub = t.add(sx).sub(sy).mul(sy).mul(t.sub(sx).sub(sy));
             let mut ii = 0;
-            self.jacpols2[2].evaluate_scaled_lambda(forder - 3, sx, t.sub(sy), |ix, valx| {
-                self.jacpols2[2 * ix + 5].evaluate_scaled_lambda(
+            jacpols2()[2].evaluate_scaled_lambda(forder - 3, sx, t.sub(sy), |ix, valx| {
+                jacpols2()[2 * ix + 5].evaluate_scaled_lambda(
                     forder - 3 - ix as i32,
                     sy.smul(2.0).subs(1.0),
                     t,
@@ -1643,8 +1669,8 @@ impl CurvedEvaluator<'_> {
                         let (qx, qy) = (mu[fv(fx)].sub(mu[fv(fmin)]), mu[fv(fy)].sub(mu[fv(fmin)]));
                         let bub = qx.mul(qx).rsub(1.0).mul(qy.mul(qy).rsub(1.0));
                         let mut ii = 0;
-                        self.jacpol22.evaluate_lambda(forder - 2, qx, |_, valx| {
-                            self.jacpol22.evaluate_lambda(forder - 2, qy, |_, valy| {
+                        jacpol22().evaluate_lambda(forder - 2, qx, |_, valx| {
+                            jacpol22().evaluate_lambda(forder - 2, qy, |_, valy| {
                                 let shape = bub.mul(valx).mul(valy);
                                 let c = fcoef(facenrs[i], ii);
                                 for k in 0..3 {
@@ -1738,8 +1764,8 @@ impl CurvedEvaluator<'_> {
                         }
                         let bub = qx.mul(qx).rsub(1.0).mul(qy.mul(qy).rsub(1.0));
                         let mut ii = 0;
-                        self.jacpol22.evaluate_scaled_lambda(forder - 2, qx, sx, |_, valx| {
-                            self.jacpol22.evaluate_scaled_lambda(forder - 2, qy, sy, |_, valy| {
+                        jacpol22().evaluate_scaled_lambda(forder - 2, qx, sx, |_, valx| {
+                            jacpol22().evaluate_scaled_lambda(forder - 2, qy, sy, |_, valy| {
                                 let shape = bub.mul(valx).mul(valy);
                                 add(&mut mx, fcoef(facenrs[i], ii), shape);
                                 ii += 1;
@@ -1800,7 +1826,7 @@ impl CurvedEvaluator<'_> {
     /// The coefficients of an element (`GetCoefficients`): its vertices,
     /// then its edges' and faces' coefficients.
     fn rational_coefs(&self, vertices: &[PointIndex], edgenrs: &[usize], facenrs: &[usize]) -> Vec<Vec3> {
-        let ce = &self.mesh.curved;
+        let ce = &self.ce;
         let mut coefs: Vec<Vec3> = vertices.iter().map(|&p| self.pt(p).to_vector()).collect();
         for &e in edgenrs {
             for j in ce.edgecoeffsindex[e]..ce.edgecoeffsindex[e + 1] {
@@ -1825,7 +1851,7 @@ impl CurvedEvaluator<'_> {
         edges: &[[i32; 2]],
         edgenrs: &[usize],
     ) -> (Vec<f64>, Vec<[f64; D]>) {
-        let ce = &self.mesh.curved;
+        let ce = &self.ce;
         let nv = lami.len();
         let n = nv + edges.len();
         let mut shapes = vec![0.0f64; n];
@@ -1924,4 +1950,329 @@ impl CurvedEvaluator<'_> {
         }
         (Point3::new(x[0], x[1], x[2]), d)
     }
+}
+
+/// `CalcScaledEdgeShapeDxDt<3>`: the derivatives of `L_i(x / t) t^i` by `x`
+/// and `t`.
+fn calc_scaled_edge_shape_dxdt(n: i32, x: f64, t: f64, dshape: &mut [[f64; 3]]) {
+    let (mut p1, mut p2, mut p3) = (x, -1.0, 0.0);
+    let (mut p1dx, mut p1dt) = (1.0, 0.0);
+    let (mut p2dx, mut p2dt) = (0.0, 0.0);
+    let (mut p3dx, mut p3dt);
+    for j in 0..=n - 2 {
+        p3 = p2;
+        p3dx = p2dx;
+        p3dt = p2dt;
+        p2 = p1;
+        p2dx = p1dx;
+        p2dt = p1dt;
+        let (a, b, c) = ((2 * j + 1) as f64, (j - 1) as f64, (j + 2) as f64);
+        p1 = (a * x * p2 - t * t * b * p3) / c;
+        p1dx = (a * (x * p2dx + p2) - t * t * b * p3dx) / c;
+        p1dt = (a * x * p2dt - b * (t * t * p3dt + 2.0 * t * p3)) / c;
+        dshape[j as usize][0] = p1dx;
+        dshape[j as usize][1] = p1dt;
+    }
+    let _ = p3;
+}
+
+/// `CalcScaledTrigShapeLambda`: the face bubbles of order `n`.
+fn scaled_trig_shape_lambda<T: Scalar>(n: i32, x: T, y: T, t: T, mut func: impl FnMut(usize, T)) {
+    if n < 3 {
+        return;
+    }
+    let mut ii = 0;
+    let bub = t.add(x).sub(y).mul(y).mul(t.sub(x).sub(y));
+    jacpols2()[2].evaluate_scaled_lambda(n - 3, x, t.sub(y), |ix, valx| {
+        jacpols2()[2 * ix + 5].evaluate_scaled_lambda(n - 3 - ix as i32, y.smul(2.0).subs(1.0), t, |_, valy| {
+            func(ii, bub.mul(valx).mul(valy));
+            ii += 1;
+        });
+    });
+}
+
+/// The face vertices of local tet face `i`, sorted by global number.
+fn tet_face_sorted(el: &[PointIndex], i: usize) -> [usize; 3] {
+    let f = ElementType::Tet.faces()[i];
+    let mut fnums = [f[0] as usize, f[1] as usize, f[2] as usize];
+    if el[fnums[0]] > el[fnums[1]] {
+        fnums.swap(0, 1);
+    }
+    if el[fnums[1]] > el[fnums[2]] {
+        fnums.swap(1, 2);
+    }
+    if el[fnums[0]] > el[fnums[1]] {
+        fnums.swap(0, 1);
+    }
+    fnums
+}
+
+/// The local tet edge `i` with the smaller global vertex first.
+fn tet_edge_sorted(el: &[PointIndex], i: usize) -> (usize, usize) {
+    let e = ElementType::Tet.edges()[i];
+    let (a, b) = (e[0] as usize, e[1] as usize);
+    if el[a] > el[b] {
+        (b, a)
+    } else {
+        (a, b)
+    }
+}
+
+/// The shape functions of a tet with vertices `el`, topology edges
+/// `edgenrs` and faces `facenrs` at `xi`, one per coefficient in the
+/// order of [`tet_coefficients`] (`CalcElementShapes (ElementInfo)`).
+pub(crate) fn tet_shapes(
+    ce: &CurvedElements,
+    el: &[PointIndex],
+    edgenrs: &[usize],
+    facenrs: &[usize],
+    xi: [f64; 3],
+    shapes: &mut [f64],
+) {
+    if ce.rational && ce.order >= 2 {
+        let mut w = 1.0;
+        let lami = [xi[0], xi[1], xi[2], 1.0 - xi[0] - xi[1] - xi[2]];
+        for j in 0..4 {
+            shapes[j] = lami[j] * lami[j];
+        }
+        let edges = ElementType::Tet.edges();
+        for j in 0..6 {
+            let wi = ce.edgeweight[edgenrs[j]];
+            let (a, b) = (edges[j][0] as usize, edges[j][1] as usize);
+            shapes[j + 4] = 2.0 * wi * lami[a] * lami[b];
+            w += (wi - 1.0) * 2.0 * lami[a] * lami[b];
+        }
+        let iw = 1.0 / w;
+        for s in shapes.iter_mut().take(10) {
+            *s *= iw;
+        }
+        return;
+    }
+    shapes[0] = xi[0];
+    shapes[1] = xi[1];
+    shapes[2] = xi[2];
+    shapes[3] = 1.0 - xi[0] - xi[1] - xi[2];
+    if ce.order == 1 {
+        return;
+    }
+    let mut ii = 4;
+    for i in 0..6 {
+        let eorder = ce.edgeorder[edgenrs[i]];
+        if eorder >= 2 {
+            let (v1, v2) = tet_edge_sorted(el, i);
+            let (x, t) = (shapes[v1] - shapes[v2], shapes[v1] + shapes[v2]);
+            calc_scaled_edge_shape(eorder, x, t, &mut shapes[ii..]);
+            ii += (eorder - 1) as usize;
+        }
+    }
+    for i in 0..4 {
+        let forder = ce.faceorder[facenrs[i]];
+        if forder >= 3 {
+            let f = tet_face_sorted(el, i);
+            let (x, y, t) = (shapes[f[1]] - shapes[f[0]], shapes[f[2]], shapes[f[0]] + shapes[f[1]] + shapes[f[2]]);
+            scaled_trig_shape_lambda(forder, x, y, t, |j, v| shapes[ii + j] = v);
+            ii += ((forder - 1) * (forder - 2) / 2) as usize;
+        }
+    }
+}
+
+/// The derivatives of [`tet_shapes`] (`CalcElementDShapes (ElementInfo)`).
+pub(crate) fn tet_dshapes(
+    ce: &CurvedElements,
+    el: &[PointIndex],
+    edgenrs: &[usize],
+    facenrs: &[usize],
+    xi: [f64; 3],
+    dshapes: &mut [[f64; 3]],
+) {
+    let lami = [xi[0], xi[1], xi[2], 1.0 - xi[0] - xi[1] - xi[2]];
+    if ce.rational && ce.order >= 2 {
+        let mut w = 1.0;
+        let mut dw = [0.0; 3];
+        let dlami = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [-1.0, -1.0, -1.0]];
+        let mut shapes = [0.0; 10];
+        for j in 0..4 {
+            shapes[j] = lami[j] * lami[j];
+            for k in 0..3 {
+                dshapes[j][k] = 2.0 * lami[j] * dlami[j][k];
+            }
+        }
+        let edges = ElementType::Tet.edges();
+        for j in 0..6 {
+            let wi = ce.edgeweight[edgenrs[j]];
+            let (a, b) = (edges[j][0] as usize, edges[j][1] as usize);
+            shapes[j + 4] = 2.0 * wi * lami[a] * lami[b];
+            for k in 0..3 {
+                dshapes[j + 4][k] = 2.0 * wi * (lami[a] * dlami[b][k] + lami[b] * dlami[a][k]);
+            }
+            w += (wi - 1.0) * 2.0 * lami[a] * lami[b];
+            for k in 0..3 {
+                dw[k] += 2.0 * (wi - 1.0) * (lami[a] * dlami[b][k] + lami[b] * dlami[a][k]);
+            }
+        }
+        let iw = 1.0 / w;
+        for d in dshapes.iter_mut().take(10) {
+            for v in d.iter_mut() {
+                *v *= iw;
+            }
+        }
+        for i in 0..10 {
+            for j in 0..3 {
+                dshapes[i][j] -= shapes[i] * dw[j] / (w * w);
+            }
+        }
+        return;
+    }
+    for d in dshapes.iter_mut() {
+        *d = [0.0; 3];
+    }
+    dshapes[0][0] = 1.0;
+    dshapes[1][1] = 1.0;
+    dshapes[2][2] = 1.0;
+    dshapes[3] = [-1.0, -1.0, -1.0];
+    if ce.order == 1 {
+        return;
+    }
+    let mut ii = 4;
+    for i in 0..6 {
+        let eorder = ce.edgeorder[edgenrs[i]];
+        if eorder >= 2 {
+            let (v1, v2) = tet_edge_sorted(el, i);
+            calc_scaled_edge_shape_dxdt(eorder, lami[v1] - lami[v2], lami[v1] + lami[v2], &mut dshapes[ii..]);
+            let mut trans = [[0.0; 3]; 2];
+            for j in 0..3 {
+                trans[0][j] = dshapes[v1][j] - dshapes[v2][j];
+                trans[1][j] = dshapes[v1][j] + dshapes[v2][j];
+            }
+            for j in 0..(eorder - 1) as usize {
+                let (ddx, ddt) = (dshapes[ii + j][0], dshapes[ii + j][1]);
+                for k in 0..3 {
+                    dshapes[ii + j][k] = ddx * trans[0][k] + ddt * trans[1][k];
+                }
+            }
+            ii += (eorder - 1) as usize;
+        }
+    }
+    for i in 0..4 {
+        let forder = ce.faceorder[facenrs[i]];
+        if forder >= 3 {
+            let f = tet_face_sorted(el, i);
+            let x = Ad::<3>::var(lami[f[1]] - lami[f[0]], 0);
+            let y = Ad::<3>::var(lami[f[2]], 1);
+            let t = Ad::<3>::var(lami[f[0]] + lami[f[1]] + lami[f[2]], 2);
+            scaled_trig_shape_lambda(forder, x, y, t, |j, v| dshapes[ii + j] = v.d);
+            let mut trans = [[0.0; 3]; 3];
+            for j in 0..3 {
+                trans[0][j] = dshapes[f[1]][j] - dshapes[f[0]][j];
+                trans[1][j] = dshapes[f[2]][j];
+                trans[2][j] = dshapes[f[0]][j] + dshapes[f[1]][j] + dshapes[f[2]][j];
+            }
+            let nfd = ((forder - 1) * (forder - 2) / 2) as usize;
+            for j in 0..nfd {
+                let [ddx, ddy, ddt] = dshapes[ii + j];
+                for k in 0..3 {
+                    dshapes[ii + j][k] = ddx * trans[0][k] + ddy * trans[1][k] + ddt * trans[2][k];
+                }
+            }
+            ii += nfd;
+        }
+    }
+}
+
+/// The number of coefficients of a volume element with topology edges
+/// `edgenrs` and faces `facenrs` (`SetupElementInfo`'s `ndof`).
+pub(crate) fn element_ndof(ce: &CurvedElements, nv: usize, edgenrs: &[usize], facenrs: &[usize]) -> usize {
+    let mut ndof = nv;
+    if ce.order > 1 {
+        for &e in edgenrs {
+            ndof += (ce.edgecoeffsindex[e + 1] - ce.edgecoeffsindex[e]) as usize;
+        }
+        for &f in facenrs {
+            ndof += (ce.facecoeffsindex[f + 1] - ce.facecoeffsindex[f]) as usize;
+        }
+    }
+    ndof
+}
+
+/// The coefficients of a volume element: its vertices, then the edge and
+/// face coefficients (`GetCoefficients (ElementInfo)`).
+pub(crate) fn tet_coefficients(
+    mesh: &Mesh,
+    ce: &CurvedElements,
+    el: &[PointIndex],
+    edgenrs: &[usize],
+    facenrs: &[usize],
+    coefs: &mut Vec<Vec3>,
+) {
+    coefs.clear();
+    for &p in el {
+        coefs.push(mesh.points()[pidx(p)].point().to_vector());
+    }
+    if ce.order == 1 {
+        return;
+    }
+    for &e in edgenrs {
+        coefs.extend_from_slice(&ce.edgecoeffs[ce.edgecoeffsindex[e] as usize..ce.edgecoeffsindex[e + 1] as usize]);
+    }
+    for &f in facenrs {
+        coefs.extend_from_slice(&ce.facecoeffs[ce.facecoeffsindex[f] as usize..ce.facecoeffsindex[f + 1] as usize]);
+    }
+}
+
+/// Raises the order of the edges `edges` and faces `faces` to the order of
+/// the curving, with zero new coefficients (`RaiseOrder`).
+pub(crate) fn raise_order(ce: &mut CurvedElements, topo: &Topo, edges: &[usize], faces: &[usize]) {
+    if ce.order <= 1 {
+        return;
+    }
+    let order = ce.order;
+    {
+        let mut neworder = ce.edgeorder.clone();
+        for &e in edges {
+            neworder[e] = neworder[e].max(order);
+        }
+        let mut newindex = vec![0; ce.edgeorder.len() + 1];
+        let mut nd = 0;
+        for e in 0..ce.edgeorder.len() {
+            newindex[e] = nd;
+            nd += (neworder[e] - 1).max(0);
+        }
+        *newindex.last_mut().expect("index") = nd;
+        let mut newcoeffs = vec![Vec3::new(0.0, 0.0, 0.0); nd as usize];
+        for e in 0..ce.edgeorder.len() {
+            for j in 0..ce.edgecoeffsindex[e + 1] - ce.edgecoeffsindex[e] {
+                newcoeffs[(newindex[e] + j) as usize] = ce.edgecoeffs[(ce.edgecoeffsindex[e] + j) as usize];
+            }
+        }
+        ce.edgeorder = neworder;
+        ce.edgecoeffsindex = newindex;
+        ce.edgecoeffs = newcoeffs;
+    }
+    {
+        let mut neworder = ce.faceorder.clone();
+        for &f in faces {
+            neworder[f] = neworder[f].max(order);
+        }
+        let mut newindex = vec![0; ce.faceorder.len() + 1];
+        let mut nd = 0;
+        for f in 0..ce.faceorder.len() {
+            newindex[f] = nd;
+            nd += if topo.face_is_trig(f) {
+                ((neworder[f] - 1) * (neworder[f] - 2) / 2).max(0)
+            } else {
+                ((neworder[f] - 1) * (neworder[f] - 1)).max(0)
+            };
+        }
+        *newindex.last_mut().expect("index") = nd;
+        let mut newcoeffs = vec![Vec3::new(0.0, 0.0, 0.0); nd as usize];
+        for f in 0..ce.faceorder.len() {
+            for j in 0..ce.facecoeffsindex[f + 1] - ce.facecoeffsindex[f] {
+                newcoeffs[(newindex[f] + j) as usize] = ce.facecoeffs[(ce.facecoeffsindex[f] + j) as usize];
+            }
+        }
+        ce.faceorder = neworder;
+        ce.facecoeffsindex = newindex;
+        ce.facecoeffs = newcoeffs;
+    }
+    ce.ishighorder = true;
 }

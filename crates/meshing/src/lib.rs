@@ -10,6 +10,7 @@ pub mod boundarylayer;
 pub mod curvedelems;
 pub mod delaunay;
 pub mod delaunay2d;
+pub mod extend_curving;
 pub mod findip;
 pub mod geometry;
 pub mod hpref_tables;
