@@ -215,6 +215,12 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/meshops_golden" "$repo/crates" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
 
+build loadsurf_golden
+dest="$repo/crates/csg/tests/data/loadsurf"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/loadsurf_golden" "$repo/crates/csg/tests/data/vol" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"
+
 # the DOLFIN writer (not registered upstream)
 dd="$repo/crates/interface/tests/data/dolfin"
 rm -rf "$dd" && mkdir -p "$dd"

@@ -13,6 +13,7 @@ pub mod extrusion;
 pub mod gencyl;
 pub mod genmesh;
 pub mod identify;
+pub mod loadsurf;
 pub mod meshsurf;
 pub mod parser;
 pub mod polyhedra;

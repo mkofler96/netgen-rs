@@ -17,7 +17,8 @@
 //!   `Save` stores it. Call [`Mesh::update_topology`] to mirror that.
 //! - Subnormal numbers are read as such; libc++ reports them as out of range
 //!   and upstream stops reading there.
-//! - Anything after `endmesh` (the geometry upstream appends) is ignored.
+//! - Anything after `endmesh` (the geometry upstream appends) is ignored
+//!   here; the CSG surfaces there are read by `netgen_csg::loadsurf`.
 //! - Compressed (`.vol.gz`) files are read and written; binary archives
 //!   (`.vol.bin`, ngcore's `BinaryOutArchive` of the whole mesh) are not
 //!   supported.

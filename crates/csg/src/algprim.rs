@@ -668,6 +668,14 @@ pub struct EllipticCylinder {
 }
 
 impl EllipticCylinder {
+    /// The cylinder with the axes as given (`SetPrimitiveData`, which
+    /// does not reorder them).
+    pub fn from_axes(a: Point3, vl: Vec3, vs: Vec3) -> Self {
+        let mut s = Self { sd: SurfaceData::default(), pd: PrimitiveData::default(), q: Quadric::default(), a, vl, vs };
+        s.calc_data();
+        s
+    }
+
     /// `EllipticCylinder (aa, avl, avs)`: the longer axis first.
     pub fn new(a: Point3, avl: Vec3, avs: Vec3) -> Self {
         let (vl, vs) = if avl.length2() > avs.length2() { (avl, avs) } else { (avs, avl) };
