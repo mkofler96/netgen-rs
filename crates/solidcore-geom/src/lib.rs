@@ -636,38 +636,52 @@ impl GeometryFace for ScFace {
 /// The shapes of the records read so far, numbered across the records.
 #[derive(Default)]
 struct Parts {
-    vertices: Vec<Box<dyn GeometryVertex>>,
-    edges: Vec<Box<dyn GeometryEdge>>,
+    vertices: Vec<ScVertex>,
+    edges: Vec<ScEdge>,
     edge_params: Vec<(f64, f64)>,
-    faces: Vec<Box<dyn GeometryFace>>,
+    faces: Vec<ScFace>,
     solids: Vec<ShapeProperties>,
+    /// Gluing: the distance below which shapes of different records are
+    /// the same.
+    glue: Option<f64>,
 }
 
 fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
-    let (vo, eo, fo) = (parts.vertices.len(), parts.edges.len(), parts.faces.len());
+    let (vo0, eo) = (parts.vertices.len(), parts.edges.len());
+    // record vertex -> geometry vertex (an earlier record's when glued)
+    let mut vmap = Vec::with_capacity(rec.vertices.len());
     for v in &rec.vertices {
-        parts.vertices.push(Box::new(ScVertex {
-            p: Point3::new(v.point[0], v.point[1], v.point[2]),
-            props: ShapeProperties::default(),
+        let p = Point3::new(v.point[0], v.point[1], v.point[2]);
+        let same = parts.glue.and_then(|tol| (0..vo0).find(|&k| (parts.vertices[k].p - p).length() < tol));
+        vmap.push(same.unwrap_or_else(|| {
+            parts.vertices.push(ScVertex { p, props: ShapeProperties::default() });
+            parts.vertices.len() - 1
         }));
     }
 
-    let edges = &mut parts.edges;
-    let edge_params = &mut parts.edge_params;
+    // record edge -> (geometry edge, whether it runs the same way)
+    let mut emap: Vec<(usize, bool)> = Vec::with_capacity(rec.edges.len());
     for (i, e) in rec.edges.iter().enumerate() {
         let c = solidcore_convert::curve(e.parameters()).map_err(|x| err(format!("edge {i}: {x:?}")))?;
         let curve = CurveEval::new(&c).map_err(|x| err(format!("edge {i}: {x}")))?;
         let mut edge = ScEdge {
-            v: [vo + e.vertices[0] as usize, vo + e.vertices[1] as usize],
+            v: [vmap[e.vertices[0] as usize], vmap[e.vertices[1] as usize]],
             curve,
             t0: e.interval[0],
             t1: e.interval[1],
             length: 0.0,
             props: ShapeProperties::default(),
         };
+        if let Some(tol) = parts.glue {
+            if let Some(m) = (0..eo).find_map(|k| same_edge(&parts.edges[k], &edge, tol).map(|f| (k, f))) {
+                emap.push(m);
+                continue;
+            }
+        }
         edge.length = edge.compute_length();
-        edge_params.push((e.interval[0], e.interval[1]));
-        edges.push(Box::new(edge));
+        parts.edge_params.push((e.interval[0], e.interval[1]));
+        parts.edges.push(edge);
+        emap.push((parts.edges.len() - 1, true));
     }
 
     // solids: the bounded material regions; a face's domin is the solid
@@ -700,10 +714,11 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
     // which the mesh-size analysis samples the faces' curvature
     let size = {
         let mut b = BBox::<3>::empty();
-        for v in &parts.vertices[vo..] {
-            b.add(&v.point());
+        for &v in &vmap {
+            b.add(&parts.vertices[v].p);
         }
-        for e in &parts.edges[eo..] {
+        for &(e, _) in &emap {
+            let e = &parts.edges[e];
             for k in 0..=8 {
                 b.add(&e.point(k as f64 / 8.0));
             }
@@ -728,9 +743,11 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
         for l in &f.loops {
             if let Loop::Edges { edges: oes } = l {
                 for oe in oes {
-                    let e = eo + oe.edge as usize;
-                    let pc = solidcore_convert::curve2(&oe.pcurve);
-                    uses.push(EdgeUse { edge: e, forward: oe.forward, pcurve: pc.evaluator() });
+                    let (e, same_dir) = emap[oe.edge as usize];
+                    // an edge of an earlier record: its parameter is not
+                    // this face's pcurve's, so the face projects instead
+                    let pcurve = if e >= eo { solidcore_convert::curve2(&oe.pcurve).evaluator() } else { None };
+                    uses.push(EdgeUse { edge: e, forward: oe.forward == same_dir, pcurve });
                     if !fedges.contains(&e) {
                         fedges.push(e);
                     }
@@ -741,7 +758,7 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
             }
         }
         let face = ScFace {
-            nr: (fo + fi) as i32,
+            nr: parts.faces.len() as i32,
             surface,
             domain: f.domain,
             clamp,
@@ -767,9 +784,71 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
             let fp = plan.faces.iter().find(|fp| fp.face as usize == fi)?;
             Some(face.triangulation_from(plan, fp))
         });
-        parts.faces.push(Box::new(ScFace { bbox, triangulation, ..face }));
+        let face = ScFace { bbox, triangulation, ..face };
+        if parts.glue.is_some() {
+            if let Some(k) =
+                (0..parts.faces.len()).find(|&k| same_face(&parts.faces[k], &face, parts.glue.unwrap_or(0.0)))
+            {
+                merge_domains(&mut parts.faces[k], &face);
+                continue;
+            }
+        }
+        parts.faces.push(face);
     }
     Ok(())
+}
+
+/// Is `new` (of a later record) the edge `old`? Then whether it runs the
+/// same way.
+fn same_edge(old: &ScEdge, new: &ScEdge, tol: f64) -> Option<bool> {
+    let same_ends = old.v == new.v || old.v == [new.v[1], new.v[0]];
+    if !same_ends {
+        return None;
+    }
+    for s in [0.25, 0.5, 0.75] {
+        let mut p = new.point(s);
+        let q = p;
+        old.project_point(&mut p, None);
+        if (p - q).length() > tol {
+            return None;
+        }
+    }
+    let forward = if old.v[0] != old.v[1] {
+        old.v == new.v
+    } else {
+        // a closed edge: compare the directions at the start
+        old.tangent(0.0) * new.tangent(0.0) > 0.0
+    };
+    Some(forward)
+}
+
+/// Is `new` (of a later record) the face `old`: the same edges, and its
+/// centre on `old`?
+fn same_face(old: &ScFace, new: &ScFace, tol: f64) -> bool {
+    let mut a = old.edges.clone();
+    let mut b = new.edges.clone();
+    a.sort_unstable();
+    b.sort_unstable();
+    if a != b {
+        return false;
+    }
+    let mut p = new.center();
+    let q = p;
+    GeometryFace::project(old, &mut p);
+    (p - q).length() < tol
+}
+
+/// Puts `new`'s solids on the sides of `old` they lie on.
+fn merge_domains(old: &mut ScFace, new: &ScFace) {
+    let c = old.center();
+    let agree = GeometryFace::normal(old, &c, None) * GeometryFace::normal(new, &c, None) > 0.0;
+    let (nin, nout) = if agree { (new.domin, new.domout) } else { (new.domout, new.domin) };
+    if old.domin < 0 {
+        old.domin = nin;
+    }
+    if old.domout < 0 {
+        old.domout = nout;
+    }
 }
 
 /// Builds the mesher's geometry from a solidcore B-rep record. Every
@@ -787,20 +866,52 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
 ///
 /// If a curve or surface of a record cannot be evaluated.
 pub fn geometry_from_records(recs: &[Brep]) -> Result<NetgenGeometry, GeometryError> {
-    let mut parts = Parts::default();
+    build(recs, None)
+}
+
+/// [`geometry_from_records`] with the records glued: vertices, edges and
+/// faces of later records that coincide (within `1e-6` of the records'
+/// size) with earlier ones are the same shapes, so solids touching along
+/// a face share it, with a solid on each side (the gluing upstream's
+/// `GlueGeometry` gets from OpenCascade's general fuse). Where faces only
+/// partly touch, imprint the records first ([`step::glue_records`]).
+///
+/// # Errors
+///
+/// As [`geometry_from_records`].
+pub fn geometry_from_records_glued(recs: &[Brep]) -> Result<NetgenGeometry, GeometryError> {
+    let mut b = BBox::<3>::empty();
+    for r in recs {
+        for v in &r.vertices {
+            b.add(&Point3::new(v.point[0], v.point[1], v.point[2]));
+        }
+    }
+    build(recs, Some(1e-6 * b.diam().max(1e-300)))
+}
+
+fn build(recs: &[Brep], glue: Option<f64>) -> Result<NetgenGeometry, GeometryError> {
+    let mut parts = Parts { glue, ..Parts::default() };
     for rec in recs {
         add_record(&mut parts, rec)?;
     }
     let mut bounding_box = BBox::<3>::empty();
     for f in &parts.faces {
-        let b = f.bounding_box();
+        let b = GeometryFace::bounding_box(f);
         bounding_box.add(b.pmin());
         bounding_box.add(b.pmax());
     }
+    let edge_params = parts.edge_params.clone();
     Ok(NetgenGeometry {
-        vertices: parts.vertices,
-        edges: parts.edges,
-        faces: parts.faces,
+        vertices: parts.vertices.into_iter().map(|v| Box::new(v) as Box<dyn GeometryVertex>).collect(),
+        edges: parts.edges.into_iter().map(|e| Box::new(e) as Box<dyn GeometryEdge>).collect(),
+        faces: parts
+            .faces
+            .into_iter()
+            .map(|mut f| {
+                f.edge_params.clone_from(&edge_params);
+                Box::new(f) as Box<dyn GeometryFace>
+            })
+            .collect(),
         solids: parts.solids,
         bounding_box,
         face_meshing: FaceMeshing::Occ,

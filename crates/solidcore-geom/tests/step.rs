@@ -304,3 +304,74 @@ fn curved_elements_follow_the_surface() {
     }
     assert!(curved < flat / 20.0, "curved error {curved} vs straight {flat}");
 }
+
+fn boxr(x: [f64; 3], d: [f64; 3]) -> solidcore_record::brep::Brep {
+    record(|k| api::create_box(k, Vec3::new(x[0], x[1], x[2]), d[0], d[1], d[2]).expect("box"))
+}
+
+/// A glued pair meshes conformingly: no point twice, two domains, the
+/// common face between them.
+fn check_glued(sg: &SolidGeometry, volume_exact: f64) {
+    let mut mesh = Mesh::new();
+    let mp = MeshingParameters { maxh: 0.3, ..MeshingParameters::default() };
+    assert_eq!(sg.generate_mesh(&mut mesh, &mp), 0, "meshing");
+    assert!((volume(&mesh) - volume_exact).abs() < 1e-9, "volume {}", volume(&mesh));
+    let mut keys: Vec<(i64, i64, i64)> = mesh
+        .points()
+        .iter()
+        .map(|p| {
+            let p = p.point();
+            ((p[0] * 1e7).round() as i64, (p[1] * 1e7).round() as i64, (p[2] * 1e7).round() as i64)
+        })
+        .collect();
+    keys.sort_unstable();
+    let n = keys.len();
+    keys.dedup();
+    assert_eq!(keys.len(), n, "points at the same place: the interface is not shared");
+    let interface = (0..mesh.nfd())
+        .filter(|&k| {
+            let fd = mesh.face_descriptor(FaceRegionIndex::from_usize(k)).expect("fd");
+            fd.domain_in() > 0 && fd.domain_out() > 0
+        })
+        .count();
+    assert!(interface >= 1, "no face between the two domains");
+    let doms: std::collections::BTreeSet<i32> = mesh.volume_elements().iter().map(|e| e.index().nr1()).collect();
+    assert_eq!(doms.len(), 2);
+}
+
+#[test]
+fn glued_boxes_share_their_face() {
+    let sg = SolidGeometry::glued(vec![boxr([0.; 3], [1.; 3]), boxr([1., 0., 0.], [1.; 3])]).expect("glue");
+    assert_eq!(sg.geometry.solids.len(), 2);
+    assert_eq!(sg.geometry.faces.len(), 11, "the common face once");
+    check_glued(&sg, 2.0);
+}
+
+#[test]
+fn glued_boxes_touching_partly() {
+    let sg = SolidGeometry::glued(vec![boxr([0.; 3], [1.; 3]), boxr([1., 0.5, 0.], [1.; 3])]).expect("glue");
+    check_glued(&sg, 2.0);
+}
+
+#[test]
+fn sewing_and_healing_keep_a_good_solid() {
+    let mut sg = SolidGeometry::from_records(vec![boxr([0.; 3], [1., 2., 3.])]).expect("geometry");
+    assert!(sg.sew(1e-6).expect("sew"), "a box sews into a closed solid");
+    assert_eq!(sg.heal().expect("heal"), 0, "nothing to heal");
+    let mut mesh = Mesh::new();
+    let mp = MeshingParameters { maxh: 0.5, ..MeshingParameters::default() };
+    assert_eq!(sg.generate_mesh(&mut mesh, &mp), 0);
+    assert!((volume(&mesh) - 6.0).abs() < 1e-9);
+}
+
+#[test]
+fn glued_cylinder_on_a_box() {
+    let cyl = record(|k| api::create_cylinder(k, Vec3::new(0.0, 0.0, 1.0), 0.5, 1.0).expect("cylinder"));
+    let sg = SolidGeometry::glued(vec![boxr([-1., -1., 0.], [2., 2., 1.]), cyl]).expect("glue");
+    let mut mesh = Mesh::new();
+    let mp = MeshingParameters { maxh: 0.3, ..MeshingParameters::default() };
+    assert_eq!(sg.generate_mesh(&mut mesh, &mp), 0, "meshing");
+    let exact = 4.0 + std::f64::consts::PI * 0.25;
+    assert!((volume(&mesh) - exact).abs() / exact < 0.02, "volume {}", volume(&mesh));
+    check_glued(&sg, volume(&mesh));
+}

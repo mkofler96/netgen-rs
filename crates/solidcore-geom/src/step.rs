@@ -644,3 +644,95 @@ pub fn load_step(path: impl AsRef<std::path::Path>) -> Result<SolidGeometry, Geo
     let bytes = std::fs::read(path.as_ref()).map_err(|e| err(format!("{}: {e}", path.as_ref().display())))?;
     Ok(read_step_geometry(&String::from_utf8_lossy(&bytes))?.0)
 }
+
+/// The records with each one's faces cut where the others touch it
+/// (solidcore's imprint of every other record), so that solids touching
+/// along part of a face get a common face for
+/// [`geometry_from_records_glued`](crate::geometry_from_records_glued).
+///
+/// # Errors
+///
+/// If solidcore cannot convert or imprint a record.
+pub fn glue_records(records: &[Brep]) -> Result<Vec<Brep>, GeometryError> {
+    use solidcore_ops::body::Body;
+    let body = |r: &Brep| Body::from_record(r, false).map(|b| b.0).map_err(|e| err(format!("record: {e:?}")));
+    let mut out = Vec::with_capacity(records.len());
+    for (i, r) in records.iter().enumerate() {
+        let mut b = body(r)?;
+        for (j, t) in records.iter().enumerate() {
+            if i != j {
+                b = solidcore_ops::boolean::imprint(b, body(t)?).map_err(|e| err(format!("imprint: {e:?}")))?.0;
+            }
+        }
+        out.push(b.to_record().map_err(|e| err(format!("record: {e:?}")))?.0);
+    }
+    Ok(out)
+}
+
+impl SolidGeometry {
+    /// The geometry of `records` glued: imprinted on each other, and their
+    /// coinciding faces made one with a solid on each side (upstream's
+    /// `GlueGeometry`, which uses OpenCascade's general fuse; overlapping
+    /// solids are not split into their common and separate parts here).
+    ///
+    /// # Errors
+    ///
+    /// If solidcore cannot imprint the records or the geometry cannot be
+    /// built.
+    pub fn glued(records: Vec<Brep>) -> Result<Self, GeometryError> {
+        let records = glue_records(&records)?;
+        Ok(Self { geometry: crate::geometry_from_records_glued(&records)?, records })
+    }
+
+    /// All faces sewn into one body where their edges and vertices coincide
+    /// within `tolerance`, a solid if they close (upstream's `SewFaces`
+    /// followed by `MakeSolid`); returns whether it closed. Shape
+    /// properties are not kept.
+    ///
+    /// # Errors
+    ///
+    /// If solidcore cannot sew the records.
+    pub fn sew(&mut self, tolerance: f64) -> Result<bool, GeometryError> {
+        use solidcore_ops::body::Body;
+        let bodies: Vec<Body> = self
+            .records
+            .iter()
+            .map(|r| Body::from_record(r, false).map(|b| b.0).map_err(|e| err(format!("record: {e:?}"))))
+            .collect::<Result<_, _>>()?;
+        let refs: Vec<&Body> = bodies.iter().collect();
+        let sewn = solidcore_ops::stitch::sew(&refs, tolerance).map_err(|e| err(format!("sewing: {e:?}")))?;
+        let rec = sewn.body.to_record().map_err(|e| err(format!("record: {e:?}")))?.0;
+        *self = Self::from_records(vec![rec])?;
+        Ok(sewn.closed)
+    }
+
+    /// Repairs tolerance defects of each record (solidcore's healer: short
+    /// edges, sliver faces), standing in for upstream's `HealGeometry` with
+    /// OpenCascade's shape fixing; returns how many records changed. Shape
+    /// properties are not kept.
+    ///
+    /// # Errors
+    ///
+    /// If solidcore cannot check or heal a record.
+    pub fn heal(&mut self) -> Result<usize, GeometryError> {
+        use solidcore_ops::body::Body;
+        let mut changed = 0;
+        let mut records = Vec::with_capacity(self.records.len());
+        for r in &self.records {
+            let (b, order) = Body::from_record(r, false).map_err(|e| err(format!("record: {e:?}")))?;
+            let (healed, _) =
+                solidcore_ops::heal::heal_tolerance_defects(&b, &order).map_err(|e| err(format!("healing: {e:?}")))?;
+            match healed {
+                Some(h) => {
+                    changed += 1;
+                    records.push(h.record);
+                }
+                None => records.push(r.clone()),
+            }
+        }
+        if changed > 0 {
+            *self = Self::from_records(records)?;
+        }
+        Ok(changed)
+    }
+}
