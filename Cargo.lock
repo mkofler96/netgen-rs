@@ -132,6 +132,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "netgen-core"
+version = "0.1.0"
+
+[[package]]
 name = "netgen-csg"
 version = "0.1.0"
 dependencies = [
