@@ -963,6 +963,8 @@ pub fn build_curved_elements(geo: &dyn RefinementGeometry, mesh: &mut Mesh, aord
     compress_coefficients(&mut ce);
     ce.ishighorder = ce.order > 1;
     mesh.curved = ce;
+    // Mesh::BuildCurvedElements
+    mesh.update_curved_flags();
 }
 
 /// Drops the coefficients of straight edges and flat faces

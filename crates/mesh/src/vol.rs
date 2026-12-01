@@ -491,6 +491,7 @@ pub fn read(text: &str) -> Result<Mesh, ParseError> {
     let mut seg_sis: Vec<i32> = Vec::new();
     let mut bcnames2d: Vec<String> = Vec::new();
     let mut topo_edges: Vec<[PointIndex; 2]> = Vec::new();
+    let mut have_curved = false;
 
     while let Some(tok) = is.word() {
         match tok {
@@ -860,6 +861,7 @@ pub fn read(text: &str) -> Result<Mesh, ParseError> {
                 c.rational = flag(is);
                 c.ishighorder = flag(is);
                 mesh.curved = c;
+                have_curved = true;
             }
             "endmesh" => break,
             _ => {}
@@ -868,6 +870,9 @@ pub fn read(text: &str) -> Result<Mesh, ParseError> {
 
     mesh.calc_surfaces_of_node();
     mesh.update_topology();
+    if have_curved {
+        mesh.update_curved_flags();
+    }
 
     if mesh.edge_descriptors().is_empty() {
         mesh.reconstruct_edge_descriptors(Some(&seg_surfnrs), Some(&seg_edgenrs));

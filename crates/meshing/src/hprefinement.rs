@@ -89,7 +89,7 @@ impl Default for HpRefElement {
 }
 
 /// `MeshTopology::GetVertices`: the reference coordinates of the vertices.
-fn ref_vertices(t: ElementType) -> &'static [[f64; 3]] {
+pub(crate) fn ref_vertices(t: ElementType) -> &'static [[f64; 3]] {
     use ElementType::*;
     match t {
         Segment | Segment3 => &[[1., 0., 0.], [0., 0., 0.]],

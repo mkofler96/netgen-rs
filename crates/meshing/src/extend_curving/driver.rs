@@ -1074,40 +1074,7 @@ pub fn extend_curving(mesh: &mut Mesh, params: &ExtendCurvingParameters) -> Resu
 /// If the mesh is not 3D.
 pub fn mesh_extend_curving(mesh: &mut Mesh, params: &ExtendCurvingParameters) -> Result<ExtendCurvingInfo, String> {
     let info = extend_curving(mesh, params)?;
-    let topo = crate::curvedelems::Topo::new(mesh);
-    let ce = mesh.curved.clone();
-    let nse = mesh.surface_elements().len();
-    for sei in 0..nse {
-        let el = &mesh.surface_elements()[sei];
-        let curved = if el.typ() != ElementType::Trig {
-            true
-        } else if !ce.ishighorder {
-            false
-        } else {
-            let edges = topo.element_edges(el.typ(), el.pnums());
-            let f = topo.surface_face(mesh, sei);
-            let mut ndof = 3;
-            if ce.order > 1 {
-                for e in edges {
-                    ndof += (ce.edgecoeffsindex[e + 1] - ce.edgecoeffsindex[e]) as usize;
-                }
-                ndof += (ce.facecoeffsindex[f + 1] - ce.facecoeffsindex[f]) as usize;
-            }
-            ndof > 3
-        };
-        mesh.surface_element_mut(netgen_mesh::index::SurfaceElementIndex::from_usize(sei))
-            .expect("element")
-            .set_curved(curved);
-    }
-    for ei in 0..mesh.volume_elements().len() {
-        let el = &mesh.volume_elements()[ei];
-        let curved = el.typ() != ElementType::Tet || {
-            let e = topo.element_edges(el.typ(), el.pnums());
-            let f = topo.element_faces(el.typ(), el.pnums());
-            crate::curvedelems::element_ndof(&ce, 4, &e, &f) > 4
-        };
-        mesh.volume_element_mut(netgen_mesh::index::ElementIndex::from_usize(ei)).expect("element").set_curved(curved);
-    }
+    mesh.update_curved_flags();
     Ok(info)
 }
 
