@@ -9,9 +9,8 @@
 //! order like upstream's parallel sweeps; blocks of one colour share no
 //! element, so the serial order gives the same result.
 //!
-//! Only tetrahedral meshes are ported: upstream's sampled bounds and
-//! energy for prisms, pyramids and hexes need their shape derivatives,
-//! which come with the first user of such meshes.
+//! Tets get certified Bernstein bounds; prisms, pyramids and hexes are
+//! sampled at Gauss points, like upstream.
 
 mod bernstein;
 mod driver;
@@ -21,7 +20,7 @@ use netgen_mesh::curved::CurvedElements;
 use netgen_mesh::identifications::IdType;
 use netgen_mesh::{ElementType, Mesh, PointIndex, PointType};
 
-use crate::curvedelems::{element_ndof, tet_coefficients, tet_dshapes, tet_shapes, CurvedEvaluator, Topo};
+use crate::curvedelems::{element_dshapes, element_ndof, tet_coefficients, tet_shapes, CurvedEvaluator, Topo};
 use bernstein::{
     bernstein_cofactors, bernstein_gradient, bernstein_min_bounds, int_rule, smax, smin, vandermonde_inverse,
     BernsteinProduct, Distortion, RuleType, TetBernstein,
@@ -153,7 +152,8 @@ impl ElemEval {
 
     /// The curved and the straight Jacobian at `xi` (`Jacobians`).
     fn jacobians(&mut self, ce: &CurvedElements, xi: [f64; 3]) -> (Mat3, Mat3) {
-        tet_dshapes(ce, &self.pnums, &self.edgenrs, &self.facenrs, xi, &mut self.dshapes);
+        let typ = self.typ.expect("element type");
+        element_dshapes(ce, typ, &self.pnums, &self.edgenrs, &self.facenrs, xi, &mut self.dshapes);
         let mut jc = Mat3::splat(0.0);
         let mut js = Mat3::splat(0.0);
         for j in 0..self.ndof {
@@ -408,11 +408,14 @@ impl<'a> Optimizer<'a> {
 
     fn setup_eval(&self, ei: usize, ev: &mut ElemEval) {
         let el = &self.mesh.volume_elements()[ei];
-        assert_eq!(el.typ(), ElementType::Tet, "ExtendCurving: only tetrahedral elements are ported");
+        assert!(
+            matches!(el.typ(), ElementType::Tet | ElementType::Prism | ElementType::Pyramid | ElementType::Hex),
+            "ExtendCurving: unsupported element type"
+        );
         ev.typ = Some(el.typ());
         ev.pnums.clear();
         ev.pnums.extend_from_slice(el.pnums());
-        ev.nv = 4;
+        ev.nv = el.typ().np();
         ev.edgenrs.clone_from(&self.eledges[ei]);
         ev.facenrs.clone_from(&self.elfaces[ei]);
         ev.ndof = element_ndof(&self.ce, ev.nv, &ev.edgenrs, &ev.facenrs);
@@ -447,7 +450,7 @@ impl<'a> Optimizer<'a> {
         let depth = if depth < 0 { self.params.bezier_depth } else { depth };
         let mut ev = ElemEval::default();
         self.setup_eval(ei, &mut ev);
-        if self.ce.order >= 2 {
+        if ev.is_tet() && self.ce.order >= 2 {
             let p = self.ce.order as usize;
             let tp = TetBernstein::get(p);
             let tp1 = TetBernstein::get(p - 1);
@@ -507,7 +510,7 @@ impl<'a> Optimizer<'a> {
         }
 
         // sampled
-        let ir = int_rule(RuleType::Tet, (2 * self.order + 2) as usize);
+        let ir = int_rule(rule_type(ev.typ.expect("type")), (2 * self.order + 2) as usize);
         let mut q: f64 = 1e300;
         for x in &ir.pts {
             let (jc, js) = ev.jacobians(&self.ce, *x);
@@ -790,7 +793,7 @@ impl<'a> Optimizer<'a> {
         for &ei in self.elements(bl) {
             self.setup_eval(ei, &mut ev);
             let pos = self.coefficient_offset(&ev, bl.face, bl.nr).expect("entity of the element");
-            let ir = int_rule(RuleType::Tet, self.quad_n);
+            let ir = int_rule(rule_type(ev.typ.expect("type")), self.quad_n);
             let wdepth = self.depth_weight(ei);
             let mut js = Mat3::splat(0.0);
             for (i, x) in ir.pts.iter().enumerate() {
@@ -936,6 +939,16 @@ impl<'a> Optimizer<'a> {
             alpha *= 0.5;
         }
         change
+    }
+}
+
+/// The quadrature rule kind of a volume element type.
+fn rule_type(typ: ElementType) -> RuleType {
+    match typ {
+        ElementType::Tet => RuleType::Tet,
+        ElementType::Prism => RuleType::Prism,
+        ElementType::Pyramid => RuleType::Pyramid,
+        _ => RuleType::Hex,
     }
 }
 

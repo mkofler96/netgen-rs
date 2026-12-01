@@ -2427,3 +2427,429 @@ impl CurvedEvaluator<'_> {
         Some([m[0].dd, m[1].dd, m[2].dd])
     }
 }
+
+/// `CalcEdgeShapeDx`: integrated Legendre polynomials from order 2 to `n`
+/// and their derivatives.
+fn calc_edge_shape_dx(n: i32, x: f64, shape: &mut [f64], dshape: &mut [f64]) {
+    let (mut p1, mut p2) = (x, -1.0);
+    let (mut p1dx, mut p2dx) = (1.0, 0.0);
+    for j in 2..=n {
+        let p3 = p2;
+        p2 = p1;
+        let p3dx = p2dx;
+        p2dx = p1dx;
+        let (a, b, c) = (f64::from(2 * j - 3), f64::from(j - 3), f64::from(j));
+        p1 = (a * x * p2 - b * p3) / c;
+        p1dx = (a * (x * p2dx + p2) - b * p3dx) / c;
+        shape[(j - 2) as usize] = p1;
+        dshape[(j - 2) as usize] = p1dx;
+    }
+}
+
+/// `CalcTrigShape` for any scalar: the face bubbles of a triangle.
+fn trig_shape_generic<T: Scalar>(n: i32, x: T, y: T, mut func: impl FnMut(usize, T)) {
+    if n < 3 {
+        return;
+    }
+    let m = (n - 3) as usize;
+    let mut hx = vec![T::cst(0.0); m + 1];
+    jacpols2()[2].evaluate_scaled_lambda(n - 3, x, y.rsub(1.0), |i, v| hx[i] = v);
+    let mut hy = vec![vec![T::cst(0.0); m + 1]; m + 1];
+    for ix in 0..=m {
+        jacpols2()[2 * ix + 5].evaluate_lambda(n - 3, y.smul(2.0).subs(1.0), |i, v| hy[ix][i] = v);
+    }
+    let bub = x.add(T::cst(1.0)).sub(y).mul(y).mul(x.rsub(1.0).sub(y));
+    for h in hx.iter_mut() {
+        *h = h.mul(bub);
+    }
+    let mut ii = 0;
+    for ix in 0..=m {
+        for iy in 0..=m - ix {
+            func(ii, hx[ix].mul(hy[ix][iy]));
+            ii += 1;
+        }
+    }
+}
+
+/// The derivatives of the shape functions of a volume element (tets,
+/// prisms, pyramids, hexes) with vertices `el`, topology edges `edgenrs`
+/// and faces `facenrs` at `xi`, one per coefficient
+/// (`CalcElementDShapes (ElementInfo)`).
+///
+/// # Panics
+///
+/// For other element types.
+pub(crate) fn element_dshapes(
+    ce: &CurvedElements,
+    typ: ElementType,
+    el: &[PointIndex],
+    edgenrs: &[usize],
+    facenrs: &[usize],
+    xi: [f64; 3],
+    dshapes: &mut [[f64; 3]],
+) {
+    match typ {
+        ElementType::Tet => tet_dshapes(ce, el, edgenrs, facenrs, xi, dshapes),
+        ElementType::Prism => prism_dshapes(ce, el, edgenrs, facenrs, xi, dshapes),
+        ElementType::Pyramid => pyramid_dshapes(ce, el, edgenrs, xi, dshapes),
+        ElementType::Hex => hex_dshapes(ce, el, edgenrs, facenrs, xi, dshapes),
+        t => panic!("CurvedElements::CalcDShape 3d, element type {t:?} not handled"),
+    }
+}
+
+fn prism_dshapes(
+    ce: &CurvedElements,
+    el: &[PointIndex],
+    edgenrs: &[usize],
+    facenrs: &[usize],
+    xi: [f64; 3],
+    dshapes: &mut [[f64; 3]],
+) {
+    for d in dshapes.iter_mut() {
+        *d = [0.0; 3];
+    }
+    let lami = [xi[0], xi[1], 1.0 - xi[0] - xi[1], xi[0], xi[1], 1.0 - xi[0] - xi[1]];
+    let lamiz = [1.0 - xi[2], 1.0 - xi[2], 1.0 - xi[2], xi[2], xi[2], xi[2]];
+    let dlamiz = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
+    let dlami = [[1.0, 0.0], [0.0, 1.0], [-1.0, -1.0], [1.0, 0.0], [0.0, 1.0], [-1.0, -1.0]];
+    for i in 0..6 {
+        let f = if i < 3 { 1.0 - xi[2] } else { xi[2] };
+        dshapes[i][0] = dlami[i % 3][0] * f;
+        dshapes[i][1] = dlami[i % 3][1] * f;
+        dshapes[i][2] = lami[i % 3] * if i < 3 { -1.0 } else { 1.0 };
+    }
+    let mut ii = 6;
+    if ce.order == 1 {
+        return;
+    }
+    let edges = ElementType::Prism.edges();
+    // horizontal edges
+    for i in 0..6 {
+        let eorder = ce.edgeorder[edgenrs[i]];
+        if eorder < 2 {
+            continue;
+        }
+        let (mut vi1, mut vi2) = (edges[i][0] as usize, edges[i][1] as usize);
+        if el[vi1] > el[vi2] {
+            std::mem::swap(&mut vi1, &mut vi2);
+        }
+        vi1 %= 3;
+        vi2 %= 3;
+        let ne = (eorder - 1) as usize;
+        let mut shapei = vec![0.0; ne + 2];
+        calc_scaled_edge_shape_dxdt(eorder, lami[vi1] - lami[vi2], lami[vi1] + lami[vi2], &mut dshapes[ii..]);
+        calc_scaled_edge_shape(eorder, lami[vi1] - lami[vi2], lami[vi1] + lami[vi2], &mut shapei);
+        let mut trans = [[0.0; 2]; 2];
+        for j in 0..2 {
+            trans[0][j] = dlami[vi1][j] - dlami[vi2][j];
+            trans[1][j] = dlami[vi1][j] + dlami[vi2][j];
+        }
+        for j in 0..ne {
+            let (ddx, ddt) = (dshapes[ii + j][0], dshapes[ii + j][1]);
+            dshapes[ii + j][0] = ddx * trans[0][0] + ddt * trans[1][0];
+            dshapes[ii + j][1] = ddx * trans[0][1] + ddt * trans[1][1];
+        }
+        let facz = if i < 3 { 1.0 - xi[2] } else { xi[2] };
+        let dfacz = if i < 3 { -1.0 } else { 1.0 };
+        for j in 0..ne {
+            dshapes[ii + j][0] *= facz;
+            dshapes[ii + j][1] *= facz;
+            dshapes[ii + j][2] = shapei[j] * dfacz;
+        }
+        ii += ne;
+    }
+    // vertical edges
+    let mut hshapes = vec![0.0; ce.order as usize + 1];
+    let mut hdshapes = vec![0.0; ce.order as usize + 1];
+    for i in 6..9 {
+        let eorder = ce.edgeorder[edgenrs[i]];
+        if eorder < 2 {
+            continue;
+        }
+        let (mut vi1, mut vi2) = (edges[i][0] as usize, edges[i][1] as usize);
+        if el[vi1] > el[vi2] {
+            std::mem::swap(&mut vi1, &mut vi2);
+        }
+        let bubxy = lami[vi1 % 3];
+        let (dbx, dby) = (dlami[vi1 % 3][0], dlami[vi1 % 3][1]);
+        if hshapes.len() < eorder as usize {
+            hshapes.resize(eorder as usize, 0.0);
+            hdshapes.resize(eorder as usize, 0.0);
+        }
+        calc_edge_shape_dx(eorder, lamiz[vi1] - lamiz[vi2], &mut hshapes, &mut hdshapes);
+        for j in 0..(eorder - 1) as usize {
+            dshapes[ii + j][0] = dbx * hshapes[j];
+            dshapes[ii + j][1] = dby * hshapes[j];
+            dshapes[ii + j][2] = bubxy * hdshapes[j];
+        }
+        ii += (eorder - 1) as usize;
+    }
+    let faces = ElementType::Prism.faces();
+    // triangular faces
+    for i in 0..2 {
+        let forder = ce.faceorder[facenrs[i]];
+        if forder < 3 {
+            continue;
+        }
+        let ndf = ((forder + 1) * (forder + 2) / 2 - 3 - 3 * (forder - 1)) as usize;
+        let mut fav = [faces[i][0] as usize, faces[i][1] as usize, faces[i][2] as usize];
+        if el[fav[0]] > el[fav[1]] {
+            fav.swap(0, 1);
+        }
+        if el[fav[1]] > el[fav[2]] {
+            fav.swap(1, 2);
+        }
+        if el[fav[0]] > el[fav[1]] {
+            fav.swap(0, 1);
+        }
+        let x = lami[fav[2]] - lami[fav[1]];
+        let y = lami[fav[0]];
+        let mut dshapei = vec![[0.0; 2]; ndf];
+        trig_shape_generic(forder, Ad::<2>::var(x, 0), Ad::<2>::var(y, 1), |j, v| dshapei[j] = v.d);
+        let mut shapei = vec![0.0; ndf];
+        trig_shape_generic(forder, x, y, |j, v| shapei[j] = v);
+        let mut trans = [[0.0; 2]; 2];
+        for j in 0..2 {
+            trans[0][j] = dlami[fav[2]][j] - dlami[fav[1]][j];
+            trans[1][j] = dlami[fav[0]][j];
+        }
+        for j in 0..ndf {
+            let (ddx, ddt) = (dshapei[j][0], dshapei[j][1]);
+            dshapes[ii + j][0] = ddx * trans[0][0] + ddt * trans[1][0];
+            dshapes[ii + j][1] = ddx * trans[0][1] + ddt * trans[1][1];
+        }
+        for j in 0..ndf {
+            dshapes[ii + j][0] *= lamiz[fav[1]];
+            dshapes[ii + j][1] *= lamiz[fav[1]];
+            dshapes[ii + j][2] = shapei[j] * dlamiz[fav[1]];
+        }
+        ii += ndf;
+    }
+    // quadrilateral faces
+    let (ax, ay, az) = (Ad::<3>::var(xi[0], 0), Ad::<3>::var(xi[1], 1), Ad::<3>::var(xi[2], 2));
+    let l3 = ax.rsub(1.0).sub(ay);
+    let alami = [ax, ay, l3, ax, ay, l3];
+    let oz = az.rsub(1.0);
+    let alamiz = [oz, oz, oz, az, az, az];
+    let sigma = |v: usize| alami[v].add(alamiz[v]);
+    for i in 2..5 {
+        let forder = ce.faceorder[facenrs[i]];
+        if forder < 2 {
+            continue;
+        }
+        let fv = |j: usize| faces[i][j] as usize;
+        let mut fmin = 0;
+        for j in 1..4 {
+            if el[fv(j)] < el[fv(fmin)] {
+                fmin = j;
+            }
+        }
+        let (mut fx, mut fy) = ((fmin + 1) % 4, (fmin + 3) % 4);
+        if el[fv(fy)] < el[fv(fx)] {
+            std::mem::swap(&mut fx, &mut fy);
+        }
+        let (mut sx, mut sy) = (Ad::<3>::cst(1.0), Ad::<3>::cst(1.0));
+        if fv(fmin) / 3 == fv(fx) / 3 {
+            sx = alami[fv(fmin)].add(alami[fv(fx)]);
+        } else {
+            sy = alami[fv(fmin)].add(alami[fv(fy)]);
+        }
+        let (qx, qy) = (sigma(fv(fx)).sub(sigma(fv(fmin))), sigma(fv(fy)).sub(sigma(fv(fmin))));
+        let bub = qx.mul(qx).rsub(1.0).mul(qy.mul(qy).rsub(1.0));
+        let mut j = 0;
+        jacpol22().evaluate_scaled_lambda(forder - 2, qx, sx, |_, valx| {
+            jacpol22().evaluate_scaled_lambda(forder - 2, qy, sy, |_, valy| {
+                dshapes[ii + j] = bub.mul(valx).mul(valy).d;
+                j += 1;
+            });
+        });
+        ii += (ce.facecoeffsindex[facenrs[i] + 1] - ce.facecoeffsindex[facenrs[i]]) as usize;
+    }
+}
+
+fn pyramid_dshapes(ce: &CurvedElements, el: &[PointIndex], edgenrs: &[usize], xi: [f64; 3], dshapes: &mut [[f64; 3]]) {
+    for d in dshapes.iter_mut() {
+        *d = [0.0; 3];
+    }
+    let (x, y) = (xi[0], xi[1]);
+    let z = xi[2].clamp_apex();
+    let den = 1.0 - z;
+    let z1 = 1.0 - z;
+    dshapes[0] = [-(z1 - y) / den, -(z1 - x) / den, ((x + y + 2.0 * z - 2.0) * z1 + (z1 - y) * (z1 - x)) / (den * den)];
+    dshapes[1] = [(z1 - y) / den, -x / den, (-x * z1 + x * (z1 - y)) / (den * den)];
+    dshapes[2] = [y / den, x / den, x * y / (den * den)];
+    dshapes[3] = [-y / den, (z1 - x) / den, (-y * z1 + y * (z1 - x)) / (den * den)];
+    dshapes[4] = [0.0, 0.0, 1.0];
+    if ce.order == 1 {
+        return;
+    }
+    let mut ii = 5;
+    let edges = ElementType::Pyramid.edges();
+    let shapes =
+        [(1.0 - z - x) * (1.0 - z - y) / den, x * (1.0 - z - y) / den, x * y / den, (1.0 - z - x) * y / den, z];
+    let sigma = [(1.0 - z - x) + (1.0 - z - y), x + (1.0 - z - y), x + y, (1.0 - z - x) + y];
+    let dsigma = [[-1.0, -1.0, -2.0], [1.0, -1.0, -1.0], [1.0, 1.0, 0.0], [-1.0, 1.0, -1.0]];
+    let dz = [0.0, 0.0, 1.0];
+    for i in 0..4 {
+        let eorder = ce.edgeorder[edgenrs[i]];
+        if eorder < 2 {
+            continue;
+        }
+        let (mut vi1, mut vi2) = (edges[i][0] as usize, edges[i][1] as usize);
+        if el[vi1] > el[vi2] {
+            std::mem::swap(&mut vi1, &mut vi2);
+        }
+        let ne = (eorder - 1) as usize;
+        let mut shapei = vec![0.0; ne + 2];
+        calc_scaled_edge_shape_dxdt(eorder, sigma[vi1] - sigma[vi2], 1.0 - z, &mut dshapes[ii..]);
+        calc_scaled_edge_shape(eorder, sigma[vi1] - sigma[vi2], 1.0 - z, &mut shapei);
+        let fac = (shapes[vi1] + shapes[vi2]) / den;
+        let mut dfac = [0.0; 3];
+        for k in 0..3 {
+            dfac[k] = ((dshapes[vi1][k] + dshapes[vi2][k]) * (1.0 - z)
+                - (shapes[vi1] + shapes[vi2]) * (-dshapes[4][k]))
+                / ((1.0 - z) * (1.0 - z));
+        }
+        for j in 0..ne {
+            let (ddx, ddt) = (dshapes[ii + j][0], dshapes[ii + j][1]);
+            for k in 0..3 {
+                dshapes[ii + j][k] =
+                    fac * (ddx * (dsigma[vi1][k] - dsigma[vi2][k]) - ddt * dz[k]) + dfac[k] * shapei[j];
+            }
+        }
+        ii += ne;
+    }
+}
+
+fn hex_dshapes(
+    ce: &CurvedElements,
+    el: &[PointIndex],
+    edgenrs: &[usize],
+    facenrs: &[usize],
+    xi: [f64; 3],
+    dshapes: &mut [[f64; 3]],
+) {
+    for d in dshapes.iter_mut() {
+        *d = [0.0; 3];
+    }
+    let (x, y, z) = (xi[0], xi[1], xi[2]);
+    dshapes[0] = [-(1.0 - y) * (1.0 - z), (1.0 - x) * (-1.0) * (1.0 - z), (1.0 - x) * (1.0 - y) * (-1.0)];
+    dshapes[1] = [(1.0 - y) * (1.0 - z), -x * (1.0 - z), -x * (1.0 - y)];
+    dshapes[2] = [y * (1.0 - z), x * (1.0 - z), -x * y];
+    dshapes[3] = [-y * (1.0 - z), (1.0 - x) * (1.0 - z), -(1.0 - x) * y];
+    dshapes[4] = [-(1.0 - y) * z, (1.0 - x) * (-1.0) * z, (1.0 - x) * (1.0 - y) * 1.0];
+    dshapes[5] = [(1.0 - y) * z, -x * z, x * (1.0 - y)];
+    dshapes[6] = [y * z, x * z, x * y];
+    dshapes[7] = [-y * z, (1.0 - x) * z, (1.0 - x) * y];
+    if ce.order == 1 {
+        return;
+    }
+    let shapes = [
+        (1.0 - x) * (1.0 - y) * (1.0 - z),
+        x * (1.0 - y) * (1.0 - z),
+        x * y * (1.0 - z),
+        (1.0 - x) * y * (1.0 - z),
+        (1.0 - x) * (1.0 - y) * z,
+        x * (1.0 - y) * z,
+        x * y * z,
+        (1.0 - x) * y * z,
+    ];
+    let mu = [
+        (1.0 - x) + (1.0 - y) + (1.0 - z),
+        x + (1.0 - y) + (1.0 - z),
+        x + y + (1.0 - z),
+        (1.0 - x) + y + (1.0 - z),
+        (1.0 - x) + (1.0 - y) + z,
+        x + (1.0 - y) + z,
+        x + y + z,
+        (1.0 - x) + y + z,
+    ];
+    let dmu = [
+        [-1.0, -1.0, -1.0],
+        [1.0, -1.0, -1.0],
+        [1.0, 1.0, -1.0],
+        [-1.0, 1.0, -1.0],
+        [-1.0, -1.0, 1.0],
+        [1.0, -1.0, 1.0],
+        [1.0, 1.0, 1.0],
+        [-1.0, 1.0, 1.0],
+    ];
+    let mut hshapes = vec![0.0; ce.order as usize + 1];
+    let mut hdshapes = vec![0.0; ce.order as usize + 1];
+    let mut ii = 8;
+    let edges = ElementType::Hex.edges();
+    for i in 0..12 {
+        let eorder = ce.edgeorder[edgenrs[i]];
+        if eorder < 2 {
+            continue;
+        }
+        let (mut vi1, mut vi2) = (edges[i][0] as usize, edges[i][1] as usize);
+        if el[vi1] > el[vi2] {
+            std::mem::swap(&mut vi1, &mut vi2);
+        }
+        if hshapes.len() < eorder as usize {
+            hshapes.resize(eorder as usize, 0.0);
+            hdshapes.resize(eorder as usize, 0.0);
+        }
+        calc_edge_shape_dx(eorder, mu[vi1] - mu[vi2], &mut hshapes, &mut hdshapes);
+        let lame = shapes[vi1] + shapes[vi2];
+        let dlame: [f64; 3] = std::array::from_fn(|k| dshapes[vi1][k] + dshapes[vi2][k]);
+        for j in 0..(eorder - 1) as usize {
+            for k in 0..3 {
+                dshapes[ii + j][k] = lame * hdshapes[j] * (dmu[vi1][k] - dmu[vi2][k]) + dlame[k] * hshapes[j];
+            }
+        }
+        ii += (eorder - 1) as usize;
+    }
+    let (ax, ay, az) = (Ad::<3>::var(x, 0), Ad::<3>::var(y, 1), Ad::<3>::var(z, 2));
+    let (ox, oy, oz) = (ax.rsub(1.0), ay.rsub(1.0), az.rsub(1.0));
+    let alami = [
+        ox.mul(oy).mul(oz),
+        ax.mul(oy).mul(oz),
+        ax.mul(ay).mul(oz),
+        ox.mul(ay).mul(oz),
+        ox.mul(oy).mul(az),
+        ax.mul(oy).mul(az),
+        ax.mul(ay).mul(az),
+        ox.mul(ay).mul(az),
+    ];
+    let amu = [
+        ox.add(oy).add(oz),
+        ax.add(oy).add(oz),
+        ax.add(ay).add(oz),
+        ox.add(ay).add(oz),
+        ox.add(oy).add(az),
+        ax.add(oy).add(az),
+        ax.add(ay).add(az),
+        ox.add(ay).add(az),
+    ];
+    let faces = ElementType::Hex.faces();
+    for i in 0..6 {
+        let forder = ce.faceorder[facenrs[i]];
+        if forder < 2 {
+            continue;
+        }
+        let fv = |j: usize| faces[i][j] as usize;
+        let mut fmin = 0;
+        for j in 1..4 {
+            if el[fv(j)] < el[fv(fmin)] {
+                fmin = j;
+            }
+        }
+        let (mut fx, mut fy) = ((fmin + 1) % 4, (fmin + 3) % 4);
+        if el[fv(fy)] < el[fv(fx)] {
+            std::mem::swap(&mut fx, &mut fy);
+        }
+        let lamf = alami[fv(0)].add(alami[fv(1)]).add(alami[fv(2)]).add(alami[fv(3)]);
+        let (qx, qy) = (amu[fv(fx)].sub(amu[fv(fmin)]), amu[fv(fy)].sub(amu[fv(fmin)]));
+        let bub = qx.mul(qx).rsub(1.0).mul(qy.mul(qy).rsub(1.0));
+        let mut j = 0;
+        jacpol22().evaluate_lambda(forder - 2, qx, |_, valx| {
+            jacpol22().evaluate_lambda(forder - 2, qy, |_, valy| {
+                dshapes[ii + j] = lamf.mul(bub.mul(valx).mul(valy)).d;
+                j += 1;
+            });
+        });
+        ii += (ce.facecoeffsindex[facenrs[i] + 1] - ce.facecoeffsindex[facenrs[i]]) as usize;
+    }
+}

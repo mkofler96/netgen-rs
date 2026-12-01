@@ -12,6 +12,7 @@
 #include <meshing.hpp>
 #include <csg/csg.hpp>
 #include <meshing/extend_curving.hpp>
+#include <meshing/boundarylayer.hpp>
 
 #include <cstdio>
 #include <fstream>
@@ -50,7 +51,7 @@ static std::string Quality(Mesh &mesh, int depth) {
 }
 
 static void Run(const std::string &name, const std::string &file, double maxh, int order,
-                const ExtendCurvingParameters &params) {
+                const ExtendCurvingParameters &params, double layer = 0, int layerface = 1) {
   std::ifstream ist(indir + "/" + file + ".geo");
   auto geo = shared_ptr<CSGeometry>(ParseCSG(ist, nullptr));
   geo->FindIdenticSurfaces(1e-8 * geo->MaxSize());
@@ -60,6 +61,14 @@ static void Run(const std::string &name, const std::string &file, double maxh, i
   mp.maxh = maxh;
   mp.parallel_meshing = false;
   geo->GenerateMesh(mesh, mp);
+  if (layer > 0) {
+    // prisms along a face, into domain 1
+    BoundaryLayerParameters blp;
+    blp.thickness = layer;
+    blp.domain = 1;
+    blp.boundary = std::vector<int>{layerface};
+    GenerateBoundaryLayer(*mesh, blp);
+  }
   mesh->BuildCurvedElements(&geo->GetRefinement(), order);
   std::ostringstream vol;
   mesh->Save(vol);
@@ -119,5 +128,10 @@ int main(int argc, char **argv) {
   Run("cylsphere3", "cylsphere", 1e10, 3, strict);
   Run("cubemsphere3", "cubemsphere", 1e10, 3, moved);
   Run("sphereincube4", "sphereincube", 1e10, 4, def);
+  ExtendCurvingParameters prismpar = hard;
+  prismpar.quality = 1.001;
+  prismpar.eps = 0.9;
+  prismpar.max_depth = 2;
+  Run("spherelayer3", "sphereincube", 1e10, 3, prismpar, 0.08, 7);
   return 0;
 }

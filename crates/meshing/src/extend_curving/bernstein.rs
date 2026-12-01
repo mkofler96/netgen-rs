@@ -356,9 +356,7 @@ pub(crate) struct IntRule {
     pub w: Vec<f64>,
 }
 
-/// The element types the quadrature rules know. Only tets are evaluated
-/// so far (see the module documentation).
-#[allow(dead_code)]
+/// The element types the quadrature rules know.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RuleType {
     Tet,
