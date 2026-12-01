@@ -11,6 +11,10 @@
 #include <meshing.hpp>
 #include <stlgeom/stlgeom.hpp>
 
+namespace netgen {
+extern STLParameters stlparam;
+}
+
 #include <cstdio>
 #include <fstream>
 #include <sstream>
@@ -67,8 +71,11 @@ static void DumpTopology(const std::string &name, STLGeometry &geo) {
   WriteFile(name + ".topo.txt", os.str());
 }
 
-static void Run(const std::string &name, const std::string &file, double maxh) {
-  DumpTopology(name, *LoadSTL(file));
+static void Run(const std::string &name, const std::string &file, double maxh, bool curvature = false) {
+  // the surface curvature and edge angle restrictions (off by default)
+  stlparam.resthsurfcurvenable = curvature;
+  stlparam.resthedgeangleenable = curvature;
+  if (!curvature) DumpTopology(name, *LoadSTL(file));
   struct Stage {
     int end;
     const char *suffix;
@@ -105,5 +112,7 @@ int main(int argc, char **argv) {
   Run("cylinder", "cylinder", 0.2);
   Run("part1", "part1", 1e10);
   Run("hinge", "hinge", 1e10);
+  Run("part1_curv", "part1", 1e10, true);
+  Run("hinge_curv", "hinge", 1e10, true);
   return 0;
 }

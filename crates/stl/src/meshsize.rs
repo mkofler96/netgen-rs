@@ -20,12 +20,14 @@ impl StlGeometry {
         stlparam: &StlParameters,
         mparam: &MeshingParameters,
     ) {
-        assert!(
-            !stlparam.resthsurfcurvenable && !stlparam.resthedgeangleenable,
-            "surface curvature and edge angle restrictions of STL geometries are not ported"
-        );
+        if stlparam.resthsurfcurvenable {
+            self.restrict_h_surface_curvature(mesh, gh, stlparam.resthsurfcurvfac);
+        }
         if let Some(closeedgefac) = mparam.closeedgefac {
             self.restrict_h_close_edges(mesh, closeedgefac);
+        }
+        if stlparam.resthedgeangleenable {
+            self.restrict_h_edge_angle(mesh, stlparam.resthedgeanglefac);
         }
         if stlparam.resthchartdistenable {
             let mut acttrigs = vec![0; self.nt() as usize];
@@ -43,6 +45,79 @@ impl StlGeometry {
                     mesh.restrict_local_h(pp1, l * linefact, 1);
                     mesh.restrict_local_h(pp2, l * linefact, 1);
                 }
+            }
+        }
+    }
+
+    /// The surface curvature part of `RestrictLocalH`: along each edge
+    /// between triangles that is not a mesh edge, the radius of the
+    /// cylinder through both triangles over `resthsurfcurvfac`. Like
+    /// upstream, both heights are those of the triangle itself (its
+    /// "neighbour's opposite point" is its own).
+    fn restrict_h_surface_curvature(&self, mesh: &mut Mesh, _gh: f64, fac: f64) {
+        let bb = *self.bounding_box();
+        let objectsize = bb.diam();
+        let geometryignoreedgelength = objectsize * 1e-5;
+        let dist_from_line = |lp1: Point3, lp2: Point3, p: Point3| {
+            let vn = lp2 - lp1;
+            let v1 = p - lp1;
+            let vnl = vn.length();
+            if vnl == 0.0 {
+                netgen_gprim::dist(&lp1, &p)
+            } else {
+                vn.cross(&v1).length() / vnl
+            }
+        };
+        for i in 1..=self.nt() {
+            let trig = self.triangle(i).clone();
+            let n = trig.normal();
+            for j in 1..=3 {
+                let nb = self.neighbour_trig(i, j);
+                let nt = self.triangle(nb).clone();
+                let Some((ap1, ap2, p3)) = trig.neighbour_points_and_opposite(&nt) else { continue };
+                if self.is_edge(ap1, ap2) {
+                    continue;
+                }
+                let p4 = trig.pnum(1) + trig.pnum(2) + trig.pnum(3) - ap1 - ap2;
+                let (p1p, p2p, p3p, p4p) = (self.point(ap1), self.point(ap2), self.point(p3), self.point(p4));
+                let h1 = dist_from_line(p1p, p2p, p4p);
+                let h2 = dist_from_line(p1p, p2p, p3p);
+                let diaglen = netgen_gprim::dist(&p1p, &p2p);
+                if diaglen < geometryignoreedgelength {
+                    continue;
+                }
+                let rzyl = netgen_gprim::geomtest3d::compute_cylinder_radius_normals(&n, &nt.normal(), h1, h2);
+                if h1 < 1e-3 * diaglen && h2 < 1e-3 * diaglen {
+                    continue;
+                }
+                if h1 < 1e-5 * objectsize && h2 < 1e-5 * objectsize {
+                    continue;
+                }
+                let localh = rzyl / fac;
+                if localh < objectsize {
+                    mesh.restrict_local_h_line(p1p, p2p, localh, 1);
+                }
+            }
+        }
+    }
+
+    /// The edge angle part of `RestrictLocalH`: at points inside lines,
+    /// the radius of the circle through the two edges over
+    /// `resthedgeanglefac`.
+    fn restrict_h_edge_angle(&self, mesh: &mut Mesh, fac: f64) {
+        for i in 1..=self.np() {
+            if self.n_edges_per_point(i) != 2 || self.is_line_end_point(i) {
+                continue;
+            }
+            let e1 = self.edge(self.edge_per_point(i, 1));
+            let e2 = self.edge(self.edge_per_point(i, 2));
+            let (lp1, lp2) = if e1.pts[1] == e2.pts[0] || e1.pts[0] == e2.pts[1] { (1, 2) } else { (2, 1) };
+            let v1 = self.point(e1.pts[1]) - self.point(e1.pts[0]);
+            let v2 = self.point(e2.pnum(lp2)) - self.point(e2.pnum(lp1));
+            let rzyl = netgen_gprim::geomtest3d::compute_cylinder_radius_normals(&v1, &v2, v1.length(), v2.length());
+            let localh = rzyl / fac;
+            if localh != 0.0 {
+                mesh.restrict_local_h(self.point(i), localh, 1);
             }
         }
     }

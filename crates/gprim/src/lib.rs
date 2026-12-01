@@ -27,7 +27,8 @@
 //! - `Box3dSphere`. (`Box3d` is in [`box3d`], ported with the volume mesher
 //!   that uses it.)
 //! - `Line2d`, `TRIANGLE2D` and the other legacy 2D classes of `geom2d.hpp`.
-//! - `DelaunayTree` (only used by `meshing/delaunay*.cpp`).
+//! - `DelaunayTree<3>` (the 3D Delaunay mesher searches a [`BoxTree`]);
+//!   the 2D tree is [`DelaunayTree2`].
 //! - `spline.hpp` / `splinegeometry.hpp`: they belong with the `geom2d` and
 //!   `csg` geometry modules.
 //! - Generic scalar types (`Point<D, SIMD<double>>`): everything is `f64`.
