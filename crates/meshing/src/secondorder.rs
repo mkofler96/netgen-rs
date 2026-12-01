@@ -4,6 +4,9 @@
 //! straight for volume elements; identified edges get identified midpoints.
 //!
 //! The midpoints' parents go to `Mesh::mlbetweennodes`, as upstream.
+//!
+//! `ValidateSecondOrder` / `ValidateRefinedMesh` repair inverted elements
+//! by the homotopy from straight midpoints to the curved ones.
 
 use netgen_mesh::hashtable::ClosedHashTable;
 use netgen_mesh::{
@@ -219,4 +222,111 @@ pub fn make_second_order(geo: &dyn RefinementGeometry, mesh: &mut Mesh) {
         mesh.mlbetweennodes[pidx(newpi)] = i2;
     }
     mesh.rebuild_surface_element_lists();
+}
+
+/// Repairs the quadratic tetrahedra of a second-order mesh whose Jacobian
+/// is inverted (`Refinement::ValidateSecondOrder`): the parents of each
+/// midpoint are taken from the tets, then [`validate_refined_mesh`] runs.
+pub fn validate_second_order(mesh: &mut Mesh) {
+    const BETWEENTAB: [[usize; 3]; 6] = [[1, 2, 5], [1, 3, 6], [1, 4, 7], [2, 3, 8], [2, 4, 9], [3, 4, 10]];
+    let mut parents = vec![[PointIndex::INVALID; 2]; mesh.points().len()];
+    for el in mesh.volume_elements() {
+        if el.typ() == ElementType::Tet10 {
+            for b in BETWEENTAB {
+                let p = el.pnums();
+                parents[pidx(p[b[2] - 1])] = [p[b[0] - 1], p[b[1] - 1]];
+            }
+        }
+    }
+    validate_refined_mesh(mesh, &parents);
+}
+
+/// Repairs inverted elements of a refined mesh (`ValidateRefinedMesh`):
+/// if some element's Jacobian badness exceeds `1e10`, the points move from
+/// the midpoints of their `parents` (straight) towards their positions
+/// (boundary points) by the largest homotopy step that leaves no inverted
+/// element, with Jacobian smoothing after each step, for up to 100 trials.
+/// Interior points are reset to inner points of layer 1, as upstream's
+/// assignment from a plain point does. Elements still inverted at steps
+/// below `1e-4` are flagged bad.
+pub fn validate_refined_mesh(mesh: &mut Mesh, parents: &[[PointIndex; 2]]) {
+    use crate::improve3::OptimizeGoal;
+    use crate::params::MeshingParameters;
+    use netgen_gprim::point::center2;
+    use netgen_mesh::MeshPoint;
+    let ne = mesh.volume_elements().len();
+    let mut cnttrials = 100;
+    let mut wrongels = 0;
+    for i in 0..ne {
+        let bad = mesh.volume_elements()[i].calc_jacobian_badness(mesh.points()) > 1e10;
+        mesh.volume_elements_raw_mut()[i].flags.badel = bad;
+        if bad {
+            wrongels += 1;
+        }
+    }
+    let mut facok = 0.0;
+    let mut illegalels = vec![false; ne];
+    if wrongels > 0 {
+        let np = mesh.points().len();
+        let should: Vec<_> = mesh.points().iter().map(|p| *p.point()).collect();
+        let mut can = should.clone();
+        for (pi, par) in parents.iter().enumerate() {
+            if par[0].is_valid() {
+                can[pi] = center2(&can[pidx(par[0])], &can[pidx(par[1])]);
+            }
+        }
+        let mut boundp = vec![false; np];
+        for sel in mesh.surface_elements() {
+            for &p in sel.pnums() {
+                boundp[pidx(p)] = true;
+            }
+        }
+        let mut lam: f64 = 0.5;
+        while facok < 1. - 1e-8 && cnttrials > 0 {
+            lam *= 4.;
+            if lam > 2. {
+                lam = 2.;
+            }
+            let mut factry;
+            loop {
+                lam *= 0.5;
+                cnttrials -= 1;
+                factry = lam + (1. - lam) * facok;
+                for pi in 0..np {
+                    if boundp[pi] {
+                        let c = mesh.points_mut()[pi].coords_mut();
+                        for j in 0..3 {
+                            c[j] = lam * should[pi][j] + (1. - lam) * can[pi][j];
+                        }
+                    } else {
+                        mesh.points_mut()[pi] = MeshPoint::new(can[pi], 1, PointType::Inner);
+                    }
+                }
+                wrongels = 0;
+                for i in 0..ne {
+                    if !illegalels[i] && mesh.volume_elements()[i].calc_jacobian_badness(mesh.points()) > 1e10 {
+                        wrongels += 1;
+                        mesh.volume_elements_raw_mut()[i].flags.badel = true;
+                        if lam < 1e-4 {
+                            illegalels[i] = true;
+                        }
+                    } else {
+                        mesh.volume_elements_raw_mut()[i].flags.badel = false;
+                    }
+                }
+                if !(wrongels > 0 && cnttrials > 0) {
+                    break;
+                }
+            }
+            mesh.calc_surfaces_of_node();
+            crate::smoothing3::improve_mesh_jacobian(mesh, &MeshingParameters::default(), OptimizeGoal::WorstCase);
+            facok = factry;
+            for pi in 0..np {
+                can[pi] = *mesh.points()[pi].point();
+            }
+        }
+    }
+    for (i, &illegal) in illegalels.iter().enumerate() {
+        mesh.volume_elements_raw_mut()[i].flags.badel = illegal;
+    }
 }

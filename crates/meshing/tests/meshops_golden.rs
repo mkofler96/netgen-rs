@@ -277,5 +277,74 @@ fn meshops_match_cpp() {
         }
         c.cmp(&format!("{name}.txt"), &os);
     }
+    {
+        // second order by hand, boundary midpoints pushed out, then repaired
+        use netgen_meshing::secondorder::validate_second_order;
+        use std::collections::{BTreeSet, HashMap};
+        let mut mesh = Mesh::load_vol(crates("meshing/tests/data/fieldlines/cube.vol")).expect("vol");
+        let mut mids: HashMap<(i32, i32), PointIndex> = HashMap::new();
+        let mut mid = |mesh: &mut Mesh, a: PointIndex, b: PointIndex| {
+            let key = (a.nr0().min(b.nr0()), a.nr0().max(b.nr0()));
+            if let Some(&pi) = mids.get(&key) {
+                return pi;
+            }
+            let c = netgen_gprim::point::center2(
+                mesh.points()[a.idx().expect("p")].point(),
+                mesh.points()[b.idx().expect("p")].point(),
+            );
+            let pi = mesh.add_point(c);
+            mids.insert(key, pi);
+            pi
+        };
+        const TETEDGES: [[usize; 2]; 6] = [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]];
+        for i in 0..mesh.volume_elements().len() {
+            let el = mesh.volume_elements()[i];
+            let mut nel = Element::new(ElementType::Tet10).expect("tet10");
+            nel.pnums_mut()[..4].copy_from_slice(&el.pnums()[..4]);
+            for (j, e) in TETEDGES.iter().enumerate() {
+                nel.pnums_mut()[4 + j] = mid(&mut mesh, el.pnums()[e[0]], el.pnums()[e[1]]);
+            }
+            nel.set_index(el.index());
+            mesh.set_volume_element(netgen_mesh::index::ElementIndex::from_usize(i), nel);
+        }
+        const TRIGEDGES: [[usize; 2]; 3] = [[1, 2], [0, 2], [0, 1]];
+        let mut boundmid = BTreeSet::new();
+        for i in 0..mesh.surface_elements().len() {
+            let el = mesh.surface_elements()[i];
+            let mut nel = Element2d::from_np(6).expect("trig6");
+            nel.pnums_mut()[..3].copy_from_slice(&el.pnums()[..3]);
+            for (j, e) in TRIGEDGES.iter().enumerate() {
+                let m = mid(&mut mesh, el.pnums()[e[0]], el.pnums()[e[1]]);
+                nel.pnums_mut()[3 + j] = m;
+                boundmid.insert(m.nr0());
+            }
+            nel.set_index(el.index());
+            mesh.set_surface_element(netgen_mesh::index::SurfaceElementIndex::from_usize(i), nel);
+        }
+        let mut nbound = 0;
+        for &pi in &boundmid {
+            if pi % 3 == 0 {
+                nbound += 1;
+                let c = mesh.points_mut()[pi as usize].coords_mut();
+                c[0] += 0.4;
+                c[1] -= 0.25;
+            }
+        }
+        mesh.compute_nvertices();
+        let wrong = |mesh: &Mesh| {
+            mesh.volume_elements().iter().filter(|el| el.calc_jacobian_badness(mesh.points()) > 1e10).count()
+        };
+        let mut os = format!("moved {nbound} wrong {}\n", wrong(&mesh));
+        validate_second_order(&mut mesh);
+        os += "bad";
+        for (i, el) in mesh.volume_elements().iter().enumerate() {
+            if el.flags.badel {
+                os += &format!(" {i}");
+            }
+        }
+        os += &format!("\nwrong {}\n", wrong(&mesh));
+        c.cmp("cube_second.txt", &os);
+        c.vol("cube_second.vol", &mesh);
+    }
     assert!(c.failures.is_empty(), "{} problems:\n{}", c.failures.len(), c.failures.join("\n"));
 }

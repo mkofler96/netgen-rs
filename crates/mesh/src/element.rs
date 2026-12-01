@@ -296,6 +296,12 @@ impl MeshPoint {
         &self.p
     }
 
+    /// The coordinates, mutable: moves the point keeping its layer and
+    /// singularity (upstream's `mesh[pi](j) = ...`).
+    pub fn coords_mut(&mut self) -> &mut Point3 {
+        &mut self.p
+    }
+
     /// Moves the point (`SetPoint`).
     ///
     /// Quirk kept from upstream: this also resets the layer to 0 (not 1) and

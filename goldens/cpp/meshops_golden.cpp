@@ -3,13 +3,15 @@
 // CalcTotalBad, CalcMinMaxAngle, CheckVolumeMesh, ElementError, Split2Tets,
 // SurfaceMeshOrientation, SplitIntoParts, GetSubMesh,
 // IdentifyPeriodicBoundaries, ConsistentIdentificationOrdering and
-// GetRegionIncidence, on a hand-built hex/pyramid grid with two domains, a
+// GetRegionIncidence, ValidateSecondOrder, on a hand-built hex/pyramid grid with two domains, a
 // prism layer mesh and a tet mesh.
 
 #include <mystdlib.h>
 #include <meshing.hpp>
 
 #include <cstdio>
+#include <map>
+#include <set>
 #include <fstream>
 #include <sstream>
 #include <string>
@@ -217,6 +219,68 @@ static void Loaded(const std::string &name, const std::string &file) {
   WriteFile(name + ".txt", os.str());
 }
 
+// second order by hand: midpoints numbered in order of first use, boundary
+// midpoints pushed out so that elements invert, then ValidateSecondOrder
+static void SecondOrder(const std::string &file) {
+  Mesh mesh;
+  mesh.Load(filesystem::path(file));
+  std::map<std::pair<int, int>, PointIndex> mids;
+  auto mid = [&](PointIndex a, PointIndex b) {
+    std::pair<int, int> key(min(a.Nr0(), b.Nr0()), max(a.Nr0(), b.Nr0()));
+    auto it = mids.find(key);
+    if (it != mids.end()) return it->second;
+    Point<3> c = Center(mesh[a], mesh[b]);
+    PointIndex pi = mesh.AddPoint(c);
+    mids[key] = pi;
+    return pi;
+  };
+  static const int tetedges[6][2] = {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}};
+  for (ElementIndex ei : mesh.VolumeElements().Range()) {
+    Element el(mesh.VolumeElement(ei));
+    Element nel(TET10);
+    for (int j = 0; j < 4; j++) nel[j] = el[j];
+    for (int j = 0; j < 6; j++) nel[4 + j] = mid(el[tetedges[j][0]], el[tetedges[j][1]]);
+    nel.SetIndex(el.GetIndex());
+    mesh.SetVolumeElement(ei, nel);
+  }
+  static const int trigedges[3][2] = {{1, 2}, {0, 2}, {0, 1}};
+  size_t nbound = 0;
+  std::set<int> boundmid;
+  for (SurfaceElementIndex sei : mesh.SurfaceElements().Range()) {
+    Element2d el(mesh[sei]);
+    Element2d nel(TRIG6);
+    for (int j = 0; j < 3; j++) nel[j] = el[j];
+    for (int j = 0; j < 3; j++) {
+      nel[3 + j] = mid(el[trigedges[j][0]], el[trigedges[j][1]]);
+      boundmid.insert(nel[3 + j].Nr0());
+    }
+    nel.SetIndex(el.GetIndex());
+    mesh.SetSurfaceElement(sei, nel);
+  }
+  for (int pi : boundmid)
+    if (pi % 3 == 0) {
+      nbound++;
+      mesh[PointIndex::FromNr0(pi)](0) += 0.4;
+      mesh[PointIndex::FromNr0(pi)](1) -= 0.25;
+    }
+  mesh.ComputeNVertices();
+  std::ostringstream os;
+  int wrong = 0;
+  for (ElementIndex ei : mesh.VolumeElements().Range())
+    if (mesh.VolumeElement(ei).CalcJacobianBadness(mesh.Points()) > 1e10) wrong++;
+  os << "moved " << nbound << " wrong " << wrong << "\n";
+  const_cast<Refinement &>(mesh.GetGeometry()->GetRefinement()).ValidateSecondOrder(mesh);
+  wrong = 0;
+  os << "bad";
+  for (ElementIndex ei : mesh.VolumeElements().Range()) {
+    if (mesh.VolumeElement(ei).Flags().badel) os << " " << ei;
+    if (mesh.VolumeElement(ei).CalcJacobianBadness(mesh.Points()) > 1e10) wrong++;
+  }
+  os << "\nwrong " << wrong << "\n";
+  WriteFile("cube_second.txt", os.str());
+  WriteFile("cube_second.vol", SaveString(mesh));
+}
+
 int main(int argc, char **argv) {
   if (argc < 3) return 1;
   std::string crates = argv[1];
@@ -224,5 +288,6 @@ int main(int argc, char **argv) {
   Grid();
   Loaded("cube", crates + "/meshing/tests/data/fieldlines/cube.vol");
   Loaded("closelayer", crates + "/nglib/tests/data/topology/closelayer.vol");
+  SecondOrder(crates + "/meshing/tests/data/fieldlines/cube.vol");
   return 0;
 }
