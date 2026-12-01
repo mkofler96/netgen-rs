@@ -8,6 +8,8 @@ rust-version.workspace = true
 
 [dependencies]
 netgen-gprim = { path = "../gprim" }
+# .vol.gz files (upstream's gzstream over zlib)
+flate2 = "1"
 
 [lints]
 workspace = true

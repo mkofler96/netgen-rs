@@ -185,6 +185,12 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/debugging_golden" "$repo/crates/meshing/tests/data/fieldlines/cube.vol" "$dest" > /dev/null
 echo "wrote $dest (netgen $rev)"
 
+build misc_golden
+dest="$repo/crates/csg/tests/data/misc"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/misc_golden" "$repo/crates/meshing/tests/data/fieldlines/cube.vol" "$dest" > /dev/null
+echo "wrote $dest (netgen $rev)"
+
 # the DOLFIN writer (not registered upstream)
 dd="$repo/crates/interface/tests/data/dolfin"
 rm -rf "$dd" && mkdir -p "$dd"

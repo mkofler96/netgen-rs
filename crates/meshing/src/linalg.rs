@@ -255,3 +255,221 @@ mod tests {
         assert_eq!(inv.at(1, 2), 7.0);
     }
 }
+
+/// `res = b - m x` (`DenseMatrix::Residuum`).
+pub fn residuum(m: &DenseMatrix, x: &[f64], b: &[f64], res: &mut [f64]) {
+    for i in 0..m.height {
+        let mut sum = b[i];
+        for j in 0..m.width {
+            sum -= m.data[i * m.width + j] * x[j];
+        }
+        res[i] = sum;
+    }
+}
+
+/// Minimizes `c x` over the vertices `a_I x = b_I` (`I` three rows) of
+/// `a x <= b` with three unknowns: the best vertex with all residuals
+/// `b - a x >= -1e-8`, zero if there is none (`LinearOptimize`,
+/// `linopt.cpp`).
+///
+/// # Panics
+///
+/// If `a` does not have three columns (upstream prints an error and
+/// returns).
+pub fn linear_optimize(a: &DenseMatrix, b: &[f64], c: &[f64], x: &mut [f64]) {
+    assert_eq!(a.width, 3, "LinearOptimize only implemented for 3 unknowns");
+    let mut m = DenseMatrix::square(3);
+    let mut inv = DenseMatrix::square(3);
+    let mut rs = [0.0; 3];
+    let mut hx = [0.0; 3];
+    let mut res = vec![0.0; a.height];
+    let mut fmin = 1e10;
+    x.fill(0.0);
+    let nrest = a.height;
+    for i1 in 1..=nrest {
+        for i2 in i1 + 1..=nrest {
+            for i3 in i2 + 1..=nrest {
+                for j in 1..=3 {
+                    *m.elem(1, j) = a.get(i1, j);
+                    *m.elem(2, j) = a.get(i2, j);
+                    *m.elem(3, j) = a.get(i3, j);
+                }
+                rs[0] = b[i1 - 1];
+                rs[1] = b[i2 - 1];
+                rs[2] = b[i3 - 1];
+                if m.det().abs() < 1e-12 {
+                    continue;
+                }
+                calc_inverse(&m, &mut inv);
+                inv.mult(&rs, &mut hx);
+                residuum(a, &hx, b, &mut res);
+                let mut f = 0.0;
+                for k in 0..3 {
+                    f += c[k] * hx[k];
+                }
+                let mut rmin = res[0];
+                for &r in res.iter().skip(1) {
+                    if r < rmin {
+                        rmin = r;
+                    }
+                }
+                if f < fmin && rmin >= -1e-8 {
+                    fmin = f;
+                    x.copy_from_slice(&hx);
+                }
+            }
+        }
+    }
+}
+
+/// `c + cx x + cxx x^2` (`QuadraticPolynomial1V`, `polynomial.cpp`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct QuadraticPolynomial1V {
+    c: f64,
+    cx: f64,
+    cxx: f64,
+}
+
+impl QuadraticPolynomial1V {
+    /// The polynomial with these coefficients.
+    pub fn new(c: f64, cx: f64, cxx: f64) -> Self {
+        Self { c, cx, cxx }
+    }
+
+    /// The value at `x` (`Value`).
+    pub fn value(&self, x: f64) -> f64 {
+        self.c + self.cx * x + self.cxx * x * x
+    }
+
+    /// The maximum on [0, 1] (`MaxUnitInterval`).
+    pub fn max_unit_interval(&self) -> f64 {
+        // inner max
+        if self.cxx < 0.0 && self.cx > 0.0 && self.cx < -2.0 * self.cxx {
+            return self.c - 0.25 * self.cx * self.cx / self.cxx;
+        }
+        if self.cx + self.cxx > 0.0 {
+            // right edge
+            return self.c + self.cx + self.cxx;
+        }
+        // left end
+        self.c
+    }
+}
+
+/// `c + cx x + cy y` (`LinearPolynomial2V`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LinearPolynomial2V {
+    c: f64,
+    cx: f64,
+    cy: f64,
+}
+
+impl LinearPolynomial2V {
+    /// The polynomial with these coefficients.
+    pub fn new(c: f64, cx: f64, cy: f64) -> Self {
+        Self { c, cx, cy }
+    }
+}
+
+/// `c + cx x + cy y + cxx x^2 + cxy x y + cyy y^2`
+/// (`QuadraticPolynomial2V`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct QuadraticPolynomial2V {
+    c: f64,
+    cx: f64,
+    cy: f64,
+    cxx: f64,
+    cxy: f64,
+    cyy: f64,
+}
+
+impl QuadraticPolynomial2V {
+    /// The polynomial with these coefficients.
+    pub fn new(c: f64, cx: f64, cy: f64, cxx: f64, cxy: f64, cyy: f64) -> Self {
+        Self { c, cx, cy, cxx, cxy, cyy }
+    }
+
+    /// Becomes the square of `lp` (`Square`).
+    pub fn square(&mut self, lp: &LinearPolynomial2V) {
+        self.c = lp.c * lp.c;
+        self.cx = 2.0 * lp.c * lp.cx;
+        self.cy = 2.0 * lp.c * lp.cy;
+        self.cxx = lp.cx * lp.cx;
+        self.cxy = 2.0 * lp.cx * lp.cy;
+        self.cyy = lp.cy * lp.cy;
+    }
+
+    /// Adds `lam` times `qp2` (`Add`).
+    pub fn add(&mut self, lam: f64, qp2: &Self) {
+        self.c += lam * qp2.c;
+        self.cx += lam * qp2.cx;
+        self.cy += lam * qp2.cy;
+        self.cxx += lam * qp2.cxx;
+        self.cxy += lam * qp2.cxy;
+        self.cyy += lam * qp2.cyy;
+    }
+
+    /// The value at `(x, y)` (`Value`).
+    pub fn value(&self, x: f64, y: f64) -> f64 {
+        self.c + self.cx * x + self.cy * y + self.cxx * x * x + self.cxy * x * y + self.cyy * y * y
+    }
+
+    fn critical_point(&self) -> Option<(f64, f64)> {
+        let det = 4.0 * self.cxx * self.cyy - self.cxy * self.cxy;
+        let x0 = (-2.0 * self.cyy * self.cx + self.cxy * self.cy) / det;
+        let y0 = (self.cxy * self.cx - 2.0 * self.cxx * self.cy) / det;
+        (det > 0.0).then_some((x0, y0))
+    }
+
+    /// The maximum on the unit square (`MaxUnitSquare`).
+    pub fn max_unit_square(&self) -> f64 {
+        let mut maxv = self.c;
+        if let Some((x0, y0)) = self.critical_point() {
+            // definite surface
+            if (0.0..=1.0).contains(&x0) && (0.0..=1.0).contains(&y0) {
+                let hv = self.value(x0, y0);
+                if hv > maxv {
+                    maxv = hv;
+                }
+            }
+        }
+        let (c, cx, cy, cxx, cxy, cyy) = (self.c, self.cx, self.cy, self.cxx, self.cxy, self.cyy);
+        for e in [
+            QuadraticPolynomial1V::new(c, cx, cxx),
+            QuadraticPolynomial1V::new(c, cy, cyy),
+            QuadraticPolynomial1V::new(c + cy + cyy, cx + cxy, cxx),
+            QuadraticPolynomial1V::new(c + cx + cxx, cy + cxy, cyy),
+        ] {
+            let hv = e.max_unit_interval();
+            if hv > maxv {
+                maxv = hv;
+            }
+        }
+        maxv
+    }
+
+    /// The maximum on the unit triangle (`MaxUnitTriangle`).
+    pub fn max_unit_triangle(&self) -> f64 {
+        let mut maxv = self.c;
+        if self.cxx < 0.0 {
+            if let Some((x0, y0)) = self.critical_point() {
+                // definite surface
+                if x0 >= 0.0 && y0 >= 0.0 && x0 + y0 <= 1.0 {
+                    return self.value(x0, y0);
+                }
+            }
+        }
+        let (c, cx, cy, cxx, cxy, cyy) = (self.c, self.cx, self.cy, self.cxx, self.cxy, self.cyy);
+        for e in [
+            QuadraticPolynomial1V::new(c, cx, cxx),
+            QuadraticPolynomial1V::new(c, cy, cyy),
+            QuadraticPolynomial1V::new(c + cy + cyy, cx - cy + cxy - 2.0 * cyy, cxx - cxy + cyy),
+        ] {
+            let hv = e.max_unit_interval();
+            if hv > maxv {
+                maxv = hv;
+            }
+        }
+        maxv
+    }
+}

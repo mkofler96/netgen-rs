@@ -19,6 +19,7 @@ pub mod polyhedra;
 pub mod revolution;
 pub mod solid;
 pub mod specpoin;
+pub mod spline3d;
 pub mod splinesurface;
 pub mod surface;
 pub mod triapprox;

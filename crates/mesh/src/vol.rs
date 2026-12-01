@@ -18,7 +18,9 @@
 //! - Subnormal numbers are read as such; libc++ reports them as out of range
 //!   and upstream stops reading there.
 //! - Anything after `endmesh` (the geometry upstream appends) is ignored.
-//! - Compressed (`.vol.gz`) and binary (`.vol.bin`) files are not supported.
+//! - Compressed (`.vol.gz`) files are read and written; binary archives
+//!   (`.vol.bin`, ngcore's `BinaryOutArchive` of the whole mesh) are not
+//!   supported.
 
 use std::fmt;
 use std::path::Path;
@@ -81,12 +83,17 @@ impl From<ParseError> for VolError {
     }
 }
 
-fn check_plain_vol(path: &Path) -> Result<(), VolError> {
-    let name = path.to_string_lossy();
-    if name.ends_with(".gz") || name.ends_with(".bin") {
-        return Err(VolError::Unsupported(format!("{name} (only plain .vol files)")));
-    }
-    Ok(())
+/// The extension and the extension of the stem (`filename.extension()`,
+/// `filename.stem().extension()`).
+fn extensions(path: &Path) -> (String, String) {
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    let ext0 = path
+        .file_stem()
+        .map(Path::new)
+        .and_then(Path::extension)
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (ext0, ext)
 }
 
 impl Mesh {
@@ -105,26 +112,57 @@ impl Mesh {
         write(self, WRITER_VERSION)
     }
 
-    /// Loads a `.vol` file (`Mesh::Load(filename)`).
+    /// Loads a `.vol` or (gzip compressed) `.vol.gz` file
+    /// (`Mesh::Load(filename)`).
     ///
     /// # Errors
     ///
     /// If the file cannot be read, is compressed or binary, or is malformed.
     pub fn load_vol(path: impl AsRef<Path>) -> Result<Mesh, VolError> {
+        use std::io::Read;
         let path = path.as_ref();
-        check_plain_vol(path)?;
-        Ok(read(&std::fs::read_to_string(path)?)?)
+        let (ext0, ext) = extensions(path);
+        if ext0 == ".vol" && ext == ".bin" {
+            return Err(VolError::Unsupported(format!("{} (binary archives)", path.display())));
+        }
+        let text = if ext0 == ".vol" && ext == ".gz" {
+            let mut s = String::new();
+            flate2::read::MultiGzDecoder::new(std::fs::File::open(path)?).read_to_string(&mut s)?;
+            s
+        } else {
+            std::fs::read_to_string(path)?
+        };
+        Ok(read(&text)?)
     }
 
-    /// Saves as a `.vol` file (`Mesh::Save(filename)`).
+    /// Saves as a `.vol` file, gzip compressed for `.vol.gz` and for names
+    /// without `.vol`, which get `.vol.gz` appended (`Mesh::Save(filename)`).
+    /// The compressed bytes need not equal zlib's, the content does.
     ///
     /// # Errors
     ///
-    /// If the file cannot be written or the name asks for compression.
+    /// If the file cannot be written or is a binary archive (`.vol.bin`).
     pub fn save_vol(&self, path: impl AsRef<Path>) -> Result<(), VolError> {
+        use std::io::Write;
         let path = path.as_ref();
-        check_plain_vol(path)?;
-        Ok(std::fs::write(path, self.to_vol_string())?)
+        let (ext0, ext) = extensions(path);
+        if ext0 == ".vol" && ext == ".bin" {
+            return Err(VolError::Unsupported(format!("{} (binary archives)", path.display())));
+        }
+        if ext == ".vol" {
+            return Ok(std::fs::write(path, self.to_vol_string())?);
+        }
+        let target = if ext0 == ".vol" && ext == ".gz" {
+            path.to_path_buf()
+        } else {
+            let mut s = path.as_os_str().to_owned();
+            s.push(".vol.gz");
+            std::path::PathBuf::from(s)
+        };
+        let mut enc = flate2::write::GzEncoder::new(std::fs::File::create(target)?, flate2::Compression::default());
+        enc.write_all(self.to_vol_string().as_bytes())?;
+        enc.finish()?;
+        Ok(())
     }
 }
 
@@ -953,9 +991,8 @@ impl Mesh {
     ///
     /// If the file cannot be read.
     pub fn merge_vol(&mut self, path: impl AsRef<Path>, surfindex_offset: i32) -> Result<(), VolError> {
-        let path = path.as_ref();
-        check_plain_vol(path)?;
-        merge(self, &std::fs::read_to_string(path)?, surfindex_offset);
+        // upstream reads any file as plain text
+        merge(self, &std::fs::read_to_string(path.as_ref())?, surfindex_offset);
         Ok(())
     }
 }
