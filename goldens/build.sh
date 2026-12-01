@@ -167,6 +167,12 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/extcurve_golden" "$repo/crates/csg/tests/data/geo" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
 
+build surfgeom_golden
+dest="$repo/crates/meshing/tests/data/surfgeom"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/surfgeom_golden" "$dest" | grep -v '^Warning'
+echo "wrote $dest (netgen $rev)"
+
 # the DOLFIN writer (not registered upstream)
 dd="$repo/crates/interface/tests/data/dolfin"
 rm -rf "$dd" && mkdir -p "$dd"
