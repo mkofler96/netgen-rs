@@ -1018,10 +1018,14 @@ pub(crate) fn compress_coefficients(ce: &mut CurvedElements) {
 /// The arithmetic the shape functions use, for plain numbers and for
 /// ngcore's `AutoDiff<2>` (`AutoDiffRec`), whose division by a number is a
 /// multiplication by its inverse.
-pub(crate) trait Scalar: Copy {
+pub trait Scalar: Copy {
+    /// A constant.
     fn cst(v: f64) -> Self;
+    /// `self + o`
     fn add(self, o: Self) -> Self;
+    /// `self - o`
     fn sub(self, o: Self) -> Self;
+    /// `self * o`
     fn mul(self, o: Self) -> Self;
     /// `s * self`
     fn smul(self, s: f64) -> Self;
@@ -1208,6 +1212,19 @@ pub struct CurvedEvaluator<'m> {
     topo: std::borrow::Cow<'m, Topo>,
 }
 
+/// The edge and face lookups of a mesh's topology numbering that
+/// evaluators need; build it once per topology update and create
+/// evaluators with [`CurvedEvaluator::with_topology`].
+#[derive(Clone)]
+pub struct EvaluatorTopology(Topo);
+
+impl EvaluatorTopology {
+    /// The lookups of `mesh`'s current topology numbering.
+    pub fn new(mesh: &Mesh) -> Self {
+        Self(Topo::new(mesh))
+    }
+}
+
 /// The Jacobi polynomials `P^(i, 2)`, `i < 100` (`jacpols2`).
 fn jacpols2() -> &'static [JacobiRecPol] {
     static T: std::sync::OnceLock<Vec<JacobiRecPol>> = std::sync::OnceLock::new();
@@ -1224,6 +1241,12 @@ impl<'m> CurvedEvaluator<'m> {
     /// An evaluator for `mesh` (call [`Mesh::update_topology`] first).
     pub fn new(mesh: &'m Mesh) -> Self {
         Self { mesh, ce: &mesh.curved, topo: std::borrow::Cow::Owned(Topo::new(mesh)) }
+    }
+
+    /// An evaluator for `mesh` with its coefficients and a prebuilt
+    /// topology (cheap to create, unlike [`CurvedEvaluator::new`]).
+    pub fn with_topology(mesh: &'m Mesh, topo: &'m EvaluatorTopology) -> Self {
+        Self { mesh, ce: &mesh.curved, topo: std::borrow::Cow::Borrowed(&topo.0) }
     }
 
     /// An evaluator for `mesh` with the coefficients `ce` and the topology
@@ -2277,4 +2300,130 @@ pub(crate) fn raise_order(ce: &mut CurvedElements, topo: &Topo, edges: &[usize],
         ce.facecoeffs = newcoeffs;
     }
     ce.ishighorder = true;
+}
+
+macro_rules! autodiffdiff {
+    ($name:ident, $n:expr, $nn:expr, $doc:expr) => {
+        #[doc = $doc]
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        pub struct $name {
+            /// The value.
+            pub v: f64,
+            /// The first derivatives.
+            pub d: [f64; $n],
+            /// The second derivatives, row by row.
+            pub dd: [f64; $nn],
+        }
+
+        impl $name {
+            /// The variable `diffindex` with value `v`.
+            pub fn var(v: f64, diffindex: usize) -> Self {
+                let mut r = Self::cst(v);
+                r.d[diffindex] = 1.0;
+                r
+            }
+        }
+
+        impl Scalar for $name {
+            fn cst(v: f64) -> Self {
+                Self { v, d: [0.0; $n], dd: [0.0; $nn] }
+            }
+            fn add(self, o: Self) -> Self {
+                Self {
+                    v: self.v + o.v,
+                    d: std::array::from_fn(|i| self.d[i] + o.d[i]),
+                    dd: std::array::from_fn(|i| self.dd[i] + o.dd[i]),
+                }
+            }
+            fn sub(self, o: Self) -> Self {
+                Self {
+                    v: self.v - o.v,
+                    d: std::array::from_fn(|i| self.d[i] - o.d[i]),
+                    dd: std::array::from_fn(|i| self.dd[i] - o.dd[i]),
+                }
+            }
+            fn mul(self, o: Self) -> Self {
+                let (hx, hy) = (self.v, o.v);
+                let mut r = Self::cst(hx * hy);
+                for i in 0..$n {
+                    r.d[i] = hx * o.d[i] + hy * self.d[i];
+                }
+                for i in 0..$n {
+                    for j in 0..$n {
+                        r.dd[i * $n + j] =
+                            hx * o.dd[i * $n + j] + hy * self.dd[i * $n + j] + self.d[i] * o.d[j] + self.d[j] * o.d[i];
+                    }
+                }
+                r
+            }
+            fn smul(self, s: f64) -> Self {
+                Self { v: s * self.v, d: self.d.map(|x| s * x), dd: self.dd.map(|x| s * x) }
+            }
+            fn sdiv(self, s: f64) -> Self {
+                self.smul(1.0 / s)
+            }
+            fn rsub(self, s: f64) -> Self {
+                Self { v: s - self.v, d: self.d.map(|x| -x), dd: self.dd.map(|x| -x) }
+            }
+            fn subs(self, s: f64) -> Self {
+                Self { v: self.v - s, ..self }
+            }
+            /// `x * Inv (y)`
+            fn div(self, o: Self) -> Self {
+                let x = o.v;
+                let mut inv = Self::cst(1.0 / x);
+                for i in 0..$n {
+                    inv.d[i] = -o.d[i] / (x * x);
+                }
+                let fac1 = 2.0 / (x * x * x);
+                let fac2 = 1.0 / (x * x);
+                for i in 0..$n {
+                    for j in 0..$n {
+                        inv.dd[i * $n + j] = fac1 * o.d[i] * o.d[j] - fac2 * o.dd[i * $n + j];
+                    }
+                }
+                self.mul(inv)
+            }
+            fn clamp_apex(mut self) -> Self {
+                self.v = self.v.clamp_apex();
+                self
+            }
+        }
+    };
+}
+
+autodiffdiff!(AdDiff2, 2, 4, "ngcore's `AutoDiffDiff<2>`: value, 2 first and 4 second derivatives.");
+autodiffdiff!(AdDiff3, 3, 9, "ngcore's `AutoDiffDiff<3>`: value, 3 first and 9 second derivatives.");
+
+impl CurvedEvaluator<'_> {
+    /// The second derivatives of the map of volume element `ei` at `xi`,
+    /// `[component][3 * j + k]` (`CalcMultiPointElementHesse`); `None` where
+    /// upstream's `EvaluateMappingAD` fails (rational curving, element types
+    /// it does not know).
+    pub fn element_hesse(&self, ei: usize, xi: [f64; 3]) -> Option<[[f64; 9]; 3]> {
+        if self.ce.rational && self.ce.order >= 2 {
+            return None;
+        }
+        let typ = self.mesh.volume_elements()[ei].typ();
+        if !matches!(typ, ElementType::Tet | ElementType::Hex | ElementType::Prism | ElementType::Pyramid) {
+            return None;
+        }
+        let m = self.volume_mapping(ei, AdDiff3::var(xi[0], 0), AdDiff3::var(xi[1], 1), AdDiff3::var(xi[2], 2));
+        Some([m[0].dd, m[1].dd, m[2].dd])
+    }
+
+    /// The second derivatives of the map of surface element `sei` at `xi`,
+    /// `[component][2 * j + k]` (`CalcMultiPointSurfaceHesse`); `None` where
+    /// upstream's `EvaluateMappingAD` fails.
+    pub fn surface_hesse(&self, sei: usize, xi: [f64; 2]) -> Option<[[f64; 4]; 3]> {
+        if self.ce.rational && self.ce.order >= 2 {
+            return None;
+        }
+        let typ = self.mesh.surface_elements()[sei].typ();
+        if !matches!(typ, ElementType::Trig | ElementType::Trig6 | ElementType::Quad | ElementType::Quad8) {
+            return None;
+        }
+        let m = self.mapping(sei, AdDiff2::var(xi[0], 0), AdDiff2::var(xi[1], 1));
+        Some([m[0].dd, m[1].dd, m[2].dd])
+    }
 }

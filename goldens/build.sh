@@ -197,6 +197,12 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/topology_golden" "$repo/crates" "$repo/crates/csg/tests/data/geo" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
 
+build ngx_golden
+dest="$repo/crates/nglib/tests/data/ngx"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/ngx_golden" "$repo/crates" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"
+
 # the DOLFIN writer (not registered upstream)
 dd="$repo/crates/interface/tests/data/dolfin"
 rm -rf "$dd" && mkdir -p "$dd"

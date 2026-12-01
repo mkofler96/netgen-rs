@@ -16,6 +16,8 @@
 //! Not ported: the solution data and redraw stubs, and `Ng_MergeMesh` of
 //! two meshes (upstream returns `NG_ERROR`).
 
+pub mod ngx;
+
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -408,7 +410,7 @@ fn surface_type(el: &Element2d) -> SurfaceElementType {
 
 /// Upstream's base `NetgenGeometry` without shapes: points between are
 /// interpolated.
-struct StraightGeometry;
+pub struct StraightGeometry;
 
 impl SurfaceGeometry for StraightGeometry {
     fn normal(&self, _surfind: i32, _p: &Point3, _gi: Option<&PointGeomInfo>) -> Vec3 {

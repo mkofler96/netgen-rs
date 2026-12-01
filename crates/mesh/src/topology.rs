@@ -70,6 +70,12 @@ fn face_key(f: &[PointIndex; 4]) -> [PointIndex; 3] {
 }
 
 impl Mesh {
+    /// Number of vertices (`GetNV`): one more than the largest vertex of
+    /// any element or segment.
+    pub fn nv(&self) -> usize {
+        self.n_vertices()
+    }
+
     /// Number of vertices (`ComputeNVertices` / `GetNV`): one more than the
     /// largest vertex of any volume element, surface element or segment.
     fn n_vertices(&self) -> usize {
@@ -301,9 +307,22 @@ impl Mesh {
         self.topology_numbering.edges.clear();
     }
 
-    /// Updates the topology numbering (`MeshTopology::Update`).
+    /// Updates the topology numbering (`MeshTopology::Update`) with the
+    /// mesh's topology options (see [`Mesh::set_topology_options`]).
     pub fn update_topology(&mut self) {
-        self.topology_numbering = self.updated_topology();
+        let o = self.topology_options;
+        self.topology_numbering = self.updated_numbering(o.edges, o.faces, o.parent_faces);
+    }
+
+    /// The tables topology updates build (`MeshTopology`'s flags).
+    pub fn topology_options(&self) -> crate::meshtopology::TopologyOptions {
+        self.topology_options
+    }
+
+    /// Sets the tables topology updates build (`SetBuildEdges`,
+    /// `SetBuildParentFaces`, ...); the parent faces change the numbering.
+    pub fn set_topology_options(&mut self, options: crate::meshtopology::TopologyOptions) {
+        self.topology_options = options;
     }
 
     /// Is `t` (an updated numbering of this mesh) canonical: sorted, and

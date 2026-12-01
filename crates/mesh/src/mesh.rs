@@ -88,6 +88,8 @@ pub struct Mesh {
     /// sorted points of the triangles that occur twice
     illegal_trigs: Option<HashSet<[PointIndex; 3]>>,
     pub(crate) topology_numbering: TopologyNumbering,
+    /// Which topology tables updates build (`MeshTopology`'s flags).
+    pub(crate) topology_options: crate::meshtopology::TopologyOptions,
     /// mesh size trees; `lochfunc[layer - 1]` indexes into it, and layers
     /// may share a tree like upstream's `shared_ptr`s
     pub(crate) lochtrees: Vec<LocalH>,
@@ -156,6 +158,7 @@ impl Mesh {
             surfelementht: HashMap::new(),
             illegal_trigs: None,
             topology_numbering: TopologyNumbering::default(),
+            topology_options: crate::meshtopology::TopologyOptions::default(),
             lochtrees: Vec::new(),
             lochfunc: vec![None],
             hglob: 1e10,

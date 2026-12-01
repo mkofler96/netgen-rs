@@ -22,6 +22,26 @@ pub struct PointSearch<'m> {
     face2sel: Vec<Option<usize>>,
     vol_tree: Option<BoxTree<3, usize>>,
     surf_tree: Option<BoxTree<3, usize>>,
+    maps: Option<ElementMaps<'m>>,
+}
+
+/// A volume element map: point and Jacobian of element `ei` at `xi`.
+pub type VolumeMap<'m> = Box<dyn Fn(usize, [f64; 3]) -> (Point3, [[f64; 3]; 3]) + 'm>;
+
+/// A surface element map: point and Jacobian of element `sei` at `xi`.
+pub type SurfaceMap<'m> = Box<dyn Fn(usize, [f64; 2]) -> (Point3, [[f64; 2]; 3]) + 'm>;
+
+/// Element maps replacing the mesh's own curved elements, as after hp
+/// refinement, where upstream evaluates through the coarse mesh.
+pub struct ElementMaps<'m> {
+    /// Point and Jacobian of volume element `ei` at `xi`.
+    pub element: VolumeMap<'m>,
+    /// Point and Jacobian of surface element `sei` at `xi`.
+    pub surface: SurfaceMap<'m>,
+    /// Is volume element `ei` curved?
+    pub element_curved: Box<dyn Fn(usize) -> bool + 'm>,
+    /// Is surface element `sei` curved?
+    pub surface_curved: Box<dyn Fn(usize) -> bool + 'm>,
 }
 
 fn valid_bar_coord(lami: &[f64; 3], eps: f64) -> bool {
@@ -55,7 +75,28 @@ impl<'m> PointSearch<'m> {
         for sei in 0..mesh.surface_elements().len() {
             face2sel[topo.surface_face(mesh, sei)] = Some(sei);
         }
-        Self { mesh, topo, face2sel, vol_tree: None, surf_tree: None }
+        Self { mesh, topo, face2sel, vol_tree: None, surf_tree: None, maps: None }
+    }
+
+    /// Point location with element maps other than the mesh's curving.
+    pub fn with_maps(mesh: &'m Mesh, maps: ElementMaps<'m>) -> Self {
+        let mut s = Self::new(mesh);
+        s.maps = Some(maps);
+        s
+    }
+
+    fn element_map(&self, ei: usize, xi: [f64; 3]) -> (Point3, [[f64; 3]; 3]) {
+        match &self.maps {
+            Some(m) => (m.element)(ei, xi),
+            None => self.evaluator().element_transformation(ei, xi),
+        }
+    }
+
+    fn surface_map(&self, sei: usize, xi: [f64; 2]) -> (Point3, [[f64; 2]; 3]) {
+        match &self.maps {
+            Some(m) => (m.surface)(sei, xi),
+            None => self.evaluator().surface_transformation(sei, xi),
+        }
     }
 
     fn evaluator(&self) -> CurvedEvaluator<'_> {
@@ -67,6 +108,9 @@ impl<'m> PointSearch<'m> {
     }
 
     fn is_element_curved(&self, ei: usize) -> bool {
+        if let Some(m) = &self.maps {
+            return (m.element_curved)(ei);
+        }
         let el = &self.mesh.volume_elements()[ei];
         if el.typ() != ElementType::Tet {
             return true;
@@ -77,6 +121,9 @@ impl<'m> PointSearch<'m> {
     }
 
     fn is_surface_element_curved(&self, sei: usize) -> bool {
+        if let Some(m) = &self.maps {
+            return (m.surface_curved)(sei);
+        }
         let el = &self.mesh.surface_elements()[sei];
         let c = &self.mesh.curved;
         if el.typ() != ElementType::Trig {
@@ -107,7 +154,6 @@ impl<'m> PointSearch<'m> {
         let mut bx = BBox::new(pmin, pmax);
         bx.scale(1.2);
         let mut tree = BoxTree::<3, usize>::new(bx.pmin(), bx.pmax());
-        let ev = self.evaluator();
         if dim == 3 {
             for (ei, el) in self.mesh.volume_elements().iter().enumerate() {
                 let mut b = BBox::empty();
@@ -120,7 +166,7 @@ impl<'m> PointSearch<'m> {
                     for e in typ.edges() {
                         let (a, c) = (verts[e[0] as usize], verts[e[1] as usize]);
                         let lam = 0.5 * (Vec3::new(a[0], a[1], a[2]) + Vec3::new(c[0], c[1], c[2]));
-                        b.add(&ev.element_transformation(ei, [lam[0], lam[1], lam[2]]).0);
+                        b.add(&self.element_map(ei, [lam[0], lam[1], lam[2]]).0);
                     }
                     for f in typ.faces() {
                         let v = |k: i32| {
@@ -134,7 +180,7 @@ impl<'m> PointSearch<'m> {
                         } else {
                             lam = (1.0 / 3.0) * lam;
                         }
-                        b.add(&ev.element_transformation(ei, [lam[0], lam[1], lam[2]]).0);
+                        b.add(&self.element_map(ei, [lam[0], lam[1], lam[2]]).0);
                     }
                 }
                 b.scale(1.2);
@@ -149,7 +195,7 @@ impl<'m> PointSearch<'m> {
                 }
                 if el.is_curved() && self.is_surface_element_curved(sei) {
                     for lam in [[0.5, 0.0], [0.0, 0.5], [0.5, 0.5], [1.0 / 3.0, 1.0 / 3.0]] {
-                        b.add(&ev.surface_transformation(sei, lam).0);
+                        b.add(&self.surface_map(sei, lam).0);
                     }
                     b.scale(1.2);
                 }
@@ -303,12 +349,11 @@ impl<'m> PointSearch<'m> {
         check_quad: bool,
     ) -> Option<Point2> {
         let eps = 1e-6;
-        let ev = self.evaluator();
         let mut delta = 1.0;
         let maxits = 30;
         let mut i = 0;
         while delta > 1e-16 && i < maxits {
-            let (x, jac) = ev.surface_transformation(sei, [lam[0], lam[1]]);
+            let (x, jac) = self.surface_map(sei, [lam[0], lam[1]]);
             let rhs = *p - x;
             let deltalam = Mat::<3, 2>(jac).inverse() * rhs;
             lam += deltalam;
@@ -344,12 +389,11 @@ impl<'m> PointSearch<'m> {
             ElementType::Hex => Point3::splat(0.5),
             _ => Point3::splat(0.0),
         };
-        let ev = self.evaluator();
         let mut delta = 1.0;
         let maxits = 30;
         let mut i = 0;
         while delta > 1e-16 && i < maxits {
-            let (x, jac) = ev.element_transformation(ei, [lam[0], lam[1], lam[2]]);
+            let (x, jac) = self.element_map(ei, [lam[0], lam[1], lam[2]]);
             let rhs = *p - x;
             let deltalam = Mat::<3, 3>(jac).solve(&rhs);
             lam += deltalam;

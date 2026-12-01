@@ -138,6 +138,7 @@ impl Mesh {
     /// Updates the topology numbering with `options` and builds the
     /// topology tables (`MeshTopology::Update`).
     pub fn build_topology(&mut self, options: TopologyOptions) -> MeshTopology {
+        self.topology_options = options;
         self.topology_numbering = self.updated_numbering(options.edges, options.faces, options.parent_faces);
         MeshTopology::from_mesh(self, options)
     }
