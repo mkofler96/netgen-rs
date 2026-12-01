@@ -5,7 +5,8 @@
 // ones that mark many triangles (<case>.doctor.txt); STLInfo, GetNOBodys,
 // MarkNonSmoothNormals, SmoothNormals, CalcNormalsFromGeometry,
 // SmoothGeometry, InvertTrig, OrientAfterTrig, DeleteTrig and
-// DestroyDirtyTrigs (<file>.doctor2.txt).
+// DestroyDirtyTrigs (<file>.doctor2.txt); the files STLGeometry::Save
+// writes after BuildEdges (<file>.saved.stl, .stlb, .stle).
 
 #include <mystdlib.h>
 #include <meshing.hpp>
@@ -126,6 +127,18 @@ static void Run2(const std::string &file) {
   f << os.str();
 }
 
+static void Run3(const std::string &file) {
+  std::ifstream ist(indir + "/" + file + ".stl");
+  auto geo = shared_ptr<STLGeometry>(STLTopology::Load(ist));
+  geo->BuildEdges(stlparam);
+  for (const char *ext : {".stl", ".stlb", ".stle"})
+    geo->Save(filesystem::path(outdir + "/" + file + ".saved" + ext));
+  // an open surface: its boundary edges are confirmed
+  geo->DeleteTrig(1);
+  geo->BuildEdges(stlparam);
+  geo->Save(filesystem::path(outdir + "/" + file + ".open.stle"));
+}
+
 int main(int argc, char **argv) {
   if (argc < 3) return 1;
   indir = argv[1];
@@ -134,6 +147,7 @@ int main(int argc, char **argv) {
     Run(std::string(file) + "_default", file, 0.001, 90);
     Run(std::string(file) + "_strong", file, 0.5, 10);
     Run2(file);
+    Run3(file);
   }
   return 0;
 }

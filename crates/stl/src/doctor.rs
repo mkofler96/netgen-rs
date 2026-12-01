@@ -525,3 +525,102 @@ impl StlGeometry {
         bodycnt
     }
 }
+
+impl StlGeometry {
+    /// The geometry as an ASCII STL file (`STLTopology::Save`): stored
+    /// normals and coordinates with nine significant digits.
+    pub fn to_ascii_stl(&self) -> String {
+        use netgen_mesh::cpp_io::format_general;
+        let g = |v: f64| format_general(v, 9, false);
+        let mut out = String::from("solid\n");
+        for i in 1..=self.nt() {
+            let t = self.triangle(i);
+            let n = t.normal();
+            out += &format!("facet normal {} {} {}\nouter loop\n", g(n[0]), g(n[1]), g(n[2]));
+            for j in 1..=3 {
+                let p = self.point(t.pnum(j));
+                out += &format!("vertex {} {} {}\n", g(p[0]), g(p[1]), g(p[2]));
+            }
+            out += "endloop\nendfacet\n";
+        }
+        out += "endsolid\n";
+        out
+    }
+
+    /// The geometry as a binary STL file (`SaveBinary`): `name` (cut to 80
+    /// bytes, zero padded) as header, then the triangles as single
+    /// precision normals and points, each followed by two spaces.
+    pub fn to_binary_stl(&self, name: &str) -> Vec<u8> {
+        let mut out = vec![0u8; 80];
+        for (d, s) in out.iter_mut().zip(name.bytes().take_while(|&b| b != 0)) {
+            *d = s;
+        }
+        out.extend_from_slice(&self.nt().to_le_bytes());
+        let put = |out: &mut Vec<u8>, v: f64| out.extend_from_slice(&(v as f32).to_le_bytes());
+        for i in 1..=self.nt() {
+            let t = self.triangle(i);
+            let n = t.normal();
+            for c in 0..3 {
+                put(&mut out, n[c]);
+            }
+            for j in 1..=3 {
+                let p = self.point(t.pnum(j));
+                for c in 0..3 {
+                    put(&mut out, p[c]);
+                }
+            }
+            out.extend_from_slice(b"  ");
+        }
+        out
+    }
+
+    /// The geometry as an STLE file (`SaveSTLE`): the triangles' points,
+    /// then the end points of the confirmed topology edges, with six
+    /// significant digits.
+    pub fn to_stle(&self) -> String {
+        use crate::line::ED_CONFIRMED;
+        use netgen_mesh::cpp_io::format_general;
+        let g = |v: f64| format_general(v, 6, false);
+        let mut out = format!("{}\n", self.nt());
+        for i in 1..=self.nt() {
+            let t = self.triangle(i);
+            for j in 1..=3 {
+                let p = self.point(t.pnum(j));
+                out += &format!("{} {} {}\n", g(p[0]), g(p[1]), g(p[2]));
+            }
+        }
+        let confirmed: Vec<i32> = (1..=self.nte()).filter(|&i| self.top_edge(i).status == ED_CONFIRMED).collect();
+        out += &format!("{}\n", confirmed.len());
+        for i in confirmed {
+            let e = self.top_edge(i);
+            for j in 0..2 {
+                let p = self.point(e.p(j));
+                out += &format!("{} {} {}\n", g(p[0]), g(p[1]), g(p[2]));
+            }
+        }
+        out
+    }
+
+    /// Writes the geometry in the format of the file's extension, `.stl`,
+    /// `.stlb` or `.stle` (`STLGeometry::Save`).
+    ///
+    /// # Errors
+    ///
+    /// For another extension, or if the file cannot be written.
+    pub fn save(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+        let path = path.as_ref();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        let bytes = match ext.as_str() {
+            "stl" => self.to_ascii_stl().into_bytes(),
+            "stlb" => self.to_binary_stl("Binary STL Geometry"),
+            "stle" => self.to_stle().into_bytes(),
+            _ => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("Unknown target format: {}", path.display()),
+                ))
+            }
+        };
+        std::fs::write(path, bytes)
+    }
+}

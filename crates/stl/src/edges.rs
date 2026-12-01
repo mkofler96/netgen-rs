@@ -78,7 +78,7 @@ impl StlGeometry {
     }
 
     /// `BuildEdges`: the edges from the angles.
-    pub(crate) fn build_edges(&mut self, stlparam: &StlParameters) {
+    pub fn build_edges(&mut self, stlparam: &StlParameters) {
         self.edges.clear();
         self.find_edges_from_angles(stlparam);
     }

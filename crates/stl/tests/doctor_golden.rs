@@ -160,5 +160,32 @@ fn doctor_matches_cpp() {
             ));
         }
     }
+    for file in ["cube", "cylinder", "part1", "hinge"] {
+        let mut geo = StlGeometry::load(data(&format!("stl/{file}.stl")), false).expect("stl");
+        geo.build_edges(&StlParameters::default());
+        for (ext, got) in [
+            ("stl", geo.to_ascii_stl().into_bytes()),
+            ("stlb", geo.to_binary_stl("Binary STL Geometry")),
+            ("stle", geo.to_stle().into_bytes()),
+            ("open.stle", {
+                let mut open = StlGeometry::load(data(&format!("stl/{file}.stl")), false).expect("stl");
+                open.build_edges(&StlParameters::default());
+                open.delete_trig(1);
+                open.build_edges(&StlParameters::default());
+                open.to_stle().into_bytes()
+            }),
+        ] {
+            let name = if ext.starts_with("open") { format!("{file}.{ext}") } else { format!("{file}.saved.{ext}") };
+            let expected = std::fs::read(data(&format!("doctor/{name}"))).expect("golden");
+            if expected != got {
+                let i = expected.iter().zip(&got).position(|(a, b)| a != b).unwrap_or(expected.len().min(got.len()));
+                failures.push(format!(
+                    "{name}: {} vs {} bytes, first difference at byte {i}",
+                    expected.len(),
+                    got.len()
+                ));
+            }
+        }
+    }
     assert!(failures.is_empty(), "{} problems:\n{}", failures.len(), failures.join("\n"));
 }
