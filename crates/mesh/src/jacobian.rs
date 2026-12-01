@@ -119,6 +119,14 @@ impl Element {
             .collect()
     }
 
+    /// The determinants of the element's Jacobian at its integration points
+    /// (`GetTransformation` with `GetNIP`): one for linear tets, eight for
+    /// quadratic ones, none for other types.
+    pub fn transformation_dets(&self, points: &[MeshPoint]) -> Vec<f64> {
+        let pmat = self.point_matrix(points);
+        integration_points(self.typ()).iter().map(|ip| det3(&transformation(&pmat, &dshape(self.typ(), ip)))).collect()
+    }
+
     /// The Jacobian badness (`CalcJacobianBadness`).
     pub fn calc_jacobian_badness(&self, points: &[MeshPoint]) -> f64 {
         let ips = integration_points(self.typ());

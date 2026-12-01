@@ -355,7 +355,7 @@ impl Mesh {
     }
 
     /// Clears the numbering (`ClearEdges` / `ClearFaces`).
-    pub(crate) fn clear_topology(&mut self) {
+    pub fn clear_topology(&mut self) {
         self.topology_numbering = TopologyNumbering::default();
     }
 }

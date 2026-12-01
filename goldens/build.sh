@@ -209,6 +209,12 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/stldoctor_golden" "$repo/crates/stl/tests/data/stl" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
 
+build meshops_golden
+dest="$repo/crates/meshing/tests/data/meshops"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/meshops_golden" "$repo/crates" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"
+
 # the DOLFIN writer (not registered upstream)
 dd="$repo/crates/interface/tests/data/dolfin"
 rm -rf "$dd" && mkdir -p "$dd"

@@ -231,9 +231,12 @@ impl Identifications {
     }
 
     /// Type of identification `identnr` (1-based), `UNDEFINED` if unset
-    /// (`GetType`).
+    /// (`GetType`). Upstream reads out of bounds for numbers below 1 (which
+    /// `IdentifyPeriodicBoundaries` can add); they are undefined here.
     pub fn typ(&self, identnr: i32) -> IdType {
-        if identnr <= self.types.len() as i32 {
+        if identnr < 1 {
+            IdType::UNDEFINED
+        } else if identnr <= self.types.len() as i32 {
             self.types[(identnr - 1) as usize]
         } else {
             IdType::UNDEFINED

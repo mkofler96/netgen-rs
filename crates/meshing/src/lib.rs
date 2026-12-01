@@ -27,6 +27,7 @@ pub mod meshfunc;
 pub mod meshfunc2d;
 pub mod meshing2;
 pub mod meshing3;
+pub mod meshops;
 pub mod meshtool;
 pub mod mini;
 pub mod occmeshsize;

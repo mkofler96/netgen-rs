@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 netgen-gprim = { path = "../gprim" }
 netgen-mesh = { path = "../mesh" }
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 
 [lints]
 workspace = true
