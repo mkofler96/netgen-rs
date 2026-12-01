@@ -6,11 +6,13 @@
 //! optimized on the triangulation, and the volume is meshed.
 //!
 //! Numbering follows upstream: points, triangles, edges, lines, charts and
-//! faces are 1-based `i32` ids. The STL doctor (interactive edge editing)
-//! and the visualization are not ported.
+//! faces are 1-based `i32` ids. The STL doctor's batch functions are in
+//! [`doctor`], its interactive edge editing in `doctor_edit.rs`; the
+//! visualization is not ported.
 
 mod chart;
 pub mod doctor;
+mod doctor_edit;
 mod edges;
 mod geom;
 mod line;

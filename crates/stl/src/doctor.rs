@@ -3,7 +3,8 @@
 //! normals and points, normals from the geometry, removing dirty triangles,
 //! inverting, deleting and orienting triangles, and geometry statistics.
 //! The interactive edge editing (selection, confirm/exclude/candidate
-//! edges, external edges) belongs to upstream's GUI and is not ported.
+//! edges, external edges, vicinity, edge and marked triangle files) is in
+//! `doctor_edit.rs`.
 
 use netgen_gprim::geom3d::angle;
 use netgen_gprim::{dist, Point3, Vec3};
@@ -24,23 +25,59 @@ pub struct StlDoctorParameters {
     /// Weight of the neighbours' normals against the geometry when
     /// smoothing normals (`smoothnormalsweight`).
     pub smoothnormalsweight: f64,
+    /// What a selection picks (`selectmode`): 0 a triangle, 1 an edge,
+    /// 2 a point, 3 a line of edges with equal status, 4 a cluster of
+    /// such edges.
+    pub selectmode: i32,
+    /// The status a selected edge gets (`edgeselectmode`): 0 none,
+    /// 1 undefined, 2 confirmed, 3 candidate, 4 excluded.
+    pub edgeselectmode: i32,
+    /// Draw the external edges instead of the edges (`useexternaledges`);
+    /// only upstream's visualization reads it.
+    pub useexternaledges: bool,
+    /// The vicinity of the selected triangle is computed and limits
+    /// deleting external edges (`showvicinity`).
+    pub showvicinity: bool,
+    /// Size of the vicinity in neighbour steps (`vicinity`).
+    pub vicinity: i32,
 }
 
 impl Default for StlDoctorParameters {
     fn default() -> Self {
-        Self { dirtytrigfact: 0.001, smoothangle: 90.0, smoothnormalsweight: 0.2 }
+        Self {
+            dirtytrigfact: 0.001,
+            smoothangle: 90.0,
+            smoothnormalsweight: 0.2,
+            selectmode: 0,
+            edgeselectmode: 0,
+            useexternaledges: false,
+            showvicinity: false,
+            vicinity: 0,
+        }
     }
 }
 
 impl StlGeometry {
     /// Is triangle `trig` marked? (`IsMarkedTrig`)
     pub fn is_marked_trig(&self, trig: i32) -> bool {
-        trig >= 1 && (trig as usize) <= self.markedtrigs.len() && self.markedtrigs[trig as usize - 1] != 0
+        self.marked_trig(trig) != 0
     }
 
-    /// Marks triangle `trig` (`SetMarkedTrig`).
+    /// The mark of triangle `trig`, 0 for an invalid number
+    /// (`IsMarkedTrig`).
+    pub fn marked_trig(&self, trig: i32) -> i32 {
+        if trig >= 1 && (trig as usize) <= self.markedtrigs.len() {
+            self.markedtrigs[trig as usize - 1]
+        } else {
+            0
+        }
+    }
+
+    /// Marks triangle `trig`; ignores an invalid number (`SetMarkedTrig`).
     pub fn set_marked_trig(&mut self, trig: i32, num: i32) {
-        self.markedtrigs[trig as usize - 1] = num;
+        if trig >= 1 && (trig as usize) <= self.markedtrigs.len() {
+            self.markedtrigs[trig as usize - 1] = num;
+        }
     }
 
     /// Unmarks all triangles (`InitMarkedTrigs`).
@@ -219,7 +256,7 @@ impl StlGeometry {
     }
     /// Builds the edges per point if there are none, as upstream's
     /// `GetNEPP` does on first use.
-    fn ensure_edges_per_point(&mut self) {
+    pub(crate) fn ensure_edges_per_point(&mut self) {
         if self.edgesperpoint.is_empty() {
             self.build_edges_per_point();
         }

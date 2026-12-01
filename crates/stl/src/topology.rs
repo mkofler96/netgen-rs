@@ -573,7 +573,10 @@ impl StlGeometry {
         for i in 0..np {
             self.normals[i] = (1. / f64::from(normal_cnt[i])) * self.normals[i];
         }
+        self.vicinity = vec![1; self.trias.len()];
+        self.markedtrigs = vec![0; self.trias.len()];
         self.calcedgedataanglesnew = false;
+        self.edgedatastored = false;
         if self.status == StlStatus::Error {
             return;
         }

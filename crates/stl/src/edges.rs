@@ -16,15 +16,25 @@ impl StlGeometry {
         self.surfacemeshed = false;
         self.surfaceoptimized = false;
         self.volumemeshed = false;
+        self.selectedmultiedge.clear();
         self.outerchartspertrig.clear();
         self.atlas.clear();
+        self.markedsegs.clear();
         self.clear_spiral_points();
         self.clear_line_end_points();
+        self.selecttrig = 0;
+        self.nodeofseltrig = 1;
         self.facecnt = 0;
-        // ClearEdges
+        self.clear_edges();
+    }
+
+    /// `ClearEdges`: forgets the mesh edges (not the topology edges'
+    /// statuses nor the external edges) and the external edge undo.
+    pub(crate) fn clear_edges(&mut self) {
         self.edgesfound = false;
         self.edges.clear();
         self.edgesperpoint.clear();
+        self.undoexternaledges = false;
     }
 
     /// `CalcEdgeData`: resets the status of the first topology edges.
@@ -58,7 +68,7 @@ impl StlGeometry {
 
     /// Number of confirmed or candidate topology edges at point `p`
     /// (`STLEdgeDataList::GetNConfCandEPP`).
-    fn n_conf_cand_epp(&self, p: i32) -> i32 {
+    pub fn n_conf_cand_epp(&self, p: i32) -> i32 {
         let mut cnt = 0;
         for i in 1..=self.n_top_edges_per_point(p) {
             let s = self.top_edge(self.top_edge_per_point(p, i)).status;
@@ -87,7 +97,7 @@ impl StlGeometry {
     /// than the yellow angle (continued with the smaller angle), and makes
     /// confirmed (or, if there are none, candidate) edges mesh edges
     /// (`FindEdgesFromAngles`).
-    fn find_edges_from_angles(&mut self, stlparam: &StlParameters) {
+    pub(crate) fn find_edges_from_angles(&mut self, stlparam: &StlParameters) {
         let min_edge_angle = stlparam.yangle / 180. * std::f64::consts::PI;
         let cont_min_edge_angle = stlparam.contyangle / 180. * std::f64::consts::PI;
         let cos_min_edge_angle = math::cos(min_edge_angle);
@@ -237,7 +247,7 @@ impl StlGeometry {
     /// Chains the edges into lines between points with other than two
     /// edges and corner points, then marks lines to be split: closed ones
     /// and those with equal end points (`LinkEdges`).
-    pub(crate) fn link_edges(&mut self, stlparam: &StlParameters) {
+    pub fn link_edges(&mut self, stlparam: &StlParameters) {
         self.lines.clear();
         let ne = self.ne();
         let mut we = vec![false; ne as usize];

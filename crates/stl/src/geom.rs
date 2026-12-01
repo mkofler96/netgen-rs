@@ -60,6 +60,21 @@ pub struct StlGeometry {
     pub(crate) meshchart: Cell<i32>,
     pub(crate) meshtrignv: Cell<Vec3>,
     pub(crate) markedtrigs: Vec<i32>,
+    // --- STL doctor (interactive edge editing, `doctor_edit.rs`) ---
+    pub(crate) markedsegs: Vec<Point3>,
+    pub(crate) vicinity: Vec<i32>,
+    pub(crate) externaledges: Vec<[i32; 2]>,
+    pub(crate) storedexternaledges: Vec<[i32; 2]>,
+    pub(crate) undoexternaledges: bool,
+    pub(crate) selectedmultiedge: Vec<[i32; 2]>,
+    /// `STLEdgeDataList::storedstatus`
+    pub(crate) storedstatus: Vec<i32>,
+    pub(crate) edgedatastored: bool,
+    /// Upstream's global `stldoctor.selecttrig`, kept here because
+    /// `Clear` resets it with the geometry.
+    pub(crate) selecttrig: i32,
+    /// Upstream's global `stldoctor.nodeofseltrig`.
+    pub(crate) nodeofseltrig: i32,
     /// Edges analysed (`edgesfound`).
     pub edgesfound: bool,
     /// Surface meshed (`surfacemeshed`).
@@ -103,6 +118,16 @@ impl Default for StlGeometry {
             meshchart: Cell::new(0),
             meshtrignv: Cell::new(Vec3::default()),
             markedtrigs: Vec::new(),
+            markedsegs: Vec::new(),
+            vicinity: Vec::new(),
+            externaledges: Vec::new(),
+            storedexternaledges: Vec::new(),
+            undoexternaledges: false,
+            selectedmultiedge: Vec::new(),
+            storedstatus: Vec::new(),
+            edgedatastored: false,
+            selecttrig: 0,
+            nodeofseltrig: 1,
             edgesfound: false,
             surfacemeshed: false,
             surfaceoptimized: false,
