@@ -48,19 +48,30 @@ impl NgProfiler {
         0
     }
 
-    /// Starts timer `nr` (`StartTimer`).
+    /// Starts timer `nr` (`StartTimer`), recording it while tracing.
     pub fn start_timer(nr: usize) {
-        let mut t = timers();
-        t[nr].starttime = Some(Instant::now());
-        t[nr].count += 1;
+        {
+            let mut t = timers();
+            t[nr].starttime = Some(Instant::now());
+            t[nr].count += 1;
+        }
+        crate::paje::timer_event(nr, crate::taskmanager::current_thread(), -1, true);
     }
 
     /// Stops timer `nr`, adding the time since its start (`StopTimer`).
     pub fn stop_timer(nr: usize) {
-        let mut t = timers();
-        if let Some(s) = t[nr].starttime.take() {
-            t[nr].tottime += s.elapsed().as_secs_f64();
+        {
+            let mut t = timers();
+            if let Some(s) = t[nr].starttime.take() {
+                t[nr].tottime += s.elapsed().as_secs_f64();
+            }
         }
+        crate::paje::timer_event(nr, crate::taskmanager::current_thread(), -1, false);
+    }
+
+    /// The name of timer `nr` (`GetName`).
+    pub fn name(nr: usize) -> String {
+        timers().get(nr).map(|t| t.name.clone()).unwrap_or_default()
     }
 
     /// Adds floating point operations to timer `nr` (`AddFlops`).

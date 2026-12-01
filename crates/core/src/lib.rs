@@ -1,15 +1,16 @@
 //! The runtime parts of ngcore (`libsrc/core`) the mesher's interface
 //! exposes: the task manager with its parallel loops (`taskmanager.cpp`),
 //! the profiler's timers (`profiler.cpp`), the status of a running job
-//! (`statushandler.cpp`) and message levels (`PrintMessage` with
+//! (`statushandler.cpp`), the Paje tracer and message levels (`PrintMessage` with
 //! `printmessage_importance`).
 //!
 //! ngcore's containers and memory helpers (`Array`, `Table`, `BitArray`,
 //! `LocalHeap`, `BlockAllocator`, hash tables) are Rust's standard library
 //! and the crates' own tables; its archives and Python glue live with the
-//! mesh and the Python bindings; MPI and the Paje tracer's output are not
-//! ported (see the README).
+//! mesh and the Python bindings. The Paje tracer (`paje_trace.cpp`) is
+//! [`paje`].
 
+pub mod paje;
 pub mod profiler;
 pub mod status;
 pub mod taskmanager;

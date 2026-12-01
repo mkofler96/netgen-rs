@@ -8,6 +8,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 static NUM_THREADS: Mutex<Option<usize>> = Mutex::new(None);
+
+thread_local! {
+    static THREAD_NR: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The number of the thread running this code in the current job (0 for
+/// the main thread).
+pub fn current_thread() -> usize {
+    THREAD_NR.with(std::cell::Cell::get)
+}
 static MAX_THREADS: AtomicUsize = AtomicUsize::new(0);
 
 /// A half-open index range (`T_Range<size_t>`, `IntRange`).
@@ -95,7 +105,7 @@ pub fn run_with_task_manager<R>(alg: impl FnOnce() -> R) -> R {
 /// Runs tasks `0..ntasks` of `f` (`ParallelJob`); `None` tasks: one per
 /// thread. Without a task manager (or with one thread) they run one after
 /// the other, in order, on this thread.
-pub fn parallel_job(f: impl Fn(TaskInfo) + Sync, ntasks: Option<usize>) {
+pub fn parallel_job<F: Fn(TaskInfo) + Sync>(f: F, ntasks: Option<usize>) {
     let nthreads = get_num_threads();
     let ntasks = ntasks.unwrap_or(nthreads).max(1);
     if nthreads <= 1 {
@@ -104,19 +114,26 @@ pub fn parallel_job(f: impl Fn(TaskInfo) + Sync, ntasks: Option<usize>) {
         }
         return;
     }
+    let job = crate::paje::start_job(std::any::type_name::<F>());
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
         for thread_nr in 0..nthreads.min(ntasks) {
             let (f, next) = (&f, &next);
-            s.spawn(move || loop {
-                let task_nr = next.fetch_add(1, Ordering::Relaxed);
-                if task_nr >= ntasks {
-                    break;
+            s.spawn(move || {
+                THREAD_NR.with(|t| t.set(thread_nr));
+                loop {
+                    let task_nr = next.fetch_add(1, Ordering::Relaxed);
+                    if task_nr >= ntasks {
+                        break;
+                    }
+                    crate::paje::job_task(thread_nr, job, task_nr, true);
+                    f(TaskInfo { task_nr, ntasks, thread_nr, nthreads });
+                    crate::paje::job_task(thread_nr, job, task_nr, false);
                 }
-                f(TaskInfo { task_nr, ntasks, thread_nr, nthreads });
             });
         }
     });
+    crate::paje::stop_job(job);
 }
 
 /// `f` for every index of `r`, the range split among the tasks

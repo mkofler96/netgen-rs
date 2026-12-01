@@ -75,3 +75,32 @@ fn messages_respect_the_importance() {
     assert!(print_message(1, "shown"));
     assert!(!print_message(3, "hidden"));
 }
+
+#[test]
+fn paje_trace_and_timing_chart() {
+    use netgen_core::paje;
+    static OUTER: Timer = Timer::new("outer timer");
+    static INNER: Timer = Timer::new("inner timer");
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let name = format!("{dir}/ngtrace");
+    paje::start_tracing(2, &name);
+    {
+        let _a = RegionTimer::new(&OUTER);
+        let _b = RegionTimer::new(&INNER);
+    }
+    netgen_core::taskmanager::enter_task_manager(Some(2));
+    parallel_job(|_| (), Some(4));
+    netgen_core::taskmanager::exit_task_manager();
+    let files = paje::write().expect("write");
+    assert_eq!(files.len(), 2);
+    let trace = std::fs::read_to_string(format!("{name}.trace")).expect("trace");
+    assert!(trace.starts_with(paje::HEADER));
+    assert!(trace.contains("\"Timer level 0\"") && trace.contains("\"Timer level 1\""), "two nested timer levels");
+    assert!(trace.contains("\"outer timer\"") && trace.contains("\"inner timer\""));
+    let pushes = trace.lines().filter(|l| l.starts_with("12\t")).count();
+    let pops = trace.lines().filter(|l| l.starts_with("13\t")).count();
+    assert_eq!(pushes, pops, "every state pushed is popped");
+    assert!(pushes >= 2 + 1 + 4, "timers, the job and its tasks");
+    let html = std::fs::read_to_string(format!("{name}.html")).expect("chart");
+    assert!(html.contains("name: \"outer timer\"") && html.contains("children: [{ name: \"inner timer\""));
+}
