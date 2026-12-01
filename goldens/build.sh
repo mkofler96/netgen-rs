@@ -179,6 +179,12 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/fieldlines_golden" "$repo/crates/csg/tests/data/geo" "$dest" | grep -v '^ *El:'
 echo "wrote $dest (netgen $rev)"
 
+build debugging_golden
+dest="$repo/crates/meshing/tests/data/debugging"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/debugging_golden" "$repo/crates/meshing/tests/data/fieldlines/cube.vol" "$dest" > /dev/null
+echo "wrote $dest (netgen $rev)"
+
 # the DOLFIN writer (not registered upstream)
 dd="$repo/crates/interface/tests/data/dolfin"
 rm -rf "$dd" && mkdir -p "$dd"

@@ -290,6 +290,19 @@ impl Mesh {
         &mut self.segments
     }
 
+    /// The surface element array, for direct manipulation like upstream's
+    /// `SurfaceElements()`: no per-face lists or hp information are
+    /// updated.
+    pub fn surface_elements_raw_mut(&mut self) -> &mut Vec<Element2d> {
+        &mut self.surfelements
+    }
+
+    /// The volume element array, for direct manipulation like upstream's
+    /// `VolumeElements()`: no hp information is updated.
+    pub fn volume_elements_raw_mut(&mut self) -> &mut Vec<Element> {
+        &mut self.volelements
+    }
+
     /// Segment `si`, `None` if out of range.
     pub fn segment(&self, si: SegmentIndex) -> Option<&Segment> {
         at(&self.segments, si.idx())

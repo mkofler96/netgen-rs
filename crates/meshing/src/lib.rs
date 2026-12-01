@@ -8,6 +8,7 @@ pub mod bcfunctions;
 pub mod bisect;
 pub mod boundarylayer;
 pub mod curvedelems;
+pub mod debugging;
 pub mod delaunay;
 pub mod delaunay2d;
 pub mod extend_curving;
