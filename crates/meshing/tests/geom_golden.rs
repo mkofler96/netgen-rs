@@ -27,6 +27,9 @@ impl GeometryVertex for TVertex {
     fn properties(&self) -> &ShapeProperties {
         &self.props
     }
+    fn properties_mut(&mut self) -> &mut ShapeProperties {
+        &mut self.props
+    }
 }
 
 struct TLine {
@@ -68,6 +71,9 @@ impl GeometryEdge for TLine {
     }
     fn properties(&self) -> &ShapeProperties {
         &self.props
+    }
+    fn properties_mut(&mut self) -> &mut ShapeProperties {
+        &mut self.props
     }
 }
 
@@ -164,6 +170,9 @@ impl GeometryFace for TPlane {
     }
     fn properties(&self) -> &ShapeProperties {
         &self.props
+    }
+    fn properties_mut(&mut self) -> &mut ShapeProperties {
+        &mut self.props
     }
     fn domin(&self) -> i32 {
         0
@@ -550,6 +559,9 @@ impl GeometryFace for T2dFace {
     fn properties(&self) -> &ShapeProperties {
         &self.props
     }
+    fn properties_mut(&mut self) -> &mut ShapeProperties {
+        &mut self.props
+    }
     fn domin(&self) -> i32 {
         -1
     }
@@ -588,6 +600,9 @@ impl GeometryEdge for TLine2d {
     }
     fn properties(&self) -> &ShapeProperties {
         self.0.properties()
+    }
+    fn properties_mut(&mut self) -> &mut ShapeProperties {
+        self.0.properties_mut()
     }
     fn domin(&self) -> i32 {
         0

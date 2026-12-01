@@ -18,6 +18,11 @@
 
 use std::fmt;
 
+mod assembly;
+pub mod step;
+
+pub use step::{load_step, read_step_geometry, SolidGeometry};
+
 use netgen_gprim::{BBox, Point3, Vec3};
 use netgen_mesh::{EdgePointGeomInfo, Mesh, PointGeomInfo, Segment};
 use netgen_meshing::basegeom::{
@@ -41,7 +46,7 @@ impl fmt::Display for GeometryError {
 
 impl std::error::Error for GeometryError {}
 
-fn err(msg: impl Into<String>) -> GeometryError {
+pub(crate) fn err(msg: impl Into<String>) -> GeometryError {
     GeometryError(msg.into())
 }
 
@@ -68,6 +73,9 @@ impl GeometryVertex for ScVertex {
     }
     fn properties(&self) -> &ShapeProperties {
         &self.props
+    }
+    fn properties_mut(&mut self) -> &mut ShapeProperties {
+        &mut self.props
     }
 }
 
@@ -194,6 +202,9 @@ impl GeometryEdge for ScEdge {
     }
     fn properties(&self) -> &ShapeProperties {
         &self.props
+    }
+    fn properties_mut(&mut self) -> &mut ShapeProperties {
+        &mut self.props
     }
 }
 
@@ -568,6 +579,9 @@ impl GeometryFace for ScFace {
     fn properties(&self) -> &ShapeProperties {
         &self.props
     }
+    fn properties_mut(&mut self) -> &mut ShapeProperties {
+        &mut self.props
+    }
     fn parametric(&self) -> Option<&dyn ParametricSurface> {
         Some(self)
     }
@@ -619,25 +633,32 @@ impl GeometryFace for ScFace {
     }
 }
 
-/// Builds the mesher's geometry from a solidcore B-rep record. Every
-/// bounded, non-void region becomes a solid (domain), in region order.
-pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError> {
-    let vertices: Vec<Box<dyn GeometryVertex>> = rec
-        .vertices
-        .iter()
-        .map(|v| {
-            Box::new(ScVertex { p: Point3::new(v.point[0], v.point[1], v.point[2]), props: ShapeProperties::default() })
-                as Box<dyn GeometryVertex>
-        })
-        .collect();
+/// The shapes of the records read so far, numbered across the records.
+#[derive(Default)]
+struct Parts {
+    vertices: Vec<Box<dyn GeometryVertex>>,
+    edges: Vec<Box<dyn GeometryEdge>>,
+    edge_params: Vec<(f64, f64)>,
+    faces: Vec<Box<dyn GeometryFace>>,
+    solids: Vec<ShapeProperties>,
+}
 
-    let mut edges: Vec<Box<dyn GeometryEdge>> = Vec::new();
-    let mut edge_params = Vec::new();
+fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
+    let (vo, eo, fo) = (parts.vertices.len(), parts.edges.len(), parts.faces.len());
+    for v in &rec.vertices {
+        parts.vertices.push(Box::new(ScVertex {
+            p: Point3::new(v.point[0], v.point[1], v.point[2]),
+            props: ShapeProperties::default(),
+        }));
+    }
+
+    let edges = &mut parts.edges;
+    let edge_params = &mut parts.edge_params;
     for (i, e) in rec.edges.iter().enumerate() {
         let c = solidcore_convert::curve(e.parameters()).map_err(|x| err(format!("edge {i}: {x:?}")))?;
         let curve = CurveEval::new(&c).map_err(|x| err(format!("edge {i}: {x}")))?;
         let mut edge = ScEdge {
-            v: [e.vertices[0] as usize, e.vertices[1] as usize],
+            v: [vo + e.vertices[0] as usize, vo + e.vertices[1] as usize],
             curve,
             t0: e.interval[0],
             t1: e.interval[1],
@@ -653,7 +674,7 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
     // behind its natural normal, domout the one in front
     let mut domin = vec![-1i32; rec.faces.len()];
     let mut domout = vec![-1i32; rec.faces.len()];
-    let mut solids = Vec::new();
+    let solids = &mut parts.solids;
     for (ri, region) in rec.regions.iter().enumerate() {
         if ri == 0 || region.void {
             continue;
@@ -679,10 +700,10 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
     // which the mesh-size analysis samples the faces' curvature
     let size = {
         let mut b = BBox::<3>::empty();
-        for v in &vertices {
+        for v in &parts.vertices[vo..] {
             b.add(&v.point());
         }
-        for e in &edges {
+        for e in &parts.edges[eo..] {
             for k in 0..=8 {
                 b.add(&e.point(k as f64 / 8.0));
             }
@@ -693,7 +714,6 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
         .ok()
         .map(|(plan, _)| plan);
 
-    let mut faces: Vec<Box<dyn GeometryFace>> = Vec::new();
     for (fi, f) in rec.faces.iter().enumerate() {
         let s = solidcore_convert::surface(f.parameters()).map_err(|x| err(format!("face {fi}: {x:?}")))?;
         let surface = SurfaceEval::new(&s).map_err(|x| err(format!("face {fi}: {x}")))?;
@@ -708,27 +728,27 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
         for l in &f.loops {
             if let Loop::Edges { edges: oes } = l {
                 for oe in oes {
-                    let e = oe.edge as usize;
+                    let e = eo + oe.edge as usize;
                     let pc = solidcore_convert::curve2(&oe.pcurve);
                     uses.push(EdgeUse { edge: e, forward: oe.forward, pcurve: pc.evaluator() });
                     if !fedges.contains(&e) {
                         fedges.push(e);
                     }
                     for k in 0..=8 {
-                        bbox.add(&edges[e].point(k as f64 / 8.0));
+                        bbox.add(&parts.edges[e].point(k as f64 / 8.0));
                     }
                 }
             }
         }
         let face = ScFace {
-            nr: fi as i32,
+            nr: (fo + fi) as i32,
             surface,
             domain: f.domain,
             clamp,
             period: dom.period,
             uses,
             edges: fedges,
-            edge_params: edge_params.clone(),
+            edge_params: parts.edge_params.clone(),
             bbox,
             props: ShapeProperties::default(),
             domin: domin[fi],
@@ -747,20 +767,41 @@ pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError>
             let fp = plan.faces.iter().find(|fp| fp.face as usize == fi)?;
             Some(face.triangulation_from(plan, fp))
         });
-        faces.push(Box::new(ScFace { bbox, triangulation, ..face }));
+        parts.faces.push(Box::new(ScFace { bbox, triangulation, ..face }));
     }
+    Ok(())
+}
 
+/// Builds the mesher's geometry from a solidcore B-rep record. Every
+/// bounded, non-void region becomes a solid (domain), in region order.
+pub fn geometry_from_record(rec: &Brep) -> Result<NetgenGeometry, GeometryError> {
+    geometry_from_records(std::slice::from_ref(rec))
+}
+
+/// One geometry of several records (a compound, as upstream's OCC geometry
+/// of a STEP file with several solids): their vertices, edges, faces and
+/// solids numbered one record after the other. Records are not glued:
+/// faces two solids share must be one face of one record.
+///
+/// # Errors
+///
+/// If a curve or surface of a record cannot be evaluated.
+pub fn geometry_from_records(recs: &[Brep]) -> Result<NetgenGeometry, GeometryError> {
+    let mut parts = Parts::default();
+    for rec in recs {
+        add_record(&mut parts, rec)?;
+    }
     let mut bounding_box = BBox::<3>::empty();
-    for f in &faces {
+    for f in &parts.faces {
         let b = f.bounding_box();
         bounding_box.add(b.pmin());
         bounding_box.add(b.pmax());
     }
     Ok(NetgenGeometry {
-        vertices,
-        edges,
-        faces,
-        solids,
+        vertices: parts.vertices,
+        edges: parts.edges,
+        faces: parts.faces,
+        solids: parts.solids,
         bounding_box,
         face_meshing: FaceMeshing::Occ,
         identifications: Default::default(),

@@ -66,6 +66,8 @@ pub trait GeometryVertex {
     fn point(&self) -> Point3;
     /// Properties.
     fn properties(&self) -> &ShapeProperties;
+    /// Properties, mutable (upstream's `GetProperties` on a shape).
+    fn properties_mut(&mut self) -> &mut ShapeProperties;
 }
 
 /// A geometry edge, parametrized over `[0, 1]` (`GeometryEdge`).
@@ -90,6 +92,8 @@ pub trait GeometryEdge {
     fn tangent(&self, t: f64) -> Vec3;
     /// Properties.
     fn properties(&self) -> &ShapeProperties;
+    /// Properties, mutable (upstream's `GetProperties` on a shape).
+    fn properties_mut(&mut self) -> &mut ShapeProperties;
     /// Domain on the left (2D geometries), -1 otherwise.
     fn domin(&self) -> i32 {
         -1
@@ -238,6 +242,8 @@ pub trait GeometryFace {
     fn normal(&self, p: &Point3, gi: Option<&PointGeomInfo>) -> Vec3;
     /// Properties.
     fn properties(&self) -> &ShapeProperties;
+    /// Properties, mutable (upstream's `GetProperties` on a shape).
+    fn properties_mut(&mut self) -> &mut ShapeProperties;
     /// Domain on the normal's back side (0-based, -1 for none).
     fn domin(&self) -> i32;
     /// Domain on the normal's side (0-based, -1 for none).
