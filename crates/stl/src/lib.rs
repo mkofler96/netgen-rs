@@ -10,6 +10,7 @@
 //! and the visualization are not ported.
 
 mod chart;
+pub mod doctor;
 mod edges;
 mod geom;
 mod line;

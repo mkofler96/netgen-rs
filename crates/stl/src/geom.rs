@@ -55,6 +55,7 @@ pub struct StlGeometry {
     pub(crate) smoothedges: Option<HashSet<(i32, i32)>>,
     pub(crate) meshchart: Cell<i32>,
     pub(crate) meshtrignv: Cell<Vec3>,
+    pub(crate) markedtrigs: Vec<i32>,
     /// Edges analysed (`edgesfound`).
     pub edgesfound: bool,
     /// Surface meshed (`surfacemeshed`).
@@ -96,6 +97,7 @@ impl Default for StlGeometry {
             smoothedges: None,
             meshchart: Cell::new(0),
             meshtrignv: Cell::new(Vec3::default()),
+            markedtrigs: Vec::new(),
             edgesfound: false,
             surfacemeshed: false,
             surfaceoptimized: false,
