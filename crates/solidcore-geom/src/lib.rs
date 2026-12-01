@@ -19,8 +19,13 @@
 use std::fmt;
 
 mod assembly;
+pub mod brep_format;
+pub mod iges;
+mod import;
 pub mod step;
 
+pub use brep_format::{load_brep, read_brep_geometry};
+pub use iges::{load_iges, read_iges_geometry};
 pub use step::{load_step, read_step_geometry, SolidGeometry};
 
 use netgen_gprim::{BBox, Point3, Vec3};
