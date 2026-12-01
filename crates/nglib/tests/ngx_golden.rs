@@ -187,6 +187,57 @@ fn dump(m: &NgxMesh, hier: bool) -> String {
         }
         os += "\n";
     }
+    os += "multi\n";
+    {
+        let mxi3 = [[0.2, 0.3, 0.1], [0.25, 0.25, 0.25], [0.6, 0.1, 0.2]];
+        if dim == 3 {
+            for i in (0..m.n_elements(3) as usize).step_by(5) {
+                let r = m.multi_element_transformation(i, &mxi3);
+                for (x, _) in &r {
+                    for k in 0..3 {
+                        os += &g(x[k]);
+                    }
+                }
+                for (_, dx) in &r {
+                    for v in dx.iter().flatten() {
+                        os += &g(*v);
+                    }
+                }
+                os += "\n";
+            }
+        }
+        let dimr = dim as usize;
+        for i in (0..m.n_elements(2) as usize).step_by(3) {
+            let r = m.multi_surface_transformation(i, &[[0.2, 0.3], [0.5, 0.25]]);
+            for (x, _) in &r {
+                for k in 0..dimr {
+                    os += &g(x[k]);
+                }
+            }
+            for (_, dx) in &r {
+                for row in dx.iter().take(dimr) {
+                    for v in row {
+                        os += &g(*v);
+                    }
+                }
+            }
+            os += "\n";
+        }
+        for i in (0..m.n_elements(1) as usize).step_by(3) {
+            let r = m.multi_segment_transformation(i, &[0.3, 0.8]);
+            for (x, _) in &r {
+                for k in 0..dimr {
+                    os += &g(x[k]);
+                }
+            }
+            for (_, dx) in &r {
+                for k in 0..dimr {
+                    os += &g(dx[k]);
+                }
+            }
+            os += "\n";
+        }
+    }
     os += "find\n";
     {
         let (pmin, pmax) = m.mesh().get_box(-1);

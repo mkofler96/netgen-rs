@@ -379,6 +379,26 @@ impl NgxMesh {
         }
     }
 
+    /// [`element_transformation`](Self::element_transformation) at each of
+    /// `xis` (`MultiElementTransformation<3,3>`). Upstream's multi-point
+    /// version evaluates each point like the single-point one wherever
+    /// `EvaluateMapping` applies, which covers everything ported here.
+    pub fn multi_element_transformation(&self, ei: usize, xis: &[[f64; 3]]) -> Vec<(Point3, [[f64; 3]; 3])> {
+        xis.iter().map(|&xi| self.element_transformation(ei, xi)).collect()
+    }
+
+    /// [`surface_transformation`](Self::surface_transformation) at each of
+    /// `xis` (`MultiElementTransformation<2,3>` and `<2,2>`).
+    pub fn multi_surface_transformation(&self, sei: usize, xis: &[[f64; 2]]) -> Vec<(Point3, [[f64; 2]; 3])> {
+        xis.iter().map(|&xi| self.surface_transformation(sei, xi)).collect()
+    }
+
+    /// [`segment_transformation`](Self::segment_transformation) at each of
+    /// `xis` (`MultiElementTransformation<1,3>` and `<1,2>`).
+    pub fn multi_segment_transformation(&self, si: usize, xis: &[f64]) -> Vec<(Point3, Vec3)> {
+        xis.iter().map(|&xi| self.segment_transformation(si, xi)).collect()
+    }
+
     /// The point of volume element `ei` (0-based) at `xi` and its Jacobian
     /// (`ElementTransformation<3,3>`); through the coarse mesh after hp
     /// refinement.

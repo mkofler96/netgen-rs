@@ -157,6 +157,46 @@ static void Dump(const std::string &name, Ngx_Mesh &m, bool hier) {
     }
     os << "\n";
   }
+  os << "multi\n";
+  {
+    double mxi3[9] = {0.2, 0.3, 0.1, 0.25, 0.25, 0.25, 0.6, 0.1, 0.2};
+    double mxi2[4] = {0.2, 0.3, 0.5, 0.25};
+    double mxi1[2] = {0.3, 0.8};
+    if (dim == 3)
+      for (int i = 0; i < m.GetNElements(3); i += 5) {
+        double x[9], dx[27];
+        m.MultiElementTransformation<3, 3>(i, 3, mxi3, 3, x, 3, dx, 9);
+        for (auto v : x) put(os, v);
+        for (auto v : dx) put(os, v);
+        os << "\n";
+      }
+    for (int i = 0; i < m.GetNElements(2); i += 3) {
+      double x[6], dx[12];
+      if (dim == 3) {
+        m.MultiElementTransformation<2, 3>(i, 2, mxi2, 2, x, 3, dx, 6);
+        for (auto v : x) put(os, v);
+        for (auto v : dx) put(os, v);
+      } else {
+        m.MultiElementTransformation<2, 2>(i, 2, mxi2, 2, x, 2, dx, 4);
+        for (int k = 0; k < 4; k++) put(os, x[k]);
+        for (int k = 0; k < 8; k++) put(os, dx[k]);
+      }
+      os << "\n";
+    }
+    for (int i = 0; i < m.GetNElements(1); i += 3) {
+      double x[6], dx[6];
+      if (dim == 3) {
+        m.MultiElementTransformation<1, 3>(i, 2, mxi1, 1, x, 3, dx, 3);
+        for (auto v : x) put(os, v);
+        for (auto v : dx) put(os, v);
+      } else {
+        m.MultiElementTransformation<1, 2>(i, 2, mxi1, 1, x, 2, dx, 2);
+        for (int k = 0; k < 4; k++) put(os, x[k]);
+        for (int k = 0; k < 4; k++) put(os, dx[k]);
+      }
+      os << "\n";
+    }
+  }
   os << "find\n";
   {
     Point<3> pmin, pmax;
