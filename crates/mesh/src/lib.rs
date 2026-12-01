@@ -40,6 +40,7 @@ mod jacobian;
 pub mod localh;
 pub mod mesh;
 mod mesh_size;
+pub mod meshtopology;
 mod open_elements;
 pub mod region;
 pub mod topology;

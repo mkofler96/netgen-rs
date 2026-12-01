@@ -170,9 +170,24 @@ impl Mesh {
     /// The numbering after `MeshTopology::Update`: the current one with the
     /// edges and faces of new elements appended.
     pub fn updated_topology(&self) -> TopologyNumbering {
+        self.updated_numbering(true, true, false)
+    }
+
+    /// The numbering after `MeshTopology::Update` with the edge and face
+    /// tables switched on or off (`SetBuildEdges`, `SetBuildFaces`); with
+    /// `parent_faces` (`SetBuildParentFaces`) the faces of the coarser
+    /// levels that refined faces are split from ("intermediate faces")
+    /// are numbered too.
+    pub fn updated_numbering(&self, build_edges: bool, build_faces: bool, parent_faces: bool) -> TopologyNumbering {
         let nv = self.n_vertices();
         let (vol, surf, seg) = self.vertex_tables();
         let mut t = self.topology_numbering.clone();
+        if !build_edges {
+            if build_faces {
+                self.update_faces(&mut t, nv, &vol, &surf, parent_faces);
+            }
+            return t;
+        }
 
         let mut old_edges: Vec<HashMap<PointIndex, usize>> = vec![HashMap::new(); nv];
         for (i, e) in t.edges.iter().enumerate() {
@@ -204,6 +219,56 @@ impl Mesh {
             }
         }
 
+        if build_faces {
+            self.update_faces(&mut t, nv, &vol, &surf, parent_faces);
+        }
+        t
+    }
+
+    /// The faces of `MeshTopology::Update`: per smallest vertex the new
+    /// intermediate faces (with `parent_faces`) and element faces, sorted.
+    fn update_faces(
+        &self,
+        t: &mut TopologyNumbering,
+        nv: usize,
+        vol: &PointTable,
+        surf: &PointTable,
+        parent_faces: bool,
+    ) {
+        let mut intermediate: Vec<Vec<[PointIndex; 4]>> = vec![Vec::new(); nv];
+        if parent_faces {
+            let edgeset: HashSet<[PointIndex; 2]> =
+                t.edges.iter().map(|e| if e[0] < e[1] { *e } else { [e[1], e[0]] }).collect();
+            let mut add = |f3: [PointIndex; 3]| {
+                for &v in &f3 {
+                    let Some(pa) = v.idx().and_then(|i| self.mlbetweennodes.get(i)) else { continue };
+                    for k in 0..2 {
+                        if f3.contains(&pa[k]) {
+                            let (v0, v1) = (pa[k], pa[1 - k]);
+                            let v2 = PointIndex::from_nr1(f3[0].nr1() - v.nr1() + f3[1].nr1() - v0.nr1() + f3[2].nr1());
+                            let pe = if v1 < v2 { [v1, v2] } else { [v2, v1] };
+                            if edgeset.contains(&pe) {
+                                let mut cf = [v0, v1, v2];
+                                cf.sort();
+                                if let Some(row) = cf[0].idx().and_then(|i| intermediate.get_mut(i)) {
+                                    row.push([cf[0], cf[1], cf[2], PointIndex::INVALID]);
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            let mut face = crate::element::Element2d::default();
+            for el in &self.volelements {
+                for i in 0..4 {
+                    el.get_face(i + 1, &mut face);
+                    add([face[0], face[1], face[2]]);
+                }
+            }
+            for sel in &self.surfelements {
+                add([sel[0], sel[1], sel[2]]);
+            }
+        }
         let mut old_faces: Vec<HashSet<[PointIndex; 3]>> = vec![HashSet::new(); nv];
         for f in &t.faces {
             if let Some(s) = f[0].idx().and_then(|v| old_faces.get_mut(v)) {
@@ -216,6 +281,7 @@ impl Mesh {
             let pv = PointIndex::from_usize(v);
             found.clear();
             new.clear();
+            found.extend_from_slice(&intermediate[v]);
             self.faces_at(pv, &vol[v], &surf[v], &mut found);
             let mut seen = HashSet::new();
             for f in &found {
@@ -227,7 +293,6 @@ impl Mesh {
             new.sort();
             t.faces.extend_from_slice(&new);
         }
-        t
     }
 
     /// Discards the edge numbering (`MeshTopology::ClearEdges`), so that the

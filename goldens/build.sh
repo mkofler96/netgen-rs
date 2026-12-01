@@ -191,6 +191,12 @@ rm -rf "$dest" && mkdir -p "$dest"
 "$out/misc_golden" "$repo/crates/meshing/tests/data/fieldlines/cube.vol" "$dest" > /dev/null
 echo "wrote $dest (netgen $rev)"
 
+build topology_golden
+dest="$repo/crates/nglib/tests/data/topology"
+rm -rf "$dest" && mkdir -p "$dest"
+"$out/topology_golden" "$repo/crates" "$repo/crates/csg/tests/data/geo" "$dest" | grep -v '^ *El:'
+echo "wrote $dest (netgen $rev)"
+
 # the DOLFIN writer (not registered upstream)
 dd="$repo/crates/interface/tests/data/dolfin"
 rm -rf "$dd" && mkdir -p "$dd"
