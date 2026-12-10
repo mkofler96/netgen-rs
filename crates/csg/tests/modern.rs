@@ -47,3 +47,59 @@ fn modern_meshes_are_valid() {
         assert!(new.worst < 2.0 * old.worst + 10.0, "{name}: worst badness {} vs {}", new.worst, old.worst);
     }
 }
+
+#[test]
+fn renumbered_points_keep_the_geometry() {
+    use netgen_mesh::PointIndex;
+    let path = format!("{}/tests/data/geo/shaft.geo", env!("CARGO_MANIFEST_DIR"));
+    let mut geom = load_geo(&std::fs::read_to_string(path).expect("read geo")).expect("parse geo");
+    let mut mesh = Mesh::new();
+    let mp = MeshingParameters { maxh: 1e10, parallel_meshing: false, ..MeshingParameters::default() };
+    generate_mesh(&mut geom, &mut mesh, &mp).expect("mesh");
+    let coords = |m: &Mesh| -> Vec<Vec<[f64; 3]>> {
+        m.volume_elements()
+            .iter()
+            .map(|el| {
+                el.pnums()
+                    .iter()
+                    .map(|pi| {
+                        let p = m.points()[pi.idx().unwrap()].point();
+                        [p[0], p[1], p[2]]
+                    })
+                    .collect()
+            })
+            .collect()
+    };
+    let before = coords(&mesh);
+    let sbefore: Vec<Vec<[f64; 3]>> = mesh
+        .surface_elements()
+        .iter()
+        .map(|el| {
+            el.pnums()
+                .iter()
+                .map(|pi| {
+                    let p = mesh.points()[pi.idx().unwrap()].point();
+                    [p[0], p[1], p[2]]
+                })
+                .collect()
+        })
+        .collect();
+    let np = mesh.points().len();
+    let order: Vec<PointIndex> = (0..np).rev().map(PointIndex::from_usize).collect();
+    mesh.renumber_points(&order);
+    assert_eq!(coords(&mesh), before);
+    let safter: Vec<Vec<[f64; 3]>> = mesh
+        .surface_elements()
+        .iter()
+        .map(|el| {
+            el.pnums()
+                .iter()
+                .map(|pi| {
+                    let p = mesh.points()[pi.idx().unwrap()].point();
+                    [p[0], p[1], p[2]]
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(safter, sbefore);
+}

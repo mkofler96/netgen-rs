@@ -495,6 +495,75 @@ impl Mesh {
             }
         }
         self.points = hpoints;
+        self.map_points(&op2np);
+    }
+
+    /// Renumbers the points: new point `k` is old point `order[k]`, a
+    /// permutation. Every element, segment, open element, locked point,
+    /// point element, identification, boundary edge and illegal triangle
+    /// follows; the per-face lists and topology are rebuilt as by
+    /// [`compress`](Self::compress).
+    ///
+    /// # Panics
+    ///
+    /// If `order` is not a permutation of the points.
+    pub fn renumber_points(&mut self, order: &[PointIndex]) {
+        let np = self.points.len();
+        assert_eq!(order.len(), np, "not a permutation");
+        let mut op2np = vec![PointIndex::INVALID; np];
+        for (k, &old) in order.iter().enumerate() {
+            let slot = &mut op2np[pidx(old)];
+            assert!(!slot.is_valid(), "not a permutation");
+            *slot = PointIndex::from_usize(k);
+        }
+        self.points = order.iter().map(|&old| self.points[pidx(old)]).collect();
+        self.map_points(&op2np);
+    }
+
+    /// Renumbers the boundary edge table and the illegal triangles, which
+    /// upstream's `Compress` leaves as they are. That is harmless there only
+    /// because surface points come before inner points and only inner
+    /// points are ever dropped, so the shift never reaches the tables; the
+    /// check below keeps that case as cheap as before.
+    fn map_point_tables(&mut self, op2np: &[PointIndex]) {
+        let Some(first_moved) = op2np.iter().enumerate().position(|(i, pi)| pi.idx() != Some(i)) else {
+            return;
+        };
+        let moved = |pi: &PointIndex| pidx(*pi) >= first_moved;
+        if let Some(be) = &self.boundaryedges {
+            if be.keys().any(|k| k.iter().any(moved)) {
+                let be = self.boundaryedges.take().unwrap_or_else(|| unreachable!());
+                self.boundaryedges = Some(
+                    be.into_iter()
+                        .filter_map(|([a, b], v)| {
+                            let (na, nb) = (op2np[pidx(a)], op2np[pidx(b)]);
+                            (na.is_valid() && nb.is_valid()).then(|| (sorted2(na, nb), v))
+                        })
+                        .collect(),
+                );
+            }
+        }
+        if let Some(trigs) = &self.illegal_trigs {
+            if trigs.iter().any(|t| t.iter().any(moved)) {
+                let trigs = self.illegal_trigs.take().unwrap_or_else(|| unreachable!());
+                self.illegal_trigs = Some(
+                    trigs
+                        .into_iter()
+                        .filter_map(|t| {
+                            let mut m = t.map(|pi| op2np[pidx(pi)]);
+                            m.sort();
+                            m.iter().all(|pi| pi.is_valid()).then_some(m)
+                        })
+                        .collect(),
+                );
+            }
+        }
+    }
+
+    /// Replaces every point index `pi` by `op2np[pi]` and rebuilds what
+    /// depends on the numbering (the end of `Compress`).
+    fn map_points(&mut self, op2np: &[PointIndex]) {
+        self.map_point_tables(op2np);
         let map = |pi: &mut PointIndex| *pi = op2np[pidx(*pi)];
         for el in &mut self.volelements {
             el.pnums_mut().iter_mut().for_each(map);
@@ -516,7 +585,7 @@ impl Mesh {
         for pi in &mut self.lockedpoints {
             map(pi);
         }
-        self.ident.map_points(&op2np);
+        self.ident.map_points(op2np);
         self.rebuild_surface_element_lists();
         self.calc_surfaces_of_node();
         self.clear_topology();

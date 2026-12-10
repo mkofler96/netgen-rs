@@ -774,6 +774,9 @@ pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
             }
         }
     }
+    if mp.modern {
+        crate::improve3_modern::sort_points_hilbert(mesh);
+    }
     mesh.calc_surfaces_of_node();
     if mp.modern {
         crate::improve3_modern::improve_worst(mesh, mp, false);

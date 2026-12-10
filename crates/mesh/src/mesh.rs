@@ -86,7 +86,7 @@ pub struct Mesh {
     segmentht: HashMap<[PointIndex; 2], SegmentIndex>,
     surfelementht: HashMap<[PointIndex; 3], SurfaceElementIndex>,
     /// sorted points of the triangles that occur twice
-    illegal_trigs: Option<HashSet<[PointIndex; 3]>>,
+    pub(crate) illegal_trigs: Option<HashSet<[PointIndex; 3]>>,
     pub(crate) topology_numbering: TopologyNumbering,
     /// Which topology tables updates build (`MeshTopology`'s flags).
     pub(crate) topology_options: crate::meshtopology::TopologyOptions,

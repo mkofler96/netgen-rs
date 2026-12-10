@@ -438,6 +438,26 @@ impl Improver<'_> {
     }
 }
 
+/// Renumbers the points along the Hilbert curve, so that points near in
+/// space are near in memory.
+pub fn sort_points_hilbert(mesh: &mut Mesh) {
+    use netgen_gprim::hilbert::hilbert_key;
+    let pts = mesh.points();
+    let Some(first) = pts.first() else {
+        return;
+    };
+    let (mut pmin, mut pmax) = (*first.point(), *first.point());
+    for p in pts {
+        pmin.set_to_min(p.point());
+        pmax.set_to_max(p.point());
+    }
+    let mut keyed: Vec<(u64, usize)> =
+        pts.iter().enumerate().map(|(i, p)| (hilbert_key(p.point(), &pmin, &pmax), i)).collect();
+    keyed.sort_unstable();
+    let order: Vec<PointIndex> = keyed.iter().map(|&(_, i)| PointIndex::from_usize(i)).collect();
+    mesh.renumber_points(&order);
+}
+
 /// Sorts the volume elements along the Hilbert curve through their
 /// centroids, so that tets near in space are near in memory.
 pub fn sort_tets_hilbert(mesh: &mut Mesh) {
