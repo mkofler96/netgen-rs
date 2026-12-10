@@ -384,15 +384,21 @@ fn max3(a: f64, b: f64, c: f64) -> f64 {
     }
 }
 
-/// `Delaunay1`: the Delaunay tetrahedralization of the front points, new
-/// inner points and locked points inside a large start tet; returns the
-/// tets, the start tet and the bounding box of the front.
-fn delaunay1(
-    mesh: &mut Mesh,
-    domainnr: i32,
-    adfront: &AdFront3,
-    oldnp: usize,
-) -> (Vec<DelaunayTet>, DelaunayTet, Point3, Point3) {
+/// What both Delaunay constructions start from: the points to insert
+/// (`usep`, for the first `np`), the large start tet whose corners were
+/// added to the mesh, the front's bounding box and the start tet's.
+struct Delaunay1Setup {
+    np: usize,
+    usep: Vec<bool>,
+    startel: DelaunayTet,
+    pmin: Point3,
+    pmax: Point3,
+    pmin2: Point3,
+    pmax2: Point3,
+}
+
+/// The first part of `Delaunay1`.
+fn delaunay1_setup(mesh: &mut Mesh, domainnr: i32, adfront: &AdFront3, oldnp: usize) -> Delaunay1Setup {
     let mut bbox = BBox::<3>::empty();
     for face in adfront.faces() {
         for &fpi in face.face().pnums() {
@@ -408,8 +414,8 @@ fn delaunay1(
     let vdiag = pmax - pmin;
     let r1 = 3.0f64.sqrt() * max3(vdiag[0], vdiag[1], vdiag[2]);
     let vdiag = Vec3::splat(r1);
-    let mut pmin2 = pmin - 8.0 * vdiag;
-    let mut pmax2 = pmax + 8.0 * vdiag;
+    let pmin2 = pmin - 8.0 * vdiag;
+    let pmax2 = pmax + 8.0 * vdiag;
     let cp1 = pmin2;
     let (mut cp2, mut cp3, mut cp4) = (pmax2, pmax2, pmax2);
     cp2[0] = pmin2[0];
@@ -441,6 +447,47 @@ fn delaunay1(
         }
     }
 
+    Delaunay1Setup { np, usep, startel, pmin, pmax, pmin2, pmax2 }
+}
+
+/// [`delaunay1`] with the modern core ([`crate::delaunay_modern`]): exact
+/// predicates, BRIO order, walking point location.
+fn delaunay1_modern(
+    mesh: &mut Mesh,
+    domainnr: i32,
+    adfront: &AdFront3,
+    oldnp: usize,
+) -> (Vec<DelaunayTet>, DelaunayTet, Point3, Point3) {
+    let Delaunay1Setup { np, usep, startel, pmin, pmax, .. } = delaunay1_setup(mesh, domainnr, adfront, oldnp);
+    let pts: Vec<[f64; 3]> = mesh
+        .points()
+        .iter()
+        .map(|p| {
+            let q = p.point();
+            [q[0], q[1], q[2]]
+        })
+        .collect();
+    let raw = |pi: PointIndex| pidx(pi) as u32;
+    let start = [raw(startel.pnums[0]), raw(startel.pnums[1]), raw(startel.pnums[2]), raw(startel.pnums[3])];
+    let insert: Vec<u32> = (0..np).filter(|&i| usep[i]).map(|i| i as u32).collect();
+    let tets = crate::delaunay_modern::tetrahedralize(&pts, start, &insert)
+        .into_iter()
+        .map(|t| DelaunayTet::new(t.map(|i| PointIndex::from_usize(i as usize))))
+        .collect();
+    (tets, startel, pmin, pmax)
+}
+
+/// `Delaunay1`: the Delaunay tetrahedralization of the front points, new
+/// inner points and locked points inside a large start tet; returns the
+/// tets, the start tet and the bounding box of the front.
+fn delaunay1(
+    mesh: &mut Mesh,
+    domainnr: i32,
+    adfront: &AdFront3,
+    oldnp: usize,
+) -> (Vec<DelaunayTet>, DelaunayTet, Point3, Point3) {
+    let Delaunay1Setup { np, usep, startel, pmin, pmax, mut pmin2, mut pmax2 } =
+        delaunay1_setup(mesh, domainnr, adfront, oldnp);
     pmin2 = pmin2 + 0.1 * (pmin2 - pmax2);
     pmax2 = pmax2 + 0.1 * (pmax2 - pmin2);
     let mut st = DelaunayState {
@@ -913,7 +960,11 @@ impl Meshing3 {
         }
         let np = mesh.points().len();
 
-        let (tempels, startel, pmin, pmax) = delaunay1(mesh, domainnr, self.front(), oldnp);
+        let (tempels, startel, pmin, pmax) = if mp.modern {
+            delaunay1_modern(mesh, domainnr, self.front(), oldnp)
+        } else {
+            delaunay1(mesh, domainnr, self.front(), oldnp)
+        };
 
         // improve the Delaunay mesh by swapping
         let mut tempels = {

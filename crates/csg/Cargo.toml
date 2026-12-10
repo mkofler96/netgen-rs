@@ -9,6 +9,7 @@ rust-version.workspace = true
 [features]
 # The platform libm, for output byte-identical to C++ (see netgen-gprim).
 cpp-math = ["netgen-gprim/cpp-math"]
+modern = ["netgen-meshing/modern"]
 
 [dependencies]
 netgen-gprim = { path = "../gprim" }

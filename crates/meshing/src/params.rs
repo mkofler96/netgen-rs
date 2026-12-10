@@ -106,6 +106,12 @@ pub struct MeshingParameters {
     /// faces; by default they are cleared first. (The platform libm, the
     /// other half of byte-identity, is the `cpp-math` cargo feature.)
     pub cpp_compat: bool,
+    /// Newer algorithms in place of upstream's where they give better or
+    /// faster meshes: a Delaunay core with exact predicates, BRIO/Hilbert
+    /// insertion order and walking point location; volume optimization that
+    /// targets the worst tets. Results differ from C++ netgen. Defaults to
+    /// whether the `modern` cargo feature is on.
+    pub modern: bool,
 }
 
 /// A mesh size restriction at a point (`MeshingParameters::MeshSizePoint`).
@@ -169,6 +175,7 @@ impl Default for MeshingParameters {
             nthreads: 4,
             meshsize_points: Vec::new(),
             cpp_compat: false,
+            modern: cfg!(feature = "modern"),
         }
     }
 }

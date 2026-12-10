@@ -1,0 +1,399 @@
+//! The Delaunay core of [`MeshingParameters::modern`](crate::params::MeshingParameters::modern):
+//! Bowyer-Watson insertion in biased randomized insertion order (rounds
+//! sorted along the Hilbert curve), point location by a visibility walk from
+//! the last new tet, and exact orientation and insphere predicates.
+//!
+//! Compared with upstream's construction (circumsphere boxes in a box tree,
+//! a prime-stride point order, tolerances and lists of co-spherical tets),
+//! this needs no tolerances: every decision is an exact sign. Points that
+//! coincide with an inserted point are skipped.
+
+use netgen_gprim::fxhash::FxHashMap as HashMap;
+use netgen_gprim::hilbert::{brio_order, SplitMix64};
+use netgen_gprim::predicates::{insphere, orient3d};
+use netgen_gprim::Point3;
+
+/// The faces of a tet, face `i` opposite vertex `i` (upstream's
+/// `deltetfaces`). With this order `orient3d(face i, vertex i)` is minus the
+/// tet's orientation.
+const FACES: [[usize; 3]; 4] = [[1, 2, 3], [2, 0, 3], [0, 1, 3], [1, 0, 2]];
+const NONE: u32 = u32::MAX;
+
+#[derive(Clone, Copy, Debug)]
+struct Tet {
+    v: [u32; 4],
+    /// neighbour across face `i`, or [`NONE`]
+    nb: [u32; 4],
+    /// sign of `orient3d(v0, v1, v2, v3)`
+    orient: f64,
+    alive: bool,
+}
+
+/// An incremental Delaunay tetrahedralization of points inside a start tet.
+pub(crate) struct Tetrahedralization<'p> {
+    pts: &'p [[f64; 3]],
+    tets: Vec<Tet>,
+    free: Vec<u32>,
+    last: u32,
+    rng: SplitMix64,
+    /// insertion stamp per tet (in the cavity) and per point (on its boundary)
+    tet_mark: Vec<u32>,
+    pt_mark: Vec<u32>,
+    stamp: u32,
+    cavity: Vec<u32>,
+    boundary: Vec<(u32, usize)>,
+    edges: HashMap<[u32; 2], (u32, usize)>,
+}
+
+impl<'p> Tetrahedralization<'p> {
+    /// The start tet `start` (indices into `pts`), which must contain every
+    /// point inserted later.
+    pub(crate) fn new(pts: &'p [[f64; 3]], start: [u32; 4]) -> Self {
+        let p = |i: u32| &pts[i as usize];
+        let orient = orient3d(p(start[0]), p(start[1]), p(start[2]), p(start[3]));
+        assert!(orient != 0.0, "flat start tet");
+        Self {
+            pts,
+            tets: vec![Tet { v: start, nb: [NONE; 4], orient, alive: true }],
+            free: Vec::new(),
+            last: 0,
+            rng: SplitMix64::new(0x7761_6c6b), // "walk"
+            tet_mark: vec![0],
+            pt_mark: vec![0; pts.len()],
+            stamp: 0,
+            cavity: Vec::new(),
+            boundary: Vec::new(),
+            edges: HashMap::default(),
+        }
+    }
+
+    fn pt(&self, i: u32) -> &[f64; 3] {
+        &self.pts[i as usize]
+    }
+
+    fn face(&self, t: u32, i: usize) -> [u32; 3] {
+        let v = &self.tets[t as usize].v;
+        [v[FACES[i][0]], v[FACES[i][1]], v[FACES[i][2]]]
+    }
+
+    fn orient_face(&self, f: [u32; 3], p: &[f64; 3]) -> f64 {
+        orient3d(self.pt(f[0]), self.pt(f[1]), self.pt(f[2]), p)
+    }
+
+    /// Is `p` strictly inside the circumsphere of `t`?
+    fn in_sphere(&self, t: u32, p: &[f64; 3]) -> bool {
+        let tet = &self.tets[t as usize];
+        let v = |k: usize| self.pt(tet.v[k]);
+        insphere(v(0), v(1), v(2), v(3), p) * tet.orient > 0.0
+    }
+
+    /// The tet containing `p` (on its boundary or inside), walking from the
+    /// last new tet across faces that have `p` outside, starting at a random
+    /// face each step so the walk can't cycle.
+    fn locate(&mut self, p: &[f64; 3]) -> Option<u32> {
+        let mut t = self.last;
+        'walk: loop {
+            let r = self.rng.below(4);
+            let orient = self.tets[t as usize].orient;
+            for j in 0..4 {
+                let i = (r + j) & 3;
+                // outside face i: on the other side than vertex i, whose
+                // orientation against the face is -orient
+                if self.orient_face(self.face(t, i), p) * orient > 0.0 {
+                    let n = self.tets[t as usize].nb[i];
+                    if n == NONE {
+                        return None;
+                    }
+                    t = n;
+                    continue 'walk;
+                }
+            }
+            return Some(t);
+        }
+    }
+
+    fn alloc(&mut self, tet: Tet) -> u32 {
+        if let Some(i) = self.free.pop() {
+            self.tets[i as usize] = tet;
+            i
+        } else {
+            self.tets.push(tet);
+            self.tet_mark.push(0);
+            (self.tets.len() - 1) as u32
+        }
+    }
+
+    /// Inserts point `pi`; `false` if it is left out (it coincides with a
+    /// point already there, or lies outside the start tet).
+    pub(crate) fn insert(&mut self, pi: u32) -> bool {
+        let p = *self.pt(pi);
+        let Some(t0) = self.locate(&p) else {
+            return false;
+        };
+        // a point in the closed tet but on its sphere is one of its vertices
+        if !self.in_sphere(t0, &p) {
+            return false;
+        }
+        self.stamp += 1;
+        let stamp = self.stamp;
+
+        // the cavity: tets whose circumsphere strictly contains p
+        self.cavity.clear();
+        self.cavity.push(t0);
+        self.tet_mark[t0 as usize] = stamp;
+        let mut k = 0;
+        while k < self.cavity.len() {
+            let c = self.cavity[k];
+            k += 1;
+            for i in 0..4 {
+                let n = self.tets[c as usize].nb[i];
+                if n != NONE && self.tet_mark[n as usize] != stamp && self.in_sphere(n, &p) {
+                    self.tet_mark[n as usize] = stamp;
+                    self.cavity.push(n);
+                }
+            }
+        }
+
+        // its boundary, first avoiding flat new tets, which the volume mesher
+        // would throw away with all tets around them
+        let delaunay_len = self.cavity.len();
+        if !self.close_cavity(&p, stamp, true) {
+            for k in delaunay_len..self.cavity.len() {
+                let c = self.cavity[k];
+                self.tet_mark[c as usize] = 0;
+            }
+            self.cavity.truncate(delaunay_len);
+            self.stamp += 1;
+            let stamp = self.stamp;
+            for k in 0..self.cavity.len() {
+                let c = self.cavity[k];
+                self.tet_mark[c as usize] = stamp;
+            }
+            if !self.close_cavity(&p, stamp, false) {
+                self.unmark_cavity();
+                return false;
+            }
+        }
+
+        // new tets on the boundary faces; the cavity's slots are freed only
+        // afterwards, so a new tet never takes the number of a cavity tet
+        // that an outer neighbour still refers to
+        let boundary = std::mem::take(&mut self.boundary);
+        let created: Vec<([u32; 3], f64, u32, u32)> = boundary
+            .iter()
+            .map(|&(c, i)| {
+                let f = self.face(c, i);
+                (f, self.orient_face(f, &p), self.tets[c as usize].nb[i], c)
+            })
+            .collect();
+        let mut new_ids = Vec::with_capacity(created.len());
+        for &(f, orient, outer, c) in &created {
+            let id = self.alloc(Tet { v: [f[0], f[1], f[2], pi], nb: [NONE, NONE, NONE, outer], orient, alive: true });
+            if outer != NONE {
+                let on = &mut self.tets[outer as usize].nb;
+                let slot = on.iter().position(|&x| x == c).expect("neighbour link");
+                on[slot] = id;
+            }
+            new_ids.push(id);
+        }
+        self.edges.clear();
+        for &id in &new_ids {
+            let v = self.tets[id as usize].v;
+            // face j (j < 3) holds p and the boundary edge without v[j]
+            for j in 0..3 {
+                let (a, b) = match j {
+                    0 => (v[1], v[2]),
+                    1 => (v[0], v[2]),
+                    _ => (v[0], v[1]),
+                };
+                let key = if a < b { [a, b] } else { [b, a] };
+                if let Some((other, oj)) = self.edges.remove(&key) {
+                    self.tets[id as usize].nb[j] = other;
+                    self.tets[other as usize].nb[oj] = id;
+                } else {
+                    self.edges.insert(key, (id, j));
+                }
+            }
+        }
+        debug_assert!(self.edges.is_empty(), "cavity boundary not closed");
+        for k in 0..self.cavity.len() {
+            let c = self.cavity[k];
+            self.tets[c as usize].alive = false;
+            self.free.push(c);
+        }
+        self.cavity.clear();
+        self.boundary = boundary;
+        self.last = *new_ids.last().expect("a cavity has faces");
+        true
+    }
+
+    /// Grows the cavity (tets marked `stamp`) until `p` sees each of its
+    /// boundary faces, collected in `self.boundary`. With co-spherical points
+    /// a face can be flat or turned away; then the tet behind it joins. With
+    /// `avoid_flat` so does the tet behind a face that would make a flat new
+    /// tet. `false` if the cavity can't be closed this way: it would reach
+    /// past the start tet or swallow a point.
+    fn close_cavity(&mut self, p: &[f64; 3], stamp: u32, avoid_flat: bool) -> bool {
+        'grow: loop {
+            self.boundary.clear();
+            for k in 0..self.cavity.len() {
+                let c = self.cavity[k];
+                for i in 0..4 {
+                    let n = self.tets[c as usize].nb[i];
+                    if n != NONE && self.tet_mark[n as usize] == stamp {
+                        continue;
+                    }
+                    let f = self.face(c, i);
+                    let visible = self.orient_face(f, p) * self.tets[c as usize].orient < 0.0;
+                    if visible && !(avoid_flat && n != NONE && self.is_flat(f, p)) {
+                        self.boundary.push((c, i));
+                    } else if n == NONE {
+                        return false;
+                    } else {
+                        self.tet_mark[n as usize] = stamp;
+                        self.cavity.push(n);
+                        continue 'grow;
+                    }
+                }
+            }
+            break;
+        }
+        // every point of the cavity must stay on its boundary
+        self.stamp_boundary_points(stamp);
+        !self.cavity.iter().any(|&c| self.tets[c as usize].v.iter().any(|&v| self.pt_mark[v as usize] != stamp))
+    }
+
+    fn stamp_boundary_points(&mut self, stamp: u32) {
+        for k in 0..self.boundary.len() {
+            let (c, i) = self.boundary[k];
+            for v in self.face(c, i) {
+                self.pt_mark[v as usize] = stamp;
+            }
+        }
+    }
+
+    /// Would the tet on face `f` and `p` be one the volume mesher discards
+    /// as degenerate (volume below `1e-8 h^3`, `h` the sum of edge lengths
+    /// from `p`)?
+    fn is_flat(&self, f: [u32; 3], p: &[f64; 3]) -> bool {
+        let e: [[f64; 3]; 3] = std::array::from_fn(|k| {
+            let q = self.pt(f[k]);
+            [q[0] - p[0], q[1] - p[1], q[2] - p[2]]
+        });
+        let det = e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0])
+            + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0]);
+        let h: f64 = e.iter().map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()).sum();
+        det.abs() < 1e-8 * h * h * h
+    }
+
+    fn unmark_cavity(&mut self) {
+        for &c in &self.cavity {
+            self.tet_mark[c as usize] = 0;
+        }
+        self.cavity.clear();
+    }
+
+    /// The tets, as point index quadruples.
+    pub(crate) fn tets(&self) -> Vec<[u32; 4]> {
+        self.tets.iter().filter(|t| t.alive).map(|t| t.v).collect()
+    }
+}
+
+/// The Delaunay tetrahedralization of the points `insert` (indices into
+/// `pts`) inside the start tet `start`, inserted in BRIO order. Returns the
+/// tets (including those at the start tet's corners).
+pub(crate) fn tetrahedralize(pts: &[[f64; 3]], start: [u32; 4], insert: &[u32]) -> Vec<[u32; 4]> {
+    let coords: Vec<Point3> = insert
+        .iter()
+        .map(|&i| {
+            let p = pts[i as usize];
+            Point3::new(p[0], p[1], p[2])
+        })
+        .collect();
+    let mut tr = Tetrahedralization::new(pts, start);
+    for k in brio_order(&coords) {
+        tr.insert(insert[k]);
+    }
+    tr.tets()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_delaunay(pts: &[[f64; 3]], tets: &[[u32; 4]]) {
+        for t in tets {
+            let p = |k: usize| &pts[t[k] as usize];
+            let o = orient3d(p(0), p(1), p(2), p(3));
+            assert!(o != 0.0, "flat tet {t:?}");
+            for (i, q) in pts.iter().enumerate() {
+                if t.contains(&(i as u32)) {
+                    continue;
+                }
+                assert!(insphere(p(0), p(1), p(2), p(3), q) * o <= 0.0, "point {i} inside the sphere of {t:?}");
+            }
+        }
+    }
+
+    fn start_tet(pts: &mut Vec<[f64; 3]>) -> [u32; 4] {
+        let n = pts.len() as u32;
+        pts.extend([
+            [-100.0, -100.0, -100.0],
+            [300.0, -100.0, -100.0],
+            [-100.0, 300.0, -100.0],
+            [-100.0, -100.0, 300.0],
+        ]);
+        [n, n + 1, n + 2, n + 3]
+    }
+
+    #[test]
+    fn random_points_give_a_delaunay_mesh() {
+        let mut rng = SplitMix64::new(1);
+        let mut pts: Vec<[f64; 3]> =
+            (0..300).map(|_| std::array::from_fn(|_| (rng.next_u64() % 1_000_000) as f64 / 1e5)).collect();
+        let insert: Vec<u32> = (0..pts.len() as u32).collect();
+        let start = start_tet(&mut pts);
+        let tets = tetrahedralize(&pts, start, &insert);
+        check_delaunay(&pts, &tets);
+        // every point is used
+        for i in &insert {
+            assert!(tets.iter().any(|t| t.contains(i)), "point {i} missing");
+        }
+    }
+
+    #[test]
+    fn grid_points_are_co_spherical_and_still_work() {
+        // a cubic grid: eight points on every cell's sphere
+        let mut pts: Vec<[f64; 3]> = Vec::new();
+        for i in 0..5 {
+            for j in 0..5 {
+                for k in 0..5 {
+                    pts.push([f64::from(i), f64::from(j), f64::from(k)]);
+                }
+            }
+        }
+        // a duplicate
+        pts.push([2.0, 2.0, 2.0]);
+        let insert: Vec<u32> = (0..pts.len() as u32).collect();
+        let start = start_tet(&mut pts);
+        let tets = tetrahedralize(&pts, start, &insert);
+        check_delaunay(&pts, &tets);
+        for i in 0..125u32 {
+            assert!(tets.iter().any(|t| t.contains(&i)), "point {i} missing");
+        }
+        // the volume is the start tet's
+        let vol = |t: &[u32; 4]| {
+            let p = |k: usize| pts[t[k] as usize];
+            let a = [p(1)[0] - p(0)[0], p(1)[1] - p(0)[1], p(1)[2] - p(0)[2]];
+            let b = [p(2)[0] - p(0)[0], p(2)[1] - p(0)[1], p(2)[2] - p(0)[2]];
+            let c = [p(3)[0] - p(0)[0], p(3)[1] - p(0)[1], p(3)[2] - p(0)[2]];
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                + a[2] * (b[0] * c[1] - b[1] * c[0]))
+                .abs()
+                / 6.0
+        };
+        let total: f64 = tets.iter().map(vol).sum();
+        let whole = vol(&start);
+        assert!((total - whole).abs() < 1e-6 * whole, "{total} vs {whole}");
+    }
+}
