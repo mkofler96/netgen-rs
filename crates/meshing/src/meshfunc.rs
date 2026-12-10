@@ -776,7 +776,7 @@ pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
     }
     mesh.calc_surfaces_of_node();
     if mp.modern {
-        crate::improve3_modern::improve_worst(mesh, mp);
+        crate::improve3_modern::improve_worst(mesh, mp, false);
         crate::improve3_modern::sort_tets_hilbert(mesh);
     }
     let mut optmesh = MeshOptimize3d::new(mesh, mp, OptimizeGoal::Quality);
@@ -822,7 +822,7 @@ pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
         }
     }
     if mp.modern {
-        crate::improve3_modern::improve_worst(mesh, mp);
+        crate::improve3_modern::improve_worst(mesh, mp, true);
         crate::improve3_modern::sort_tets_hilbert(mesh);
     }
 }

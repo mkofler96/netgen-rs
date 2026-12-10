@@ -50,61 +50,113 @@ fn two_product(a: f64, b: f64) -> (f64, f64) {
     (x, alo * blo - err3)
 }
 
+/// Components an [`Expansion`] holds without allocating.
+const INLINE: usize = 16;
+
 /// A number as a sum of non-overlapping doubles in increasing magnitude,
-/// without zeros.
-#[derive(Clone, Debug, Default)]
-struct Expansion(Vec<f64>);
+/// without zeros. Short ones (the usual case) live on the stack.
+#[derive(Clone, Debug)]
+struct Expansion {
+    n: usize,
+    inline: [f64; INLINE],
+    /// all components once there are more than [`INLINE`]
+    heap: Vec<f64>,
+}
+
+impl Default for Expansion {
+    fn default() -> Self {
+        Self { n: 0, inline: [0.0; INLINE], heap: Vec::new() }
+    }
+}
 
 impl Expansion {
+    fn as_slice(&self) -> &[f64] {
+        if self.heap.is_empty() {
+            &self.inline[..self.n]
+        } else {
+            &self.heap
+        }
+    }
+
+    fn push(&mut self, x: f64) {
+        if self.heap.is_empty() && self.n < INLINE {
+            self.inline[self.n] = x;
+            self.n += 1;
+        } else {
+            if self.heap.is_empty() {
+                self.heap.extend_from_slice(&self.inline[..self.n]);
+            }
+            self.heap.push(x);
+        }
+    }
+
     fn diff(a: f64, b: f64) -> Self {
         let x = a - b;
         let bv = a - x;
         let av = x + bv;
         let err = (a - av) + (bv - b);
-        let mut e = Vec::with_capacity(2);
+        let mut e = Self::default();
         if err != 0.0 {
             e.push(err);
         }
         if x != 0.0 {
             e.push(x);
         }
-        Self(e)
+        e
     }
 
-    /// `self + b` (`grow_expansion_zeroelim`).
-    fn grow(&self, b: f64) -> Self {
+    /// `self += b` (`grow_expansion_zeroelim`, in place).
+    fn grow(&mut self, b: f64) {
         let mut q = b;
-        let mut h = Vec::with_capacity(self.0.len() + 1);
-        for &e in &self.0 {
-            let (s, err) = two_sum(q, e);
+        let mut w = 0;
+        let comps: &mut [f64] = if self.heap.is_empty() { &mut self.inline[..self.n] } else { &mut self.heap };
+        // component `i` is read before anything is written at `w <= i`
+        for i in 0..comps.len() {
+            let (s, err) = two_sum(q, comps[i]);
             q = s;
             if err != 0.0 {
-                h.push(err);
+                comps[w] = err;
+                w += 1;
+            }
+        }
+        if self.heap.is_empty() {
+            self.n = w;
+        } else {
+            self.heap.truncate(w);
+            if w == 0 {
+                self.n = 0;
             }
         }
         if q != 0.0 {
-            h.push(q);
+            self.push(q);
         }
-        Self(h)
+    }
+
+    fn add_assign(&mut self, other: &Self) {
+        for &b in other.as_slice() {
+            self.grow(b);
+        }
     }
 
     fn add(&self, other: &Self) -> Self {
-        other.0.iter().fold(self.clone(), |acc, &b| acc.grow(b))
-    }
-
-    fn neg(&self) -> Self {
-        Self(self.0.iter().map(|x| -x).collect())
+        let mut r = self.clone();
+        r.add_assign(other);
+        r
     }
 
     fn sub(&self, other: &Self) -> Self {
-        self.add(&other.neg())
+        let mut r = self.clone();
+        for &b in other.as_slice() {
+            r.grow(-b);
+        }
+        r
     }
 
     /// `self * b` (`scale_expansion_zeroelim`).
     fn scale(&self, b: f64) -> Self {
-        let mut h = Vec::with_capacity(2 * self.0.len());
-        let Some((&first, rest)) = self.0.split_first() else {
-            return Self::default();
+        let mut h = Self::default();
+        let Some((&first, rest)) = self.as_slice().split_first() else {
+            return h;
         };
         let (mut q, err) = two_product(first, b);
         if err != 0.0 {
@@ -125,16 +177,20 @@ impl Expansion {
         if q != 0.0 {
             h.push(q);
         }
-        Self(h)
+        h
     }
 
     fn mul(&self, other: &Self) -> Self {
-        other.0.iter().fold(Self::default(), |acc, &b| acc.add(&self.scale(b)))
+        let mut acc = Self::default();
+        for &b in other.as_slice() {
+            acc.add_assign(&self.scale(b));
+        }
+        acc
     }
 
     /// The sign: that of the largest component.
     fn sign(&self) -> f64 {
-        self.0.last().map_or(0.0, |x| x.signum())
+        self.as_slice().last().map_or(0.0, |x| x.signum())
     }
 }
 
@@ -306,9 +362,72 @@ mod tests {
         // a = 2^53 + 1 needs two doubles; a^2 = 2^106 + 2^54 + 1
         let two53 = 9_007_199_254_740_992.0;
         let a = Expansion::diff(two53, -1.0);
-        assert_eq!(a.0.len(), 2);
+        assert_eq!(a.as_slice().len(), 2);
         let sq = a.mul(&a);
-        assert_eq!(sq.grow(-two53 * two53).grow(-2.0 * two53).grow(-1.0).sign(), 0.0);
-        assert_eq!(sq.grow(-two53 * two53).grow(-2.0 * two53).sign(), 1.0);
+        let mut r = sq.clone();
+        r.grow(-two53 * two53);
+        r.grow(-2.0 * two53);
+        assert_eq!(r.sign(), 1.0);
+        r.grow(-1.0);
+        assert_eq!(r.sign(), 0.0);
+        // long expansions spill to the heap and stay exact
+        let mut long = Expansion::default();
+        let mut x = 1.0;
+        for _ in 0..40 {
+            long.grow(x);
+            x *= 1e-20;
+        }
+        assert!(long.as_slice().len() > INLINE);
+        let mut back = long.clone();
+        let mut x = 1.0;
+        for _ in 0..40 {
+            back.grow(-x);
+            x *= 1e-20;
+        }
+        assert_eq!(back.sign(), 0.0);
+        assert_eq!(long.sub(&long).sign(), 0.0);
+    }
+
+    /// Small integer coordinates: the determinants are exact in `i128`, and
+    /// degenerate cases are frequent.
+    #[test]
+    fn matches_integer_arithmetic() {
+        let mut state = 0x1234_5678_9abc_def0u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % 7) as i64 - 3
+        };
+        let (mut zeros_o, mut zeros_i) = (0, 0);
+        for _ in 0..20000 {
+            let p: [[i64; 3]; 5] = std::array::from_fn(|_| std::array::from_fn(|_| next()));
+            let f = |k: usize| p[k].map(|x| x as f64);
+            let d = |k: usize, e: usize| -> [i128; 3] { std::array::from_fn(|i| i128::from(p[k][i] - p[e][i])) };
+            let det3 = |a: [i128; 3], b: [i128; 3], c: [i128; 3]| {
+                a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
+                    + a[2] * (b[0] * c[1] - b[1] * c[0])
+            };
+            // orient3d is det[a-d, b-d, c-d]
+            let o = det3(d(0, 3), d(1, 3), d(2, 3)).signum() as f64;
+            assert_eq!(orient3d(&f(0), &f(1), &f(2), &f(3)), o);
+            zeros_o += usize::from(o == 0.0);
+            // insphere is det[[a-e, |a-e|^2], ...] with Shewchuk's sign
+            let rows: [[i128; 4]; 4] = std::array::from_fn(|k| {
+                let v = d(k, 4);
+                [v[0], v[1], v[2], v[0] * v[0] + v[1] * v[1] + v[2] * v[2]]
+            });
+            let minor = |skip: usize| {
+                let r: Vec<[i128; 3]> =
+                    (0..4).filter(|&k| k != skip).map(|k| [rows[k][0], rows[k][1], rows[k][2]]).collect();
+                det3(r[0], r[1], r[2])
+            };
+            let det4: i128 = (0..4).map(|k| if k % 2 == 0 { 1 } else { -1 } * rows[k][3] * minor(k)).sum();
+            let i = (-det4).signum() as f64;
+            assert_eq!(insphere(&f(0), &f(1), &f(2), &f(3), &f(4)), i, "{p:?}");
+            assert_eq!(insphere_exact(&f(0), &f(1), &f(2), &f(3), &f(4)), i, "{p:?}");
+            zeros_i += usize::from(i == 0.0);
+        }
+        assert!(zeros_o > 100 && zeros_i > 100, "{zeros_o} {zeros_i}");
     }
 }

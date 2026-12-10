@@ -13,7 +13,10 @@
 //!   Optimization Algorithms for the Topological Improvement of Tetrahedral
 //!   Meshes", 2002);
 //! * face removal: the two tets on an interior face become three around the
-//!   edge joining their apexes (the 2-3 flip).
+//!   edge joining their apexes (the 2-3 flip);
+//! * max-min smoothing: an inner point moves along the gradient of the
+//!   qualities of its worst tets while the worst of its star improves
+//!   (after Freitag, Jones and Plassmann's non-smooth optimization).
 //!
 //! The quality is the volume-length ratio `6 sqrt(2) V / l_rms^3`, 1 for the
 //! regular tet, scale-free and smooth. Edges and faces on the boundary
@@ -21,8 +24,8 @@
 //! surface mesh stays as it is.
 
 use netgen_gprim::fxhash::FxHashSet as HashSet;
-use netgen_gprim::Point3;
-use netgen_mesh::{Element, ElementIndex, ElementType, Mesh, PointIndex};
+use netgen_gprim::{Point3, Vec3};
+use netgen_mesh::{Element, ElementIndex, ElementType, Mesh, PointIndex, PointType};
 
 use crate::params::MeshingParameters;
 
@@ -55,6 +58,33 @@ fn quality(p: [&Point3; 4]) -> f64 {
     std::f64::consts::SQRT_2 * v / (m * m.sqrt())
 }
 
+/// The volume-length ratio of `p` and its gradient with respect to `p[k]`.
+fn quality_grad(p: [Point3; 4], k: usize) -> (f64, Vec3) {
+    let v1 = p[1] - p[0];
+    let v2 = p[2] - p[0];
+    let v3 = p[3] - p[0];
+    let v = -(v1.cross(&v2) * v3);
+    let d1 = -v2.cross(&v3);
+    let d2 = -v3.cross(&v1);
+    let d3 = -v1.cross(&v2);
+    let dv = [-(d1 + d2 + d3), d1, d2, d3][k];
+    let mut l2 = 0.0;
+    let mut dm = Vec3::new(0.0, 0.0, 0.0);
+    for i in 0..4 {
+        for j in i + 1..4 {
+            l2 += (p[j] - p[i]).length2();
+        }
+        if i != k {
+            dm += (p[k] - p[i]) * (1.0 / 3.0);
+        }
+    }
+    let m = l2 / 6.0;
+    let m15 = m * m.sqrt();
+    let q = std::f64::consts::SQRT_2 * v / m15;
+    let dq = (dv * (1.0 / m15) - dm * (1.5 * v / (m15 * m))) * std::f64::consts::SQRT_2;
+    (q, dq)
+}
+
 /// What [`improve_worst`] did.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WorstStats {
@@ -66,6 +96,8 @@ pub struct WorstStats {
     pub edge_removals: usize,
     /// 2-3 flips applied.
     pub face_removals: usize,
+    /// Points moved by max-min smoothing.
+    pub smoothed: usize,
 }
 
 /// A change: tets to delete and their replacements.
@@ -219,6 +251,7 @@ impl Improver<'_> {
         if !(new_min > old_min && new_min > 0.0) {
             return None;
         }
+        let old_low = ring_tets.iter().filter(|&&ei| self.q4(self.tet(ei)) < TARGET).count();
         let mut new = Vec::with_capacity(2 * (m - 2));
         let mut stack = vec![(0, m - 1)];
         while let Some((i, j)) = stack.pop() {
@@ -229,6 +262,9 @@ impl Improver<'_> {
             new.extend(tets_of(i, k, j));
             stack.push((i, k));
             stack.push((k, j));
+        }
+        if new.iter().filter(|&&t| self.q4(t) < TARGET).count() > old_low {
+            return None;
         }
         Some(Change { old: ring_tets, new, new_min, edge: true })
     }
@@ -264,7 +300,9 @@ impl Improver<'_> {
             return None;
         }
         let new_min = new.iter().map(|&n| self.q4(n)).fold(f64::INFINITY, f64::min);
-        (new_min > old_min && new_min > 0.0).then(|| Change {
+        let old_low = [t, self.tet(other)].iter().filter(|&&u| self.q4(u) < TARGET).count();
+        let new_low = new.iter().filter(|&&n| self.q4(n) < TARGET).count();
+        (new_min > old_min && new_min > 0.0 && new_low <= old_low).then(|| Change {
             old: vec![ei, other],
             new: new.to_vec(),
             new_min,
@@ -293,6 +331,86 @@ impl Improver<'_> {
                 self.p2t[pidx(p)].push(ei);
             }
         }
+    }
+
+    /// Moves inner point `v` to raise the worst quality of its star;
+    /// `false` if it stays.
+    fn smooth(&mut self, v: PointIndex) -> bool {
+        if self.mesh.points()[pidx(v)].typ() != PointType::Inner {
+            return false;
+        }
+        let star = &self.p2t[pidx(v)];
+        if star.is_empty() || star.iter().any(|&ei| self.changeable(ei).is_none()) {
+            return false;
+        }
+        let slots: Vec<([Point3; 4], usize)> = star
+            .iter()
+            .map(|&ei| {
+                let t = self.tet(ei);
+                (t.map(|p| *self.pt(p)), t.iter().position(|&p| p == v).unwrap_or_else(|| unreachable!()))
+            })
+            .collect();
+        // no tet may fall below its old quality or the target, whichever is
+        // lower: raising the worst tet must not ruin its neighbours
+        let floor: Vec<f64> = slots.iter().map(|(p, _)| quality([&p[0], &p[1], &p[2], &p[3]]).min(TARGET)).collect();
+        let star_min = |pos: Point3| {
+            let mut min = f64::INFINITY;
+            for (&(mut p, k), &fl) in slots.iter().zip(&floor) {
+                p[k] = pos;
+                let q = quality([&p[0], &p[1], &p[2], &p[3]]);
+                if q < fl {
+                    return f64::NEG_INFINITY;
+                }
+                min = min.min(q);
+            }
+            min
+        };
+        let mut pos = *self.pt(v);
+        let mut cur = star_min(pos);
+        let reach = slots
+            .iter()
+            .flat_map(|(p, k)| (0..4).filter(move |&j| j != *k).map(move |j| (p[j] - p[*k]).length()))
+            .fold(f64::INFINITY, f64::min);
+        let mut moved = false;
+        for _ in 0..10 {
+            // ascend along the summed unit gradients of the nearly worst tets
+            let mut g = Vec3::new(0.0, 0.0, 0.0);
+            for &(mut p, k) in &slots {
+                p[k] = pos;
+                let (q, dq) = quality_grad(p, k);
+                let len = dq.length();
+                if q <= cur + 1e-3 * cur.abs() && len > 0.0 {
+                    g += dq * (1.0 / len);
+                }
+            }
+            let glen = g.length();
+            if glen == 0.0 {
+                break;
+            }
+            let mut step = 0.25 * reach / glen;
+            let mut improved = false;
+            for _ in 0..12 {
+                let trial = pos + g * step;
+                let q = star_min(trial);
+                if q > cur {
+                    pos = trial;
+                    cur = q;
+                    improved = true;
+                    break;
+                }
+                step *= 0.5;
+            }
+            if !improved {
+                break;
+            }
+            moved = true;
+        }
+        if moved {
+            if let Some(mp) = self.mesh.point_mut(v) {
+                mp.set_point(pos);
+            }
+        }
+        moved
     }
 
     /// The best change that raises the worst quality around tet `ei`.
@@ -356,9 +474,10 @@ pub fn sort_tets_hilbert(mesh: &mut Mesh) {
     *els = sorted;
 }
 
-/// Raises the worst tet qualities by edge removal and 2-3 flips (see the
-/// module documentation). Deleted tets are compressed away.
-pub fn improve_worst(mesh: &mut Mesh, mp: &MeshingParameters) -> WorstStats {
+/// Raises the worst tet qualities by edge removal and 2-3 flips, and with
+/// `smooth` by max-min smoothing (see the module documentation). Deleted
+/// tets are compressed away.
+pub fn improve_worst(mesh: &mut Mesh, mp: &MeshingParameters, smooth: bool) -> WorstStats {
     mesh.build_boundary_edges(false);
     let np = mesh.points().len();
     let mut p2t: Vec<Vec<ElementIndex>> = vec![Vec::new(); np];
@@ -409,6 +528,13 @@ pub fn improve_worst(mesh: &mut Mesh, mp: &MeshingParameters) -> WorstStats {
                 }
                 imp.apply(&ch);
                 changed += 1;
+            } else if smooth {
+                for v in imp.tet(ei) {
+                    if imp.smooth(v) {
+                        stats.smoothed += 1;
+                        changed += 1;
+                    }
+                }
             }
         }
         if changed == 0 {
@@ -437,5 +563,29 @@ mod tests {
         let q2 = quality([&p[1], &p[0], &p[2], &p[3]]);
         assert!((q.abs() - 1.0).abs() < 1e-12, "{q}");
         assert!((q + q2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn quality_gradient_matches_differences() {
+        let p = [
+            Point3::new(0.1, 0.2, 0.0),
+            Point3::new(1.3, -0.1, 0.2),
+            Point3::new(0.4, 1.1, -0.3),
+            Point3::new(0.5, 0.3, 0.9),
+        ];
+        let p = if quality([&p[0], &p[1], &p[2], &p[3]]) < 0.0 { [p[1], p[0], p[2], p[3]] } else { p };
+        for k in 0..4 {
+            let (q, g) = quality_grad(p, k);
+            assert!((q - quality([&p[0], &p[1], &p[2], &p[3]])).abs() < 1e-14);
+            for d in 0..3 {
+                let h = 1e-6;
+                let mut a = p;
+                let mut b = p;
+                a[k][d] += h;
+                b[k][d] -= h;
+                let fd = (quality([&a[0], &a[1], &a[2], &a[3]]) - quality([&b[0], &b[1], &b[2], &b[3]])) / (2.0 * h);
+                assert!((fd - g[d]).abs() < 1e-6, "k {k} d {d}: {fd} vs {}", g[d]);
+            }
+        }
     }
 }
