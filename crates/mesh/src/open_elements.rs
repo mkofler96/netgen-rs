@@ -647,19 +647,29 @@ impl Mesh {
         free_points: Option<&[bool]>,
         domain: i32,
     ) -> Vec<Vec<crate::index::ElementIndex>> {
-        let mut table = vec![Vec::new(); self.points().len()];
-        for (ei, el) in self.volume_elements().iter().enumerate() {
-            if el.is_deleted() || (domain != 0 && el.index().nr1() != domain) {
-                continue;
-            }
+        let wanted = |el: &crate::element::Element| !el.is_deleted() && (domain == 0 || el.index().nr1() == domain);
+        let free = |pi: PointIndex| free_points.is_none_or(|f| f[pidx(pi)]);
+        // count first, so every row is allocated once
+        let mut count = vec![0usize; self.points().len()];
+        for el in self.volume_elements().iter().filter(|el| wanted(el)) {
             for &pi in el.pnums() {
-                if free_points.is_none_or(|f| f[pidx(pi)]) {
-                    table[pidx(pi)].push(crate::index::ElementIndex::from_usize(ei));
+                if free(pi) {
+                    count[pidx(pi)] += 1;
                 }
             }
         }
-        for row in &mut table {
-            row.sort();
+        let mut table: Vec<Vec<crate::index::ElementIndex>> = count.into_iter().map(Vec::with_capacity).collect();
+        // elements go in by increasing number, so every row comes out sorted
+        // (upstream sorts each row)
+        for (ei, el) in self.volume_elements().iter().enumerate() {
+            if !wanted(el) {
+                continue;
+            }
+            for &pi in el.pnums() {
+                if free(pi) {
+                    table[pidx(pi)].push(crate::index::ElementIndex::from_usize(ei));
+                }
+            }
         }
         table
     }

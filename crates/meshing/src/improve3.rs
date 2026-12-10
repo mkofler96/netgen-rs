@@ -179,6 +179,77 @@ fn sort_candidates<T: Ord>(c: &mut [(f64, T)]) {
 /// The edges of the free elements, each once: per point (in point order)
 /// the sorted edges starting there (`BuildEdgeList` with `AppendEdges`).
 /// Fixed elements contribute nothing; non-tets contribute the edges of their
+/// The points of face `face` of a tet as `SwapImprove2` numbers them: the
+/// three face points, then the opposite one.
+fn swap2_face(el: &Element, face: usize) -> [PointIndex; 4] {
+    match face {
+        0 => [el[0], el[1], el[2], el[3]],
+        1 => [el[0], el[3], el[1], el[2]],
+        2 => [el[0], el[2], el[3], el[1]],
+        _ => [el[1], el[3], el[2], el[0]],
+    }
+}
+
+/// No other tet has the face.
+const NO_PARTNER: u32 = u32::MAX;
+/// More than one other tet has the face.
+const MANY_PARTNERS: u32 = u32::MAX - 1;
+
+/// For every face of every tet in `elementsonnode` (entry `4 * element +
+/// face`, faces as in [`swap2_face`]), the one other tet there with the same
+/// three points, or [`NO_PARTNER`] / [`MANY_PARTNERS`]. One pass with a local
+/// sort per point (each face is found at its smallest point), instead of
+/// scanning all tets at a point for every face. `None` if some tet repeats a
+/// point: then "the same three points" isn't what `SwapImprove2` tests.
+fn face_partners(mesh: &Mesh, elementsonnode: &[Vec<ElementIndex>]) -> Option<Vec<u32>> {
+    let els = mesh.volume_elements();
+    if els.len() >= (MANY_PARTNERS / 4) as usize {
+        return None;
+    }
+    let mut partners = vec![NO_PARTNER; 4 * els.len()];
+    let mut local: Vec<([PointIndex; 2], u32)> = Vec::new();
+    for (p, row) in elementsonnode.iter().enumerate() {
+        let pi = PointIndex::from_usize(p);
+        local.clear();
+        for &ei in row {
+            let el = &els[eidx(ei)];
+            if el.typ() != ElementType::Tet {
+                continue;
+            }
+            if (0..4).any(|i| (0..i).any(|j| el[i] == el[j])) {
+                return None;
+            }
+            for face in 0..4 {
+                let [a, b, c, _] = swap2_face(el, face);
+                let mut f = [a, b, c];
+                f.sort_unstable();
+                if f[0] == pi {
+                    local.push(([f[1], f[2]], (4 * eidx(ei) + face) as u32));
+                }
+            }
+        }
+        local.sort_unstable();
+        let mut i = 0;
+        while i < local.len() {
+            let k = i + local[i..].iter().take_while(|e| e.0 == local[i].0).count();
+            match k - i {
+                1 => {}
+                2 => {
+                    partners[local[i].1 as usize] = local[i + 1].1 / 4;
+                    partners[local[i + 1].1 as usize] = local[i].1 / 4;
+                }
+                _ => {
+                    for e in &local[i..k] {
+                        partners[e.1 as usize] = MANY_PARTNERS;
+                    }
+                }
+            }
+            i = k;
+        }
+    }
+    Some(partners)
+}
+
 /// first four points, like upstream.
 pub fn build_edge_list(mesh: &Mesh, elementsonnode: &[Vec<ElementIndex>]) -> Vec<(PointIndex, PointIndex)> {
     let mut edges = Vec::new();
@@ -201,7 +272,9 @@ pub fn build_edge_list(mesh: &Mesh, elementsonnode: &[Vec<ElementIndex>]) -> Vec
                 }
             }
         }
-        local.sort();
+        // all pairs start with `pi`, and equal pairs are merged, so the
+        // unstable sort gives upstream's order
+        local.sort_unstable_by_key(|&(_, b)| b);
         local.dedup();
         edges.extend_from_slice(&local);
     }
@@ -267,12 +340,23 @@ pub struct MeshOptimize3d<'a> {
     min_badness: f64,
     /// element badness during a pass; NaN = not computed
     badness: Vec<f32>,
+    /// reused by `combine_improve_edge`, which runs for every edge
+    combine_bufs: CombineBufs,
+}
+
+/// The lists `combine_improve_edge` builds for one edge, kept between calls
+/// so they are allocated once.
+#[derive(Default)]
+struct CombineBufs {
+    one: Vec<ElementIndex>,
+    both: Vec<ElementIndex>,
+    bad: Vec<f64>,
 }
 
 impl<'a> MeshOptimize3d<'a> {
     /// An optimizer for `mesh` (`MeshOptimize3d(mesh, mp, goal)`).
     pub fn new(mesh: &'a mut Mesh, mp: &'a MeshingParameters, goal: OptimizeGoal) -> Self {
-        Self { mesh, mp, goal, min_badness: 0.0, badness: Vec::new() }
+        Self { mesh, mp, goal, min_badness: 0.0, badness: Vec::new(), combine_bufs: CombineBufs::default() }
     }
 
     /// The mesh.
@@ -849,6 +933,21 @@ impl<'a> MeshOptimize3d<'a> {
         is_point_removed: &mut [bool],
         check_only: bool,
     ) -> f64 {
+        let mut bufs = std::mem::take(&mut self.combine_bufs);
+        let d = self.combine_improve_edge_with(&mut bufs, elements_of_point, pi0, pi1, is_point_removed, check_only);
+        self.combine_bufs = bufs;
+        d
+    }
+
+    fn combine_improve_edge_with(
+        &mut self,
+        bufs: &mut CombineBufs,
+        elements_of_point: &[Vec<ElementIndex>],
+        pi0: PointIndex,
+        pi1: PointIndex,
+        is_point_removed: &mut [bool],
+        check_only: bool,
+    ) -> f64 {
         let (mut pi0, mut pi1) = (pi0, pi1);
         if pi1 < pi0 {
             std::mem::swap(&mut pi0, &mut pi1);
@@ -862,27 +961,42 @@ impl<'a> MeshOptimize3d<'a> {
             return 0.0;
         }
 
-        let mut has_one_point: Vec<ElementIndex> = Vec::new();
-        let mut has_both_points: Vec<ElementIndex> = Vec::new();
+        let CombineBufs { one: has_one_point, both: has_both_points, bad: one_point_badness } = bufs;
+        has_one_point.clear();
+        has_both_points.clear();
+        one_point_badness.clear();
+        // Upstream skips tets already in the lists with a linear search. The
+        // rows are sorted, so a tet repeats only right after itself; and every
+        // tet in the row of a point not yet removed still has that point (a
+        // collapse only replaces the removed one), so a tet from `pi1`'s row
+        // without `pi0` is never in `pi0`'s row.
+        let mut prev = None;
         for &ei in &elements_of_point[pidx(pi0)] {
             let elem = &self.mesh.volume_elements()[eidx(ei)];
             if elem.is_deleted() || elem.typ() != ElementType::Tet {
                 return 0.0;
             }
+            if prev == Some(ei) {
+                continue;
+            }
+            prev = Some(ei);
             if elem.pnums()[..4].contains(&pi1) {
-                if !has_both_points.contains(&ei) {
-                    has_both_points.push(ei);
-                }
-            } else if !has_one_point.contains(&ei) {
+                has_both_points.push(ei);
+            } else {
                 has_one_point.push(ei);
             }
         }
+        let mut prev = None;
         for &ei in &elements_of_point[pidx(pi1)] {
             let elem = &self.mesh.volume_elements()[eidx(ei)];
             if elem.is_deleted() || elem.typ() != ElementType::Tet {
                 return 0.0;
             }
-            if !elem.pnums()[..4].contains(&pi0) && !has_one_point.contains(&ei) {
+            if prev == Some(ei) {
+                continue;
+            }
+            prev = Some(ei);
+            if !elem.pnums()[..4].contains(&pi0) {
                 has_one_point.push(ei);
             }
         }
@@ -898,7 +1012,7 @@ impl<'a> MeshOptimize3d<'a> {
         if self.goal == OptimizeGoal::Conform && p0.typ() <= PointType::Edge {
             let mut edges_before = BTreeSet::new();
             let mut edges_after = BTreeSet::new();
-            for &ei in &has_one_point {
+            for &ei in has_one_point.iter() {
                 let el = self.mesh.volume_elements()[eidx(ei)];
                 for e in TETEDGES {
                     let (e0, e1) = (el[e[0]], el[e[1]]);
@@ -927,9 +1041,8 @@ impl<'a> MeshOptimize3d<'a> {
             pnew = MeshPoint::new(center2(p0.point(), p1.point()), 1, PointType::Inner);
         }
 
-        let mut one_point_badness = Vec::with_capacity(has_one_point.len());
         let mut badness_new = 0.0;
-        for &ei in &has_one_point {
+        for &ei in has_one_point.iter() {
             let elem = &self.mesh.volume_elements()[eidx(ei)];
             let badness = calc_bad_replace_points(self.mesh.points(), self.mp, elem, 0.0, pi0, pi1, pnew.point());
             badness_new += badness;
@@ -937,7 +1050,7 @@ impl<'a> MeshOptimize3d<'a> {
         }
 
         if p0.typ() != PointType::Inner {
-            for &ei in &has_one_point {
+            for &ei in has_one_point.iter() {
                 let mut elem = self.mesh.volume_elements()[eidx(ei)];
                 for l in 0..4 {
                     if elem[l] == pi1 {
@@ -975,7 +1088,7 @@ impl<'a> MeshOptimize3d<'a> {
             for i in 0..has_one_point.len() {
                 self.set_badness(has_one_point[i], one_point_badness[i] as f32);
             }
-            for &ei in &has_both_points {
+            for &ei in has_both_points.iter() {
                 let el = self.mesh.volume_element_mut(ei).unwrap_or_else(|| unreachable!());
                 el.touch();
                 el.delete();
@@ -1209,6 +1322,7 @@ impl<'a> MeshOptimize3d<'a> {
         face: usize,
         elementsonnode: &[Vec<ElementIndex>],
         belementsonnode: &[Vec<usize>],
+        partners: Option<&[u32]>,
         conform_segments: bool,
         check_only: bool,
     ) -> f64 {
@@ -1218,12 +1332,7 @@ impl<'a> MeshOptimize3d<'a> {
             return 0.0;
         }
         let mattyp = elem.index().nr1();
-        let (pi1, pi2, pi3, pi4) = match face {
-            0 => (elem[0], elem[1], elem[2], elem[3]),
-            1 => (elem[0], elem[3], elem[1], elem[2]),
-            2 => (elem[0], elem[2], elem[3], elem[1]),
-            _ => (elem[1], elem[3], elem[2], elem[0]),
-        };
+        let [pi1, pi2, pi3, pi4] = swap2_face(&elem, face);
 
         if !conform_segments {
             for &sei in &belementsonnode[pidx(pi1)] {
@@ -1234,10 +1343,14 @@ impl<'a> MeshOptimize3d<'a> {
             }
         }
 
-        for pi in [pi1, pi2, pi3, pi4] {
-            for &ei in &elementsonnode[pidx(pi)] {
-                if self.mesh.volume_elements()[eidx(ei)].is_deleted() {
-                    return 0.0;
+        // `elementsonnode` holds no deleted tets and the check pass deletes
+        // none, so only the apply pass can find one here
+        if !check_only {
+            for pi in [pi1, pi2, pi3, pi4] {
+                for &ei in &elementsonnode[pidx(pi)] {
+                    if self.mesh.volume_elements()[eidx(ei)].is_deleted() {
+                        return 0.0;
+                    }
                 }
             }
         }
@@ -1247,18 +1360,28 @@ impl<'a> MeshOptimize3d<'a> {
             el.set_index(VolumeRegionIndex::from_nr1(mattyp));
             el
         };
-        let row = &elementsonnode[pidx(pi1)];
+        // upstream scans every tet at `pi1` for the first one on the face;
+        // `partners` names it directly unless there is none or several
+        let one;
+        let row: &[ElementIndex] = match partners.map(|p| p[4 * eidx(eli1) + face]) {
+            Some(NO_PARTNER) => &[],
+            Some(MANY_PARTNERS) | None => &elementsonnode[pidx(pi1)],
+            Some(e) => {
+                one = [ElementIndex::from_usize(e as usize)];
+                &one
+            }
+        };
         for &eli2 in row {
             if eli1 == eli2 {
                 continue;
             }
-            let elem2 = self.mesh.volume_elements()[eidx(eli2)];
+            let elem2 = &self.mesh.volume_elements()[eidx(eli2)];
             if elem2.typ() != ElementType::Tet {
                 continue;
             }
-            if !self.needs_optimization(&[eli1, eli2]) {
-                continue;
-            }
+            // upstream asks `NeedsOptimization` first; it only fills caches
+            // whose values don't depend on when they are filled, so the
+            // cheaper test goes first
             let mut comnodes = 0;
             let mut pi5 = PointIndex::INVALID;
             for l in 0..4 {
@@ -1269,6 +1392,9 @@ impl<'a> MeshOptimize3d<'a> {
                 }
             }
             if comnodes != 3 {
+                continue;
+            }
+            if !self.needs_optimization(&[eli1, eli2]) {
                 continue;
             }
             // float + float, like upstream
@@ -1320,6 +1446,8 @@ impl<'a> MeshOptimize3d<'a> {
         self.mesh.build_boundary_edges(false);
         let np = self.mesh.points().len();
         let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        let partners = face_partners(self.mesh, &elementsonnode);
+        let partners = partners.as_deref();
         let mut belementsonnode: Vec<Vec<usize>> = vec![Vec::new(); np];
         for (sei, sel) in self.mesh.surface_elements().iter().enumerate() {
             for j in 0..3 {
@@ -1344,7 +1472,15 @@ impl<'a> MeshOptimize3d<'a> {
                 continue;
             }
             for j in 0..4 {
-                let d = self.swap_improve2_face(eli1, j, &elementsonnode, &belementsonnode, conform_segments, true);
+                let d = self.swap_improve2_face(
+                    eli1,
+                    j,
+                    &elementsonnode,
+                    &belementsonnode,
+                    partners,
+                    conform_segments,
+                    true,
+                );
                 if d < 0.0 {
                     candidates.push((d, (eli1, j)));
                 }
@@ -1355,7 +1491,7 @@ impl<'a> MeshOptimize3d<'a> {
             if self.mesh.volume_elements()[eidx(eli)].is_deleted() {
                 continue;
             }
-            self.swap_improve2_face(eli, j, &elementsonnode, &belementsonnode, conform_segments, false);
+            self.swap_improve2_face(eli, j, &elementsonnode, &belementsonnode, partners, conform_segments, false);
         }
         self.compress_mesh();
     }

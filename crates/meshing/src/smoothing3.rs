@@ -161,24 +161,39 @@ struct PointFunction<'a> {
     mp: &'a MeshingParameters,
     actpind: PointIndex,
     h: f64,
+    /// The tets around the point, in `elementsonpoint` order: their points,
+    /// and which of them are the point itself. Gathered once, since only the
+    /// point moves while it is optimized.
+    star: Vec<([Point3; 4], [bool; 4])>,
 }
 
-impl PointFunction<'_> {
-    fn el_points(&self, ei: ElementIndex, pp: &Point3) -> [Point3; 4] {
-        let el = &self.mesh.volume_elements()[ei.idx().expect("invalid element")];
-        std::array::from_fn(|k| {
-            if el[k] == self.actpind {
-                *pp
-            } else {
-                *self.mesh.points()[el[k].idx().expect("invalid point")].point()
-            }
-        })
+impl<'a> PointFunction<'a> {
+    fn new(
+        mesh: &'a Mesh,
+        elementsonpoint: &'a [Vec<ElementIndex>],
+        mp: &'a MeshingParameters,
+        actpind: PointIndex,
+        h: f64,
+    ) -> Self {
+        let star = elementsonpoint[actpind.idx().expect("invalid point")]
+            .iter()
+            .map(|&ei| {
+                let el = &mesh.volume_elements()[ei.idx().expect("invalid element")];
+                let pts = std::array::from_fn(|k| *mesh.points()[el[k].idx().expect("invalid point")].point());
+                (pts, std::array::from_fn(|k| el[k] == actpind))
+            })
+            .collect();
+        Self { mesh, elementsonpoint, mp, actpind, h, star }
+    }
+
+    fn el_points(pts: &[Point3; 4], mine: &[bool; 4], pp: &Point3) -> [Point3; 4] {
+        std::array::from_fn(|k| if mine[k] { *pp } else { pts[k] })
     }
 
     fn value(&self, pp: &Point3) -> f64 {
         let mut badness = 0.0;
-        for &ei in &self.elementsonpoint[self.actpind.idx().expect("invalid point")] {
-            let p = self.el_points(ei, pp);
+        for (pts, mine) in &self.star {
+            let p = Self::el_points(pts, mine, pp);
             badness += calc_tet_badness(&p[0], &p[1], &p[2], &p[3], -1.0, self.mp);
         }
         badness
@@ -187,11 +202,10 @@ impl PointFunction<'_> {
     fn value_grad(&self, pp: &Point3, grad: &mut Vec3) -> f64 {
         let mut f = 0.0;
         let mut vgrad = Vec3::splat(0.0);
-        for &ei in &self.elementsonpoint[self.actpind.idx().expect("invalid point")] {
-            let el = &self.mesh.volume_elements()[ei.idx().expect("invalid element")];
-            let p = self.el_points(ei, pp);
+        for (pts, mine) in &self.star {
+            let p = Self::el_points(pts, mine, pp);
             for k in 0..4 {
-                if el[k] == self.actpind {
+                if mine[k] {
                     let mut vgradi = Vec3::splat(0.0);
                     f += calc_tet_badness_grad(&p[0], &p[1], &p[2], &p[3], -1.0, k + 1, &mut vgradi, self.mp);
                     vgrad += vgradi;
@@ -348,7 +362,7 @@ fn smooth_point(
 ) -> Point3 {
     let par = OptiParameters { typx: lh, ..*par };
     let start = *mesh.points()[pi.idx().expect("invalid point")].point();
-    let pf = PointFunction { mesh, elementsonpoint, mp, actpind: pi, h: lh };
+    let pf = PointFunction::new(mesh, elementsonpoint, mp, pi, lh);
     let (pok, sp1) = {
         let freeminf = Opti3FreeMinFunction { pf: &pf, sp1: start };
         if freeminf.func(&[0.0; 3]) < 1e10 {
