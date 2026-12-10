@@ -119,6 +119,19 @@ pub struct Locals {
     pub lindex: Vec<usize>,
 }
 
+impl Locals {
+    /// Empties all lists (keeping their storage), as `Locals::default()`.
+    pub fn clear(&mut self) {
+        self.points.clear();
+        self.lines.clear();
+        self.pindex.clear();
+        self.lindex.clear();
+        for g in &mut self.geominfo {
+            g.0.clear();
+        }
+    }
+}
+
 /// The 2D advancing front (`AdFront2`).
 #[derive(Debug)]
 pub struct AdFront2 {
@@ -130,6 +143,8 @@ pub struct AdFront2 {
     dellinel: Vec<usize>,
     nfl: i32,
     invpindex: Vec<i32>,
+    /// reused by [`AdFront2::get_locals`]
+    near_scratch: (Vec<usize>, Vec<Front2PointIndex>, Vec<[Front2PointIndex; 2]>),
     minval: i32,
     starti: usize,
 }
@@ -151,6 +166,7 @@ impl AdFront2 {
             dellinel: Vec::new(),
             nfl: 0,
             invpindex: Vec::new(),
+            near_scratch: (Vec::new(), Vec::new(), Vec::new()),
             minval: 0,
             starti: 0,
         }
@@ -311,12 +327,14 @@ impl AdFront2 {
     pub fn get_locals(&mut self, baselineindex: usize, xh: f64, loc: &mut Locals) -> i32 {
         let pstind = self.lines[baselineindex].l[0];
         let p0 = self.points[fpi(pstind)].p;
-        let mut frontlines: Vec<[Front2PointIndex; 2]> = vec![self.lines[baselineindex].l];
+        let (mut nearlines, mut nearpoints, mut frontlines) = std::mem::take(&mut self.near_scratch);
+        frontlines.clear();
+        frontlines.push(self.lines[baselineindex].l);
         loc.lindex.push(baselineindex);
 
         let d = Vec3::new(xh, xh, xh);
-        let nearlines = self.linesearchtree.get_intersecting(&(p0 - d), &(p0 + d));
-        let nearpoints = self.cpointsearchtree.get_intersecting(&(p0 - d), &(p0 + d));
+        self.linesearchtree.get_intersecting_into(&(p0 - d), &(p0 + d), &mut nearlines);
+        self.cpointsearchtree.get_intersecting_into(&(p0 - d), &(p0 + d), &mut nearpoints);
         for &i in &nearlines {
             if self.lines[i].valid() && i != baselineindex {
                 frontlines.push(self.lines[i].l);
@@ -357,7 +375,11 @@ impl AdFront2 {
             }
         }
 
-        loc.geominfo = vec![MultiPointGeomInfo::default(); loc.points.len()];
+        // all empty, reusing the entries' storage
+        for g in &mut loc.geominfo {
+            g.0.clear();
+        }
+        loc.geominfo.resize(loc.points.len(), MultiPointGeomInfo::default());
         for i in 0..loc.lines.len() {
             for j in 0..2 {
                 let lpi = loc.lines[i][j].idx().unwrap_or_else(|| unreachable!());
@@ -372,6 +394,7 @@ impl AdFront2 {
                 }
             }
         }
+        self.near_scratch = (nearlines, nearpoints, frontlines);
         self.lines[baselineindex].lineclass
     }
 

@@ -736,6 +736,7 @@ impl<'g> Meshing2<'g> {
         let mut locelements: Vec<LocalElement> = Vec::new();
         let mut dellines: Vec<i32> = Vec::new();
         let mut upgeominfo: Vec<PointGeomInfo> = Vec::new();
+        let mut loc = Locals::default();
         // the area meshed in this run (upstream starts from the mesh's
         // surface area and compares the difference)
         let mut meshedarea = 0.0;
@@ -759,7 +760,7 @@ impl<'g> Meshing2<'g> {
                 }
                 return Meshing2Result::GiveUp;
             }
-            let mut loc = Locals::default();
+            loc.clear();
             dellines.clear();
             locelements.clear();
             upgeominfo.clear();

@@ -226,6 +226,13 @@ pub trait GeometryFace {
     /// their end points (`GetBoundary`); the face lies on the left with
     /// respect to its normal.
     fn boundary(&self, mesh: &Mesh) -> Vec<Segment>;
+    /// [`GeometryFace::boundary`], with the mesh's segments on edge number
+    /// `e` (in mesh order) from `segments_of_edge(e)` instead of a scan of
+    /// all segments.
+    fn boundary_with(&self, mesh: &Mesh, segments_of_edge: &dyn Fn(i32) -> Vec<Segment>) -> Vec<Segment> {
+        let _ = segments_of_edge;
+        self.boundary(mesh)
+    }
     /// Projects `p` onto the face (`Project`).
     fn project(&self, p: &mut Point3) -> PointGeomInfo;
     /// Projects `p` starting from the parameters in `gi` (`ProjectPointGI`).
@@ -572,6 +579,55 @@ impl Line {
     }
 }
 
+/// The mesh's segments by edge number and by point, for the faces of one
+/// surface meshing run: each face scanning all segments costs quadratic
+/// time. Rebuilt when the segments may have changed their numbers or
+/// points (a different count, or [`SegmentTables::invalidate`] after
+/// `compress`).
+#[derive(Default)]
+pub struct SegmentTables {
+    built: bool,
+    nseg: usize,
+    by_edge: HashMap<i32, Vec<usize>>,
+    by_point: Vec<Vec<usize>>,
+}
+
+impl SegmentTables {
+    /// Builds the tables again if they may be stale.
+    pub fn refresh(&mut self, mesh: &Mesh) {
+        if self.built && self.nseg == mesh.segments().len() {
+            return;
+        }
+        self.by_edge.clear();
+        self.by_point.clear();
+        self.by_point.resize(mesh.points().len(), Vec::new());
+        for (i, s) in mesh.segments().iter().enumerate() {
+            if let Some(ed) = mesh.edge_descriptor(s.index()) {
+                self.by_edge.entry(ed.edgenr()).or_default().push(i);
+            }
+            for j in 0..2 {
+                if let Some(row) = s[j].idx().and_then(|p| self.by_point.get_mut(p)) {
+                    row.push(i);
+                }
+            }
+        }
+        self.nseg = mesh.segments().len();
+        self.built = true;
+    }
+    /// Marks the tables stale (after the points were renumbered).
+    pub fn invalidate(&mut self) {
+        self.built = false;
+    }
+    /// The segments on edge number `e`, in mesh order.
+    fn of_edge(&self, mesh: &Mesh, e: i32) -> Vec<Segment> {
+        self.by_edge.get(&e).map_or_else(Vec::new, |row| row.iter().map(|&i| mesh.segments()[i]).collect())
+    }
+    /// The numbers of the segments at point `p`.
+    fn at_point(&self, p: usize) -> &[usize] {
+        self.by_point.get(p).map_or(&[], Vec::as_slice)
+    }
+}
+
 impl NetgenGeometry {
     /// Face `surfind` (1-based), if it exists.
     fn face(&self, surfind: i32) -> Option<&dyn GeometryFace> {
@@ -870,14 +926,22 @@ impl NetgenGeometry {
 
     /// Meshes face `k` (0-based) from its boundary (`MeshFace`); returns
     /// whether that failed.
-    pub fn mesh_face(&self, mesh: &mut Mesh, mp: &MeshingParameters, k: usize, glob2loc: &mut [i32]) -> bool {
+    pub fn mesh_face(
+        &self,
+        mesh: &mut Mesh,
+        mp: &MeshingParameters,
+        k: usize,
+        glob2loc: &mut [i32],
+        segtab: &mut SegmentTables,
+    ) -> bool {
         let face = self.faces[k].as_ref();
         let mut bb = face.bounding_box();
         bb.increase(bb.diam() / 10.0);
         let mut meshing = Meshing2::new(self, mp, &Box3d::from_points(bb.pmin(), bb.pmax()));
         glob2loc.fill(0);
         let mut cntp = 0;
-        let segments = face.boundary(mesh);
+        segtab.refresh(mesh);
+        let segments = face.boundary_with(mesh, &|e| segtab.of_edge(mesh, e));
         for seg in &segments {
             for j in 0..2 {
                 let pi = seg[j];
@@ -931,6 +995,7 @@ impl NetgenGeometry {
         glob2loc: &mut [i32],
         projecttype: ProjectType,
         delete_on_failure: bool,
+        segtab: &mut SegmentTables,
     ) -> bool {
         let face = self.faces[k].as_ref();
         let surf = face.parametric().expect("OCC face meshing needs a parametric face");
@@ -938,7 +1003,8 @@ impl NetgenGeometry {
         let bb = &self.bounding_box;
         let chart = SurfaceChart::new(surf, projecttype);
         let mut meshing = Meshing2::with_chart(Box::new(chart), mp, &Box3d::from_points(bb.pmin(), bb.pmax()));
-        let segments = face.boundary(mesh);
+        segtab.refresh(mesh);
+        let segments = face.boundary_with(mesh, &|e| segtab.of_edge(mesh, e));
         let k1 = k as i32 + 1;
         let segment_gi =
             |seg: &Segment, j: usize| PointGeomInfo { trignum: k1, u: seg.geominfo(j).u, v: seg.geominfo(j).v };
@@ -1117,13 +1183,14 @@ impl NetgenGeometry {
                     .delete();
             }
             mesh.compress();
+            segtab.invalidate();
         }
         for sei in oldnf..mesh.surface_elements().len() {
             let el = mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).unwrap_or_else(|| unreachable!());
             el.set_index(FaceRegionIndex::from_nr1(k1));
         }
         if !meshing_failed {
-            self.split_bent_edges(mesh, mp, noldsurfel);
+            self.split_bent_edges(mesh, mp, noldsurfel, segtab);
         }
         // upstream's FindIllegalTrigs here, after every face, rebuilds a
         // table only surface optimization reads: mesh_surface builds it
@@ -1135,7 +1202,7 @@ impl NetgenGeometry {
     /// normals turn by more than the bent edge angle at their midpoint on
     /// the surface, unless the new triangles would overlap the mesh
     /// (`SplitBentEdges`).
-    pub fn split_bent_edges(&self, mesh: &mut Mesh, mp: &MeshingParameters, first: usize) {
+    pub fn split_bent_edges(&self, mesh: &mut Mesh, mp: &MeshingParameters, first: usize, segtab: &mut SegmentTables) {
         use std::collections::{BTreeMap, BTreeSet};
         let maxturn = self.bent_edge_angle(mp);
         if maxturn <= 0.0 || self.faces.is_empty() {
@@ -1166,18 +1233,27 @@ impl NetgenGeometry {
         // the segments between points of these elements: the only ones an
         // element edge can be (all segments, per face, cost quadratic time)
         let mut on_face = vec![false; mesh.points().len()];
+        let mut face_points = Vec::new();
         for el in &mesh.surface_elements()[first.min(mesh.surface_elements().len())..] {
             for &pi in el.pnums() {
                 if let Some(i) = pi.idx() {
-                    on_face[i] = true;
+                    if !on_face[i] {
+                        on_face[i] = true;
+                        face_points.push(i);
+                    }
                 }
             }
         }
         let on = |pi: PointIndex| pi.idx().is_some_and(|i| on_face.get(i).copied().unwrap_or(false));
+        // a set: the segments at the face's points are all candidates
         let mut segedges: BTreeSet<(PointIndex, PointIndex)> = BTreeSet::new();
-        for seg in mesh.segments() {
-            if on(seg[0]) && on(seg[1]) {
-                segedges.insert(if seg[0] < seg[1] { (seg[0], seg[1]) } else { (seg[1], seg[0]) });
+        segtab.refresh(mesh);
+        for &i in &face_points {
+            for &si in segtab.at_point(i) {
+                let seg = &mesh.segments()[si];
+                if on(seg[0]) && on(seg[1]) {
+                    segedges.insert(if seg[0] < seg[1] { (seg[0], seg[1]) } else { (seg[1], seg[0]) });
+                }
             }
         }
         let pt = |m: &Mesh, pi: PointIndex| *m.points()[pi.idx().expect("invalid point")].point();
@@ -1398,6 +1474,7 @@ impl NetgenGeometry {
 
         let mut n_failed_faces = 0;
         let mut glob2loc = vec![0i32; mesh.points().len()];
+        let mut segtab = SegmentTables::default();
         for k in 0..self.faces.len() {
             if self.identifications.faces.primary(k) != k {
                 continue;
@@ -1419,17 +1496,19 @@ impl NetgenGeometry {
             let mut debug_fallback = false;
             let failed = match (self.face_meshing, self.faces[k].parametric()) {
                 (FaceMeshing::Occ, Some(_)) => {
-                    let mut failed = self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::ParameterSpace, true);
+                    let mut failed =
+                        self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::ParameterSpace, true, &mut segtab);
                     if failed {
                         debug_fallback = true;
                         if glob2loc.len() < mesh.points().len() {
                             glob2loc.resize(mesh.points().len(), 0);
                         }
-                        failed = self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::PlaneSpace, false);
+                        failed =
+                            self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::PlaneSpace, false, &mut segtab);
                     }
                     failed
                 }
-                _ => self.mesh_face(mesh, mp, k, &mut glob2loc),
+                _ => self.mesh_face(mesh, mp, k, &mut glob2loc, &mut segtab),
             };
             if let Some(t0) = debug_t0 {
                 eprintln!(

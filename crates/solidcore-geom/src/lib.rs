@@ -454,7 +454,6 @@ impl GeometryFace for ScFace {
     /// The mesh segments of the face's edge uses in loop order, with the
     /// parameters of their end points from the use's pcurve.
     fn boundary(&self, mesh: &Mesh) -> Vec<Segment> {
-        let mut segs = Vec::new();
         // the segments on each of the face's edges, in mesh order, in one pass
         let mut on_edge: std::collections::HashMap<i32, Vec<Segment>> =
             self.edges.iter().map(|&e| (e as i32 + 1, Vec::new())).collect();
@@ -465,8 +464,14 @@ impl GeometryFace for ScFace {
                 }
             }
         }
+        self.boundary_with(mesh, &|e| on_edge.get(&e).cloned().unwrap_or_default())
+    }
+    fn boundary_with(&self, mesh: &Mesh, segments_of_edge: &dyn Fn(i32) -> Vec<Segment>) -> Vec<Segment> {
+        let mut segs = Vec::new();
         for u in &self.uses {
-            let mut es: Vec<Segment> = on_edge.get(&(u.edge as i32 + 1)).cloned().unwrap_or_default();
+            // only the face's own edges have segments here
+            let mut es: Vec<Segment> =
+                if self.edges.contains(&u.edge) { segments_of_edge(u.edge as i32 + 1) } else { Vec::new() };
             let (t0, t1) = u.params;
             for s in &mut es {
                 for j in 0..2 {

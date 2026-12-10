@@ -106,7 +106,16 @@ fn solve_ldlt(l: &[f64], d: &[f64], g: &[f64], p: &mut [f64]) {
 /// result would not be positive definite.
 fn ldlt_update(l: &mut [f64], d: &mut [f64], a: f64, u: &[f64]) -> bool {
     let n = d.len();
-    let mut v = u.to_vec();
+    // a copy of u, on the stack for small n
+    let mut small = [0.0; 8];
+    let mut large = Vec::new();
+    let v: &mut [f64] = if n <= small.len() {
+        small[..n].copy_from_slice(u);
+        &mut small[..n]
+    } else {
+        large.extend_from_slice(u);
+        &mut large
+    };
     let mut told = 1.0;
     for j in 1..=n {
         let t = told + a * (v[j - 1] * v[j - 1]) / d[j - 1];
@@ -243,17 +252,28 @@ fn lines(
 #[allow(unused_assignments)]
 pub fn bfgs(x: &mut [f64], fun: &impl MinFunction, par: &OptiParameters, eps: f64) -> f64 {
     let n = x.len();
-    let mut d = vec![0.0; n];
-    let mut g = vec![0.0; n];
-    let mut p = vec![0.0; n];
-    let mut bs = vec![0.0; n];
-    let mut xneu = vec![0.0; n];
-    let mut y = vec![0.0; n];
-    let mut s = vec![0.0; n];
-    let mut l = vec![0.0; n * n];
+    // the work arrays in one buffer, on the stack for small n
+    let need = 9 * n + n * n;
+    let mut small = [0.0; 9 * 4 + 4 * 4];
+    let mut large = Vec::new();
+    let buf: &mut [f64] = if need <= small.len() {
+        &mut small[..need]
+    } else {
+        large.resize(need, 0.0);
+        &mut large
+    };
+    let (d, buf) = buf.split_at_mut(n);
+    let (g, buf) = buf.split_at_mut(n);
+    let (p, buf) = buf.split_at_mut(n);
+    let (bs, buf) = buf.split_at_mut(n);
+    let (xneu, buf) = buf.split_at_mut(n);
+    let (y, buf) = buf.split_at_mut(n);
+    let (s, buf) = buf.split_at_mut(n);
+    let (typx, buf) = buf.split_at_mut(n);
+    let (x0, l) = buf.split_at_mut(n);
     let (mu1, sigma, xi1, xi2) = (0.1, 0.1, 1.0, 10.0);
     let (tau, tau1, tau2) = (0.1, 0.1, 0.6);
-    let typx = vec![par.typx; n];
+    typx.fill(par.typx);
     let typf = par.typf;
     let fmin = -1e5;
     let tauf = 0.1;
@@ -262,9 +282,9 @@ pub fn bfgs(x: &mut [f64], fun: &impl MinFunction, par: &OptiParameters, eps: f6
     for i in 0..n {
         l[i * n + i] = 1.0;
     }
-    let mut f = fun.func_grad(x, &mut g);
+    let mut f = fun.func_grad(x, g);
     let f0 = f;
-    let x0 = x.to_vec();
+    x0.copy_from_slice(x);
     let mut it: i64 = 0;
     loop {
         if it % (5 * n as i64) == 0 {
@@ -282,31 +302,14 @@ pub fn bfgs(x: &mut [f64], fun: &impl MinFunction, par: &OptiParameters, eps: f6
             ifail = 2;
             break;
         }
-        solve_ldlt(&l, &d, &g, &mut p);
-        for v in &mut p {
+        solve_ldlt(l, d, g, p);
+        for v in p.iter_mut() {
             *v *= -1.0;
         }
-        y.copy_from_slice(&g);
+        y.copy_from_slice(g);
         let fold = f;
         let mut alphahat = 1.0;
-        ifail = lines(
-            x,
-            &mut xneu,
-            &p,
-            &mut f,
-            &mut g,
-            fun,
-            par,
-            &mut alphahat,
-            fmin,
-            mu1,
-            sigma,
-            xi1,
-            xi2,
-            tau,
-            tau1,
-            tau2,
-        );
+        ifail = lines(x, xneu, p, &mut f, g, fun, par, &mut alphahat, fmin, mu1, sigma, xi1, xi2, tau, tau1, tau2);
 
         for i in 0..n {
             // `1 * xneu + (-1) * x`, which is exactly `xneu - x`
@@ -318,16 +321,16 @@ pub fn bfgs(x: &mut [f64], fun: &impl MinFunction, par: &OptiParameters, eps: f6
         for i in 0..n {
             y[i] += 1.0 * g[i];
         }
-        x.copy_from_slice(&xneu);
-        mult_ldlt(&l, &d, &s, &mut bs);
-        let a1 = dot(&y, &s);
-        let a2 = dot(&s, &bs);
+        x.copy_from_slice(xneu);
+        mult_ldlt(l, d, s, bs);
+        let a1 = dot(y, s);
+        let a2 = dot(s, bs);
         if a1 > 0.0 && a2 > 0.0 {
-            if !ldlt_update(&mut l, &mut d, 1.0 / a1, &y) {
+            if !ldlt_update(l, d, 1.0 / a1, y) {
                 ifail = 1;
                 break;
             }
-            if !ldlt_update(&mut l, &mut d, -1.0 / a2, &bs) {
+            if !ldlt_update(l, d, -1.0 / a2, bs) {
                 ifail = 1;
                 break;
             }
@@ -341,7 +344,7 @@ pub fn bfgs(x: &mut [f64], fun: &impl MinFunction, par: &OptiParameters, eps: f6
             }
         }
         let a3acrit = fold - f <= tauf * max2(typf, f.abs());
-        if l2norm(&g) < fun.grad_stopping(x) {
+        if l2norm(g) < fun.grad_stopping(x) {
             break;
         }
         if a1crit && a3acrit {
@@ -350,7 +353,7 @@ pub fn bfgs(x: &mut [f64], fun: &impl MinFunction, par: &OptiParameters, eps: f6
     }
     if f0 < f || ifail == 1 {
         f = f0;
-        x.copy_from_slice(&x0);
+        x.copy_from_slice(x0);
     }
     f
 }
