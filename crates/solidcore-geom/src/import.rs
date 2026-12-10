@@ -36,10 +36,215 @@ impl Trims for FitTrims {
             }
             loops.push(uses);
         }
-        solidcore_ops::pcurve::pcurves_within(surface, &loops, face.tolerance, Some(face.domain))
-            .map_err(|e| e.to_string())
+        match solidcore_ops::pcurve::pcurves_within(surface, &loops, face.tolerance, Some(face.domain)) {
+            Ok(pc) => Ok(pc),
+            // no exact pcurve (an edge's spline on a spline surface): fit one, as
+            // OpenCascade approximates the pcurves it cannot make exactly
+            Err(exact) => fit_face(face, surface).map_err(|e| format!("{exact}; fitting: {e}")),
+        }
     }
 }
+
+/// The pcurves of a face's uses, the given ones kept and the others fitted
+/// (`fit_use`), each loop continuous across the surface's periods.
+fn fit_face(face: &TrimFace<'_>, surface: &Surface) -> R<Vec<Vec<Curve2>>> {
+    let ks = solidcore_convert::surface(surface).map_err(|e| format!("surface: {e:?}"))?;
+    let se = solidcore::eval::SurfaceEval::new(&ks).map_err(|e| format!("surface: {e}"))?;
+    let period = se.domain().period;
+    let mut out = Vec::with_capacity(face.loops.len());
+    for l in &face.loops {
+        let mut prev_end: Option<[f64; 2]> = None;
+        let mut pcs = Vec::with_capacity(l.len());
+        for u in l {
+            let e = face.edges.get(u.edge as usize).ok_or("edge reference")?;
+            // the file's edge tolerances can be far below any mesh size; a fit within
+            // 1e-5 mm keeps the pcurves small (the record caps a body's size)
+            let tol = face.tolerance.max(e.tolerance).max(1e-3);
+            let mut pts = match &u.pcurve {
+                Some(pc) => {
+                    pcs.push(pc.clone());
+                    prev_end = pcurve_end(pc, u.forward);
+                    continue;
+                }
+                None => fit_use(e.nurbs.unwrap_or(e.curve), e.interval, &se, tol)?,
+            };
+            // continuous with the loop so far, else inside the face's box
+            let start = if u.forward { 0 } else { pts.len() - 1 };
+            let reference = prev_end.unwrap_or([
+                0.5 * (face.domain[0][0] + face.domain[0][1]),
+                0.5 * (face.domain[1][0] + face.domain[1][1]),
+            ]);
+            let shift = [0, 1].map(|k| match period[k] {
+                Some(p) if p > 0.0 => ((reference[k] - pts[start].1[k]) / p).round() * p,
+                _ => 0.0,
+            });
+            for (_, uv, _) in &mut pts {
+                uv[0] += shift[0];
+                uv[1] += shift[1];
+            }
+            prev_end = Some(pts[if u.forward { pts.len() - 1 } else { 0 }].1);
+            // the Hermite pieces as cubic Bezier segments of one spline
+            let n = pts.len() - 1;
+            let mut knots = Vec::with_capacity(3 * n + 5);
+            let mut points = Vec::with_capacity(3 * n + 1);
+            knots.extend([pts[0].0; 4]);
+            points.push(pts[0].1);
+            for i in 0..n {
+                let (a, b) = (&pts[i], &pts[i + 1]);
+                let h = (b.0 - a.0) / 3.0;
+                points.push([a.1[0] + h * a.2[0], a.1[1] + h * a.2[1]]);
+                points.push([b.1[0] - h * b.2[0], b.1[1] - h * b.2[1]]);
+                points.push(b.1);
+                knots.extend(if i + 1 < n { [b.0; 3].to_vec() } else { [b.0; 4].to_vec() });
+            }
+            if let Some(bad) = points.iter().find(|q| q.iter().any(|x| !x.is_finite() || x.abs() > 1e12)) {
+                return Err(format!(
+                    "fitted pcurve of edge {} has the point {bad:?} (samples {:?} .. {:?})",
+                    u.edge,
+                    pts.first().map(|q| (q.0, q.1, q.2)),
+                    pts.last().map(|q| (q.0, q.1, q.2))
+                ));
+            }
+            pcs.push(Curve2::Spline { knots, points });
+        }
+        out.push(pcs);
+    }
+    Ok(out)
+}
+
+/// The end of a given pcurve where the loop leaves it.
+fn pcurve_end(pc: &Curve2, forward: bool) -> Option<[f64; 2]> {
+    let [a, b] = pc.interval()?;
+    solidcore_convert::curve2(pc).evaluator()?.eval(if forward { b } else { a })
+}
+
+/// A sample of a fitted pcurve: curve parameter, surface parameters and
+/// their derivative by the curve parameter.
+type Sample = (f64, [f64; 2], [f64; 2]);
+
+/// The cubic Hermite piece between two samples at `s` in `[0, 1]`.
+fn hermite(a: &Sample, b: &Sample, s: f64) -> [f64; 2] {
+    let h = b.0 - a.0;
+    let (h00, h10, h01, h11) =
+        (2. * s * s * s - 3. * s * s + 1., s * s * s - 2. * s * s + s, -2. * s * s * s + 3. * s * s, s * s * s - s * s);
+    [0, 1].map(|k| h00 * a.1[k] + h10 * h * a.2[k] + h01 * b.1[k] + h11 * h * b.2[k])
+}
+
+/// Samples of the edge's curve on `interval`, their surface parameters
+/// (unwrapped along the edge) and the parameters' derivatives, refined
+/// until the cubic Hermite pieces between them lift within `tol` of the
+/// curve.
+fn fit_use(curve: &Curve, interval: [f64; 2], se: &solidcore::eval::SurfaceEval, tol: f64) -> R<Vec<Sample>> {
+    let kc = solidcore_convert::curve(curve).map_err(|e| format!("curve: {e:?}"))?;
+    let ce = solidcore::eval::CurveEval::new(&kc).map_err(|e| format!("curve: {e}"))?;
+    let dom = se.domain();
+    let period = dom.period;
+    let [t0, t1] = interval;
+    let sample = |t: f64, near: Option<[f64; 2]>| -> R<Sample> {
+        let (p, dp) = ce.derivs(t).ok_or("curve point")?;
+        let dist = |uv: [f64; 2]| se.point(uv).map_or(f64::INFINITY, |q| (q - p).length());
+        let mut uv = se.project(p, near, f64::INFINITY).ok_or("projection onto the surface")?;
+        // a start from the neighbour can end on the wrong sheet: take the
+        // global search's answer where it is nearer
+        if near.is_some() && dist(uv) > tol {
+            if let Some(g) = se.project(p, None, f64::INFINITY) {
+                if dist(g) < dist(uv) {
+                    uv = g;
+                }
+            }
+        }
+        if let Some(n) = near {
+            for k in 0..2 {
+                if let Some(per) = period[k].filter(|&p| p > 0.0) {
+                    uv[k] += ((n[k] - uv[k]) / per).round() * per;
+                }
+            }
+        }
+        // d(uv)/dt from the surface's tangents: the least squares solution
+        // of su du + sv dv = dp
+        let duv = match se.derivs(uv[0], uv[1]) {
+            Some((_, su, sv)) => {
+                let (a, b, c) = (su.dot(su), su.dot(sv), sv.dot(sv));
+                let (r, q) = (su.dot(dp), sv.dot(dp));
+                let det = a * c - b * b;
+                // at a pole or a degenerate point the tangents are parallel:
+                // no derivative, the error check refines there instead
+                let d = [(c * r - b * q) / det, (a * q - b * r) / det];
+                if det > 1e-10 * a * c && d.iter().all(|x| x.is_finite()) {
+                    d
+                } else {
+                    [0.0, 0.0]
+                }
+            }
+            None => [0.0, 0.0],
+        };
+        // near a pole the exact derivative runs off to infinity: there, a
+        // difference quotient over a short step serves the Hermite piece
+        let limit = [0, 1].map(|k| {
+            let span = match (dom.range[k], dom.period[k]) {
+                (Some((a, b)), _) => b - a,
+                (None, Some(p)) => p,
+                _ => 1.0,
+            };
+            100.0 * span / (t1 - t0).abs().max(1e-300)
+        });
+        let duv = if (0..2).all(|k| duv[k].abs() <= limit[k]) {
+            duv
+        } else {
+            let h = 1e-4 * (t1 - t0);
+            let (ta, tb) = if t + h <= t1.max(t0) && t + h >= t1.min(t0) { (t, t + h) } else { (t - h, t) };
+            let pa = ce.point(ta).and_then(|q| se.project(q, Some(uv), f64::INFINITY));
+            let pb = ce.point(tb).and_then(|q| se.project(q, Some(uv), f64::INFINITY));
+            match (pa, pb) {
+                (Some(a), Some(b)) => [0, 1].map(|k| {
+                    let mut d = b[k] - a[k];
+                    if let Some(per) = period[k].filter(|&p| p > 0.0) {
+                        d -= (d / per).round() * per;
+                    }
+                    (d / (tb - ta)).clamp(-limit[k], limit[k])
+                }),
+                _ => [0.0, 0.0],
+            }
+        };
+        Ok((t, uv, duv))
+    };
+    let off = |t: f64, uv: [f64; 2]| -> f64 {
+        match (ce.point(t), se.point(uv)) {
+            (Some(a), Some(b)) => (a - b).length(),
+            _ => f64::INFINITY,
+        }
+    };
+    let n0 = 4;
+    let mut pts: Vec<Sample> = Vec::with_capacity(64);
+    let mut near = None;
+    for i in 0..=n0 {
+        let t = t0 + (t1 - t0) * i as f64 / n0 as f64;
+        let smp = sample(t, near)?;
+        near = Some(smp.1);
+        pts.push(smp);
+    }
+    // bisect the pieces whose middle or quarter points lift too far from the curve;
+    // a spline holds 4096 control points, 3 per piece
+    for _ in 0..16 {
+        let mut refined = Vec::with_capacity(2 * pts.len());
+        let mut changed = false;
+        for w in pts.windows(2) {
+            refined.push(w[0]);
+            let bad = [0.25, 0.5, 0.75].iter().any(|&f| off(w[0].0 + f * (w[1].0 - w[0].0), hermite(&w[0], &w[1], f)) > 0.5 * tol);
+            if bad && refined.len() + pts.len() < 1300 {
+                refined.push(sample(0.5 * (w[0].0 + w[1].0), Some(w[0].1))?);
+                changed = true;
+            }
+        }
+        refined.push(*pts.last().ok_or("no samples")?);
+        pts = refined;
+        if !changed {
+            break;
+        }
+    }
+    Ok(pts)
+}
+
 
 /// An affine map `p -> m p + t`, `m[row][col]`.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -256,6 +256,14 @@ pub trait GeometryFace {
         None
     }
 
+    /// The face's surface area, for capping its meshing at twice that
+    /// (`BRepGProp::SurfaceProperties` before `Meshing2::SetMaxArea`):
+    /// a face whose front cannot close then gives up instead of meshing on.
+    /// `None` (no cap) by default.
+    fn area(&self) -> Option<f64> {
+        None
+    }
+
     /// The face's coarse triangulation in its parameters, for the OCC
     /// mesh-size analysis; `None` (no curvature restriction) by default.
     fn uv_triangulation(&self) -> Option<&UvTriangulation> {
@@ -979,7 +987,23 @@ impl NetgenGeometry {
                     let p2 = netgen_gprim::Point2::new(seg.geominfo(1).u, seg.geominfo(1).v);
                     tol = min2(tol, netgen_gprim::dist(&p1, &p2));
                 }
+                if debug_faces() {
+                    eprintln!(
+                        "face {}: {} segments, uv box {:?}..{:?}, min uv segment {:e}, surface uv {:?}",
+                        k + 1,
+                        segments.len(),
+                        uv_box.pmin(),
+                        uv_box.pmax(),
+                        tol,
+                        surf.uv_bounds()
+                    );
+                }
                 uv_tree.set_tolerance(0.9 * tol);
+                // front points that start a different number of lines than
+                // end there: the loop is open in the parameters (a pole or
+                // apex without a degenerate edge, as upstream skips them), the
+                // front could never close: plane space instead
+                let mut degree: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
                 for seg in &segments {
                     let gi = [segment_gi(seg, 0), segment_gi(seg, 1)];
                     let mut locpnum = [crate::index::Front2PointIndex::INVALID; 2];
@@ -1001,6 +1025,14 @@ impl NetgenGeometry {
                         }
                     }
                     meshing.add_boundary_element_front(locpnum[0], locpnum[1], &gi[0], &gi[1]);
+                    *degree.entry(locpnum[0].nr1()).or_default() += 1;
+                    *degree.entry(locpnum[1].nr1()).or_default() -= 1;
+                }
+                if degree.values().any(|&d| d != 0) {
+                    if debug_faces() {
+                        eprintln!("face {}: boundary open in parameter space", k + 1);
+                    }
+                    return true;
                 }
                 for v in self.face_vertices(k) {
                     if glob2loc[v] == 0 {
@@ -1022,10 +1054,16 @@ impl NetgenGeometry {
         let maxh = min2(mp.maxh, props.maxh);
         let noldsurfel = mesh.surface_elements().len();
         let layer = props.layer.max(0) as usize;
+        if let Some(area) = face.area() {
+            meshing.set_max_area(2.0 * area);
+        }
+        meshing.limit_front_growth(true);
         let mp_without_overlap = MeshingParameters { checkoverlap: false, ..mp.clone() };
         let res = meshing.generate_mesh(mesh, &mp_without_overlap, maxh, k1, layer);
         let mut meshing_failed = res != Meshing2Result::Ok;
-
+        if debug_faces() {
+            eprintln!("face {}: {projecttype:?} meshing {res:?}", k + 1);
+        }
         if !meshing_failed && projecttype == ProjectType::ParameterSpace {
             let (mut npos, mut nneg) = (0, 0);
             for sei in noldsurfel..mesh.surface_elements().len() {
@@ -1036,7 +1074,22 @@ impl NetgenGeometry {
                 let p = |i: usize| *mesh.points()[el[i].idx().expect("invalid point")].point();
                 let (p0, p1, p2) = (p(0), p(1), p(2));
                 let n = (p1 - p0).cross(&(p2 - p0));
-                let ns = face.normal(&netgen_gprim::point::center3(&p0, &p1, &p2), Some(&el.geominfo()[0]));
+                // slivers (a few degrees thin, as at an apex) have no reliable
+                // orientation: degenerate, not flipped
+                let lmax2 = (p1 - p0).length2().max((p2 - p0).length2()).max((p2 - p1).length2());
+                if n.length() < 0.05 * lmax2 {
+                    continue;
+                }
+                // the normal at the first corner where the surface is regular
+                // (not at a pole or apex, where it is undefined)
+                let regular = |gi: &PointGeomInfo| {
+                    let (_, du, dv) = surf.d1(gi.u, gi.v);
+                    let (a, b) = (du.length(), dv.length());
+                    a.min(b) >= 1e-6 * a.max(b)
+                };
+                let gis = el.geominfo();
+                let gi = (0..3).map(|i| &gis[i]).find(|gi| regular(gi)).unwrap_or(&gis[0]);
+                let ns = face.normal(&netgen_gprim::point::center3(&p0, &p1, &p2), Some(gi));
                 let c = n * ns / (n.length() * ns.length() + 1e-300);
                 if c > 0.5 {
                     npos += 1;
@@ -1047,6 +1100,9 @@ impl NetgenGeometry {
             }
             if npos > 0 && nneg > 0 {
                 meshing_failed = true;
+            }
+            if debug_faces() {
+                eprintln!("face {}: parameter space {} triangles, {npos} along the normal, {nneg} against", k + 1, mesh.surface_elements().len() - noldsurfel);
             }
         }
 
@@ -1327,6 +1383,11 @@ impl NetgenGeometry {
             if self.identifications.faces.primary(k) != k {
                 continue;
             }
+            if let Some(only) = debug_only_faces() {
+                if !only.contains(&(k + 1)) {
+                    continue;
+                }
+            }
             if self.is_connecting_close_surfaces(k) {
                 self.mesh_connecting_face(mesh, k);
                 continue;
@@ -1334,10 +1395,14 @@ impl NetgenGeometry {
             if glob2loc.len() < mesh.points().len() {
                 glob2loc.resize(mesh.points().len(), 0);
             }
+            let debug_t0 = debug_faces().then(std::time::Instant::now);
+            let debug_n0 = mesh.surface_elements().len();
+            let mut debug_fallback = false;
             let failed = match (self.face_meshing, self.faces[k].parametric()) {
                 (FaceMeshing::Occ, Some(_)) => {
                     let mut failed = self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::ParameterSpace, true);
                     if failed {
+                        debug_fallback = true;
                         if glob2loc.len() < mesh.points().len() {
                             glob2loc.resize(mesh.points().len(), 0);
                         }
@@ -1347,6 +1412,16 @@ impl NetgenGeometry {
                 }
                 _ => self.mesh_face(mesh, mp, k, &mut glob2loc),
             };
+            if let Some(t0) = debug_t0 {
+                eprintln!(
+                    "face {}: {:.3}s, {} triangles{}{}",
+                    k + 1,
+                    t0.elapsed().as_secs_f64(),
+                    mesh.surface_elements().len() - debug_n0,
+                    if debug_fallback { ", plane-space fallback" } else { "" },
+                    if failed { ", FAILED" } else { "" }
+                );
+            }
             if failed {
                 n_failed_faces += 1;
             }
@@ -1937,3 +2012,20 @@ impl crate::geometry::RefinementGeometry for NetgenGeometry {
         }
     }
 }
+
+/// Whether `NG_DEBUG_FACES` asks for a line per meshed face.
+fn debug_faces() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("NG_DEBUG_FACES").is_some())
+}
+
+/// The faces (1-based) `NG_ONLY_FACES` restricts surface meshing to, for debugging.
+fn debug_only_faces() -> Option<&'static Vec<usize>> {
+    static ONLY: std::sync::OnceLock<Option<Vec<usize>>> = std::sync::OnceLock::new();
+    ONLY.get_or_init(|| {
+        let v = std::env::var("NG_ONLY_FACES").ok()?;
+        Some(v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+    })
+    .as_ref()
+}
+

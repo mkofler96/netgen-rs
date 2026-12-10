@@ -248,6 +248,8 @@ struct ScFace {
     domout: i32,
     /// solidcore's display tessellation of the face, in its parameters
     triangulation: Option<UvTriangulation>,
+    /// the face's area from that tessellation
+    area: Option<f64>,
     /// Turned over (2D geometries whose face normal pointed down):
     /// normal and boundary the other way.
     reversed: bool,
@@ -278,12 +280,9 @@ impl ScFace {
     /// The unit natural normal at (u, v); at a degenerate point the normal
     /// a little way into the face's parameter box.
     fn normal_uv(&self, u: f64, v: f64) -> Vec3 {
-        let n = |u: f64, v: f64| match self.surface.derivs(u, v) {
-            Some((_, su, sv)) => to_ngv(su.cross(sv)),
-            None => Vec3::splat(0.0),
-        };
+        let n = |u: f64, v: f64| natural_normal(self.surface.derivs(u, v));
         let mut nv = n(u, v);
-        if nv.length() < 1e-12 {
+        if nv.length() == 0.0 {
             let cu = 0.5 * (self.domain[0][0] + self.domain[0][1]);
             let cv = 0.5 * (self.domain[1][0] + self.domain[1][1]);
             nv = n(u + 1e-6 * (cu - u), v + 1e-6 * (cv - v));
@@ -321,20 +320,40 @@ impl ScFace {
     /// The face's triangulation in its own parameters from solidcore's
     /// tessellation plan: the nodes projected back onto the surface, each
     /// triangle's parameters on one side of a seam.
-    fn triangulation_from(&self, plan: &solidcore_tess::TessPlan, fp: &solidcore_tess::FacePlan) -> UvTriangulation {
+    /// The tessellation in the face's parameters, and its area.
+    fn triangulation_from(
+        &self,
+        plan: &solidcore_tess::TessPlan,
+        fp: &solidcore_tess::FacePlan,
+    ) -> (UvTriangulation, Option<f64>) {
         let surface = fp.surface.and_then(|i| plan.surfaces.get(i as usize));
-        let uv: Vec<[f64; 2]> = fp
+        let points: Vec<Option<solidcore::Vec3>> = fp
             .uv
             .iter()
             .enumerate()
-            .map(|(k, puv)| {
-                let p = match (fp.fixed.get(k), surface) {
-                    (Some(q), _) => solidcore::Vec3::new(q.x, q.y, q.z),
-                    (None, Some(s)) => s.eval(puv[0], puv[1]).0,
-                    (None, None) => return [f64::NAN; 2],
-                };
-                let uv = self.surface.project(p, None, f64::INFINITY).unwrap_or([f64::NAN; 2]);
-                self.unwrap_uv(uv)
+            .map(|(k, puv)| match (fp.fixed.get(k), surface) {
+                (Some(q), _) => Some(solidcore::Vec3::new(q.x, q.y, q.z)),
+                (None, Some(s)) => Some(s.eval(puv[0], puv[1]).0),
+                (None, None) => None,
+            })
+            .collect();
+        let mut area = 0.0;
+        let mut area_known = !fp.triangles.is_empty();
+        for t in &fp.triangles {
+            match t.iter().map(|&i| points.get(i as usize).copied().flatten()).collect::<Option<Vec<_>>>() {
+                Some(q) => area += 0.5 * (q[1] - q[0]).cross(q[2] - q[0]).length(),
+                None => area_known = false,
+            }
+        }
+        let area = (area_known && area.is_finite() && area > 0.0).then_some(area);
+        let uv: Vec<[f64; 2]> = points
+            .iter()
+            .map(|p| match p {
+                Some(p) => {
+                    let uv = self.surface.project(*p, None, f64::INFINITY).unwrap_or([f64::NAN; 2]);
+                    self.unwrap_uv(uv)
+                }
+                None => [f64::NAN; 2],
             })
             .collect();
         let mut out = UvTriangulation::default();
@@ -361,7 +380,7 @@ impl ScFace {
             out.uv.extend_from_slice(&par[..3]);
             out.trigs.push([base, base + 1, base + 2]);
         }
-        out
+        (out, area)
     }
 }
 
@@ -379,16 +398,13 @@ impl ParametricSurface for ScFace {
     /// way to the face's parameter centre (as `OCCSurface::GetNormalVector`
     /// estimates it).
     fn normal(&self, gi: &PointGeomInfo) -> Vec3 {
-        let n = |u: f64, v: f64| match self.surface.derivs(u, v) {
-            Some((_, su, sv)) => to_ngv(su.cross(sv)),
-            None => Vec3::splat(0.0),
-        };
+        let n = |u: f64, v: f64| natural_normal(self.surface.derivs(u, v));
         let mut nv = n(gi.u, gi.v);
-        if nv.length() < 1e-12 {
+        if nv.length() == 0.0 {
             let uc = 0.5 * (self.domain[0][0] + self.domain[0][1]);
             let vc = 0.5 * (self.domain[1][0] + self.domain[1][1]);
             let mut f = 1e-3;
-            while f <= 0.1 && nv.length() < 1e-12 {
+            while f <= 0.1 && nv.length() == 0.0 {
                 nv = n(gi.u + f * (uc - gi.u), gi.v + f * (vc - gi.v));
                 f *= 4.0;
             }
@@ -438,13 +454,18 @@ impl GeometryFace for ScFace {
     /// parameters of their end points from the use's pcurve.
     fn boundary(&self, mesh: &Mesh) -> Vec<Segment> {
         let mut segs = Vec::new();
+        // the segments on each of the face's edges, in mesh order, in one pass
+        let mut on_edge: std::collections::HashMap<i32, Vec<Segment>> =
+            self.edges.iter().map(|&e| (e as i32 + 1, Vec::new())).collect();
+        for s in mesh.segments() {
+            if let Some(ed) = mesh.edge_descriptor(s.index()) {
+                if let Some(list) = on_edge.get_mut(&ed.edgenr()) {
+                    list.push(*s);
+                }
+            }
+        }
         for u in &self.uses {
-            let mut es: Vec<Segment> = mesh
-                .segments()
-                .iter()
-                .filter(|s| mesh.edge_descriptor(s.index()).is_some_and(|ed| ed.edgenr() == u.edge as i32 + 1))
-                .copied()
-                .collect();
+            let mut es: Vec<Segment> = on_edge.get(&(u.edge as i32 + 1)).cloned().unwrap_or_default();
             let (t0, t1) = self.edge_params[u.edge];
             for s in &mut es {
                 for j in 0..2 {
@@ -625,6 +646,9 @@ impl GeometryFace for ScFace {
     }
     fn parametric(&self) -> Option<&dyn ParametricSurface> {
         Some(self)
+    }
+    fn area(&self) -> Option<f64> {
+        self.area
     }
     /// `OCCFace::AlignGeomInfo`: at a pole take the other point's
     /// parameter, across a seam shift by the period.
@@ -814,6 +838,7 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
             domin: domin[fi],
             domout: domout[fi],
             triangulation: None,
+            area: None,
             reversed: false,
         };
         // the surface inside the parameter box, sampled
@@ -824,11 +849,15 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
                 bbox.add(&face.eval_point(u0 + (u1 - u0) * i as f64 / 8.0, v0 + (v1 - v0) * j as f64 / 8.0));
             }
         }
-        let triangulation = tess.as_ref().and_then(|plan| {
-            let fp = plan.faces.iter().find(|fp| fp.face as usize == fi)?;
-            Some(face.triangulation_from(plan, fp))
-        });
-        let face = ScFace { bbox, triangulation, ..face };
+        let (triangulation, area) = tess
+            .as_ref()
+            .and_then(|plan| {
+                let fp = plan.faces.iter().find(|fp| fp.face as usize == fi)?;
+                let (t, a) = face.triangulation_from(plan, fp);
+                Some((Some(t), a))
+            })
+            .unwrap_or((None, None));
+        let face = ScFace { bbox, triangulation, area, ..face };
         if parts.glue.is_some() {
             if let Some(k) =
                 (0..parts.faces.len()).find(|&k| same_face(&parts.faces[k], &face, parts.glue.unwrap_or(0.0)))
@@ -1002,11 +1031,29 @@ fn build(recs: &[Brep], glue: Option<f64>, dimension: i32) -> Result<NetgenGeome
 /// returned as errors.
 pub fn read_step(text: &str) -> Result<Vec<Result<NetgenGeometry, GeometryError>>, GeometryError> {
     let ex = solidcore_record::step::p21::parse(text).map_err(|e| err(format!("STEP: {e:?}")))?;
-    let read = solidcore_step::topology::read_solids(&ex);
+    let read = solidcore_step::topology::read_solids_with(&ex, &crate::import::FitTrims);
     let mut out: Vec<Result<NetgenGeometry, GeometryError>> =
         read.solids.iter().map(|s| geometry_from_record(&s.brep)).collect();
     for f in &read.failures {
         out.push(Err(err(format!("STEP solid #{}: {}", f.item, f.message))));
     }
     Ok(out)
+}
+
+/// `su × sv` from surface derivatives, zero where they are (nearly)
+/// parallel or one vanishes: at a pole or apex (of a spline, where `su` is
+/// tiny but not zero) the cross product is rounding noise.
+fn natural_normal(d: Option<(solidcore::Vec3, solidcore::Vec3, solidcore::Vec3)>) -> Vec3 {
+    match d {
+        Some((_, su, sv)) => {
+            let c = su.cross(sv);
+            let scale = su.length_squared() + sv.length_squared();
+            if c.length() <= 1e-9 * scale || !c.length().is_finite() {
+                Vec3::splat(0.0)
+            } else {
+                to_ngv(c)
+            }
+        }
+        None => Vec3::splat(0.0),
+    }
 }

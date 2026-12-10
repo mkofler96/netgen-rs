@@ -61,6 +61,9 @@ pub struct SurfaceChart<'a> {
     umax: f64,
     vmin: f64,
     vmax: f64,
+    /// Normals already evaluated, by the bits of their geometry
+    /// information: the front transforms the same points again and again.
+    normals: std::cell::RefCell<std::collections::HashMap<(i32, u64, u64), Vec3>>,
 }
 
 impl<'a> SurfaceChart<'a> {
@@ -88,7 +91,19 @@ impl<'a> SurfaceChart<'a> {
             umax,
             vmin,
             vmax,
+            normals: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// The surface normal at `gi`, evaluated once per parameter pair.
+    fn normal_at(&self, gi: &PointGeomInfo) -> Vec3 {
+        let key = (gi.trignum, gi.u.to_bits(), gi.v.to_bits());
+        if let Some(n) = self.normals.borrow().get(&key) {
+            return *n;
+        }
+        let n = self.surf.normal(gi);
+        self.normals.borrow_mut().insert(key, n);
+        n
     }
 
     /// The projection type (`GetProjectionType`).
@@ -133,15 +148,22 @@ impl Meshing2Chart for SurfaceChart<'_> {
                 self.p1 = ap1;
                 self.psp1 = Point2::new(geominfo1.u, geominfo1.v);
                 let psp2 = Point2::new(geominfo2.u, geominfo2.v);
-                let n = self.surf.normal(geominfo1);
-                let (_, du, dv) = self.surf.d1(geominfo1.u, geominfo1.v);
+                let mut n = self.surf.normal(geominfo1);
+                let (_, mut du, mut dv) = self.surf.d1(geominfo1.u, geominfo1.v);
                 let degenerate = |a: &Vec3, b: &Vec3| {
                     let (am, bm) = (a.length(), b.length());
                     am.min(bm) < 1e-6 * am.max(bm)
                 };
                 let (_, du2, dv2) = self.surf.d1(geominfo2.u, geominfo2.v);
-                if degenerate(&du, &dv) && degenerate(&du2, &dv2) {
-                    return Err(ChartError);
+                if degenerate(&du, &dv) {
+                    if degenerate(&du2, &dv2) {
+                        return Err(ChartError);
+                    }
+                    // the first end at a pole or apex: the other end's
+                    // derivatives (upstream's give a near-singular chart)
+                    du = du2;
+                    dv = dv2;
+                    n = du.cross(&dv).normalized();
                 }
                 let mut d1: Mat<3, 2> = Mat::splat(0.0);
                 for i in 0..3 {
@@ -187,7 +209,7 @@ impl Meshing2Chart for SurfaceChart<'_> {
         let gi = geominfo.0.first().copied().unwrap_or_default();
         match self.projecttype {
             ProjectType::PlaneSpace => {
-                let n = self.surf.normal(&gi);
+                let n = self.normal_at(&gi);
                 let p1p: Vec3 = *p3d - self.p1;
                 let pp = Point2::new((p1p * self.ex) / h, (p1p * self.ey) / h);
                 (pp, if n * self.nmid < 0.0 { -1 } else { 0 })

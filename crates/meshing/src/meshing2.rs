@@ -210,6 +210,9 @@ pub struct Meshing2<'g> {
     foundmap: Vec<i32>,
     boundingbox: Box3d,
     maxarea: f64,
+    /// Give up once the front has grown this much beyond its start
+    /// (a front that cannot close keeps growing without covering area).
+    limit_front_growth: bool,
     chart: Box<dyn Meshing2Chart + 'g>,
 }
 
@@ -236,6 +239,7 @@ impl<'g> Meshing2<'g> {
             foundmap: Vec::new(),
             boundingbox: *bbox,
             maxarea: -1.0,
+            limit_front_growth: false,
             chart,
         }
     }
@@ -244,6 +248,13 @@ impl<'g> Meshing2<'g> {
     /// (`SetMaxArea`); off for values <= 0.
     pub fn set_max_area(&mut self, amaxarea: f64) {
         self.maxarea = amaxarea;
+    }
+
+    /// Gives up once the front holds more than ten times its starting
+    /// lines plus 1000: a front that cannot close (a bad chart) otherwise
+    /// grows for hours. Not upstream; off by default.
+    pub fn limit_front_growth(&mut self, on: bool) {
+        self.limit_front_growth = on;
     }
 
     /// The front.
@@ -729,7 +740,25 @@ impl<'g> Meshing2<'g> {
         // surface area and compares the difference)
         let mut meshedarea = 0.0;
 
+        let max_front_lines = 10 * self.adfront.nfl().max(0) as usize + 1000;
+        let debug_progress = std::env::var_os("NG_DEBUG_MESHING2").is_some();
+        let mut debug_iter = 0u64;
         while !self.adfront.is_empty() {
+            debug_iter += 1;
+            if debug_progress && debug_iter % 20000 == 0 {
+                eprintln!(
+                    "meshing2 face {facenr}: iteration {debug_iter}, {} front lines, {} points, area {meshedarea:e} of max {:e}",
+                    self.adfront.nfl(),
+                    mesh.points().len(),
+                    self.maxarea
+                );
+            }
+            if self.limit_front_growth && self.adfront.nfl().max(0) as usize > max_front_lines {
+                if debug_progress {
+                    eprintln!("meshing2 face {facenr}: front grew to {} lines, giving up", self.adfront.nfl());
+                }
+                return Meshing2Result::GiveUp;
+            }
             let mut loc = Locals::default();
             dellines.clear();
             locelements.clear();
@@ -756,6 +785,9 @@ impl<'g> Meshing2<'g> {
             self.adfront.get_locals(baselineindex, 2.0 * hinner, &mut loc);
 
             if qualclass > mp.giveuptol2d {
+                if debug_progress {
+                    eprintln!("meshing2 face {facenr}: giving up after {debug_iter} iterations, base line {p1:?} {blgeominfo1:?} - {p2:?} {blgeominfo2:?}, {} front lines", self.adfront.nfl());
+                }
                 break;
             }
 
@@ -773,6 +805,9 @@ impl<'g> Meshing2<'g> {
             if found {
                 oldnp = loc.points.len();
                 if self.chart.define_transformation(p1, p2, &blgeominfo1, &blgeominfo2).is_err() {
+                    if debug_progress {
+                        eprintln!("meshing2 face {facenr}: no chart for base line {p1:?} {blgeominfo1:?} - {p2:?} {blgeominfo2:?}");
+                    }
                     // upstream's exception leaves GenerateMesh here
                     return Meshing2Result::GiveUp;
                 }

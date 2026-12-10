@@ -580,7 +580,11 @@ pub fn mesh_volume(mp: &MeshingParameters, mesh3d: &mut Mesh) -> Meshing3Result 
         let mut dmp = mp.clone();
         return match mesh_one_domain(mesh3d, domain, &mut dmp, occ) {
             Ok(()) => Meshing3Result::Ok,
-            Err(_) => Meshing3Result::GiveUp,
+            Err(e) => {
+                // upstream throws the message to the caller
+                eprintln!("{}", e.0);
+                Meshing3Result::GiveUp
+            }
         };
     }
 
