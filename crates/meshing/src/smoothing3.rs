@@ -17,6 +17,7 @@ use crate::improve3::OptimizeGoal;
 use crate::meshtool::calc_tet_badness;
 use crate::opti::{bfgs, MinFunction, OptiParameters};
 use crate::params::MeshingParameters;
+use netgen_gprim::math::libm;
 
 /// Badness of a tet and its gradient with respect to vertex `pi` (1..4)
 /// (`CalcTetBadnessGrad`).
@@ -106,7 +107,7 @@ pub fn calc_tet_badness_grad(
         *grad = (2.0 * err) * graderr;
         err * err
     } else {
-        let errpow = err.powf(teterrpow);
+        let errpow = libm::pow(err, teterrpow);
         *grad = (teterrpow * errpow / err) * graderr;
         errpow
     }

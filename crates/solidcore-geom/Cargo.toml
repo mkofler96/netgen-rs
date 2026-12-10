@@ -7,6 +7,10 @@ license.workspace = true
 rust-version = "1.88"
 publish = false
 
+[features]
+# Platform-independent elementary functions (see netgen-gprim).
+portable-math = ["netgen-gprim/portable-math"]
+
 [dependencies]
 netgen-gprim = { path = "../gprim" }
 netgen-mesh = { path = "../mesh" }

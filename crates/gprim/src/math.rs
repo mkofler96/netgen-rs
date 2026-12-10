@@ -186,6 +186,57 @@ pub fn cbrt(x: f64) -> f64 {
     }
 }
 
+/// The functions netgen does take from the platform's C library (`pow`,
+/// `exp`, `log`, ...; upstream calls `std::pow` and friends, and the
+/// `sin`/`cos`/`atan2` here are the port's direct `std` calls, not ngcore's).
+///
+/// By default each calls the `std` method of the same name, which calls the
+/// platform's libm: the bits C++ netgen gets on the same machine. Those differ
+/// by an ulp or so between Apple's libm, glibc, the MSVC CRT and wasm. With the
+/// `portable-math` feature they call the vendored pure-Rust libm, the one `std`
+/// uses on `wasm32-unknown-unknown`, so every platform gets the bits a browser
+/// build gets.
+pub mod libm {
+    /// Whether these functions are the vendored libm (`portable-math`).
+    /// Golden tests whose C++ output depends on the platform's libm compare
+    /// only when this is `false`.
+    pub const PORTABLE: bool = cfg!(feature = "portable-math");
+
+    macro_rules! pick {
+        ($(#[$doc:meta] $name:ident($($a:ident),+) => $std:expr, $lm:path;)*) => {$(
+            #[$doc]
+            #[inline]
+            #[must_use]
+            pub fn $name($($a: f64),+) -> f64 {
+                #[cfg(feature = "portable-math")]
+                {
+                    $lm($($a),+)
+                }
+                #[cfg(not(feature = "portable-math"))]
+                {
+                    $std
+                }
+            }
+        )*};
+    }
+    pick! {
+        /// `x^y` (`f64::powf`).
+        pow(x, y) => x.powf(y), ::libm::pow;
+        /// `e^x` (`f64::exp`).
+        exp(x) => x.exp(), ::libm::exp;
+        /// The natural logarithm (`f64::ln`).
+        ln(x) => x.ln(), ::libm::log;
+        /// `sqrt(x^2 + y^2)` (`f64::hypot`).
+        hypot(x, y) => x.hypot(y), ::libm::hypot;
+        /// The platform's `sin` (`f64::sin`), not ngcore's [`super::sin`].
+        sin(x) => x.sin(), ::libm::sin;
+        /// The platform's `cos` (`f64::cos`), not ngcore's [`super::cos`].
+        cos(x) => x.cos(), ::libm::cos;
+        /// The platform's `atan2(y, x)` (`f64::atan2`), not ngcore's [`super::atan2`].
+        atan2(y, x) => y.atan2(x), ::libm::atan2;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

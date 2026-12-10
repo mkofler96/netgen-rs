@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/stl", "crates/csg", "crates/interface", "crates/nglib", "crates/solidcore-geom"]
+# the vendored libm (behind `portable-math`) keeps its own lints
+exclude = ["vendor/libm"]
 # netgen-solidcore pulls in the solidcore kernel (a long first build)
 default-members = ["crates/core", "crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/stl", "crates/csg", "crates/interface", "crates/nglib"]
 

@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Platform-independent elementary functions (see netgen-gprim).
+portable-math = ["netgen-gprim/portable-math"]
+
 [dependencies]
 netgen-gprim = { path = "../gprim" }
 # .vol.gz files (upstream's gzstream over zlib)

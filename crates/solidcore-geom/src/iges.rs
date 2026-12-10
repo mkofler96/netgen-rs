@@ -37,6 +37,7 @@ use crate::import::{
     FitTrims, R,
 };
 use crate::{err, GeometryError, SolidGeometry};
+use netgen_gprim::math::libm;
 
 /// Most entities of a file.
 const MAX_ENTITIES: usize = 10_000_000;
@@ -366,14 +367,14 @@ impl File {
                 let c = [p.real(2)?, p.real(3)?, zt];
                 let s = [p.real(4)? - c[0], p.real(5)? - c[1]];
                 let t = [p.real(6)? - c[0], p.real(7)? - c[1]];
-                let r = s[0].hypot(s[1]);
+                let r = libm::hypot(s[0], s[1]);
                 if !(r > 0.0) {
                     return Err(format!("entity {de}: an arc of no radius"));
                 }
                 let tau = std::f64::consts::TAU;
-                let a0 = s[1].atan2(s[0]).rem_euclid(tau);
-                let mut sweep = (t[1].atan2(t[0]) - s[1].atan2(s[0])).rem_euclid(tau);
-                if sweep <= 1e-12 * tau || (s[0] - t[0]).hypot(s[1] - t[1]) <= 1e-9 * r {
+                let a0 = libm::atan2(s[1], s[0]).rem_euclid(tau);
+                let mut sweep = (libm::atan2(t[1], t[0]) - libm::atan2(s[1], s[0])).rem_euclid(tau);
+                if sweep <= 1e-12 * tau || libm::hypot(s[0] - t[0], s[1] - t[1]) <= 1e-9 * r {
                     sweep = tau;
                 }
                 let fr = frame(c, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])?;
@@ -404,8 +405,8 @@ impl File {
                 let x0 = (-2.0 * c * d + b * ee) / det;
                 let y0 = (-2.0 * a * ee + b * d) / det;
                 let f2 = f + 0.5 * (d * x0 + ee * y0);
-                let th = 0.5 * b.atan2(a - c);
-                let (cs, sn) = (th.cos(), th.sin());
+                let th = 0.5 * libm::atan2(b, a - c);
+                let (cs, sn) = (libm::cos(th), libm::sin(th));
                 let a2 = a * cs * cs + b * cs * sn + c * sn * sn;
                 let c2 = a * sn * sn - b * cs * sn + c * cs * cs;
                 let (ra, rb) = ((-f2 / a2).sqrt(), (-f2 / c2).sqrt());
@@ -415,7 +416,7 @@ impl File {
                 let angle = |q: [f64; 2]| {
                     let (dx, dy) = (q[0] - x0, q[1] - y0);
                     let (lx, ly) = (cs * dx + sn * dy, -sn * dx + cs * dy);
-                    (ly / rb).atan2(lx / ra)
+                    libm::atan2(ly / rb, lx / ra)
                 };
                 let tau = std::f64::consts::TAU;
                 let a0 = angle(s).rem_euclid(tau);

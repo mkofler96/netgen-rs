@@ -22,6 +22,7 @@ use crate::meshsurf::CsgSurfaceChart;
 use crate::csgeom::{CsGeometry, SingularEdgeSpec};
 use crate::edgeflw::{EdgeCalculation, EdgeError};
 use crate::specpoin::{LayerPoint, SpecPointError, SpecialPoint, SpecialPointCalculation};
+use netgen_gprim::math::libm;
 
 /// An error of CSG mesh generation.
 #[derive(Debug, Clone)]
@@ -229,7 +230,7 @@ fn singular_edge_find_points(geom: &CsGeometry, nr: usize, mesh: &mut Mesh) -> V
 /// `SingularEdge::SetMeshSize` (with `beta = 1`).
 fn singular_edge_set_mesh_size(se: &SingularEdgeSpec, points: &[Point3], mesh: &mut Mesh, globalh: f64) {
     let beta: f64 = 1.0;
-    let mut hloc = globalh.powf(1.0 / beta);
+    let mut hloc = libm::pow(globalh, 1.0 / beta);
     if se.maxhinit > 0.0 && se.maxhinit < hloc {
         hloc = se.maxhinit;
         if points.len() > 1 {

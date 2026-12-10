@@ -55,12 +55,22 @@ RUST_MIN_STACK=8388608 cargo test -p netgen-solidcore
 The library compiles to `wasm32-unknown-unknown` with no imports (threads
 are used only off wasm). Under Node, four CSG golden cases (sphere,
 cubeandspheres, boxcyl, matrix) and `part1.stl` mesh to the same files as C++, and solidcore's primitives to the same meshes as natively.
-Results are not identical everywhere, though: wasm's `sin`, `cos`, `exp`, `ln`
-and friends (Rust's own libm) differ in the last bit from the system libm the
-native and C++ builds use. On large STEP models these differences in the edge
-division can grow into a different but valid mesh. Large models need a
-big stack (`-C link-arg=-zstack-size=67108864`); a 1.2 million tetrahedra STEP
-model took more than 2 GB of wasm memory.
+Results are not identical everywhere by default, though: wasm's `pow`,
+`exp`, `ln` and friends (Rust's own libm) differ in the last bit from the
+system libm the native and C++ builds use. (netgen's `sin`, `cos`, `atan2`,
+`acos` and `cbrt` are ngcore's own and agree everywhere.) On large STEP models
+these differences can grow into a different but valid mesh. The
+`portable-math` feature (on `netgen-gprim`, forwarded by the other crates)
+makes the remaining functions call the vendored libm ([vendor/libm](vendor/libm),
+the one std uses on wasm), so native and browser builds give the same bits.
+It costs byte-identity with C++ only where those functions reach the output:
+the field line and `ExtendCurving` goldens differ in the last digits (those
+tests then skip the comparison); every other golden still matches. STEP models
+also need solidcore's transcendental functions (`solidcore::math::det`) pinned
+the same way, which solidcore has not done yet; with them pinned in a local
+copy, a 1.2 million tetrahedra STEP model meshed natively and in wasm to
+the same `.vol` text (equal hashes). Large models need a big stack
+(`-C link-arg=-zstack-size=67108864`) and took more than 2 GB of wasm memory.
 
 To mesh a STEP file (writes one `.vol` per solid):
 

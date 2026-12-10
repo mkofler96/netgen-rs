@@ -334,7 +334,7 @@ mod tests {
         let mut last = -1.0;
         for k in 0..64 {
             let a = k as f64 / 64.0 * 2.0 * std::f64::consts::PI;
-            let f = fast_atan2(a.cos(), a.sin());
+            let f = fast_atan2(crate::math::libm::cos(a), crate::math::libm::sin(a));
             assert!(f > last, "k={k}");
             last = f;
         }
