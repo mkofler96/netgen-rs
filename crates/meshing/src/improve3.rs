@@ -8,7 +8,8 @@
 //! element order here, while upstream's parallel sum depends on the thread
 //! split; upstream only uses the count of bad elements.
 
-use std::collections::{BTreeSet, HashMap};
+use netgen_gprim::fxhash::FxHashMap as HashMap;
+use std::collections::BTreeSet;
 
 use netgen_gprim::geomtest3d::min_dist_ll2;
 use netgen_gprim::point::center2;
@@ -203,6 +204,57 @@ pub fn build_edge_list(mesh: &Mesh, elementsonnode: &[Vec<ElementIndex>]) -> Vec
         local.sort();
         local.dedup();
         edges.extend_from_slice(&local);
+    }
+    edges
+}
+
+/// The edges of [`build_edge_list`] in its order that some illegal live tet
+/// has: with goal [`OptimizeGoal::Legal`] every other edge is rejected
+/// before it is looked at (no illegal tet around it), so the candidates
+/// and their order stay the same. Caches the legality of every tet, which
+/// those checks read.
+fn illegal_edge_list(mesh: &mut Mesh, elementsonnode: &[Vec<ElementIndex>]) -> Vec<(PointIndex, PointIndex)> {
+    let mut wanted: Vec<(PointIndex, PointIndex)> = Vec::new();
+    for i in 0..mesh.volume_elements().len() {
+        let el = mesh.volume_elements()[i];
+        if el.is_deleted() || el.typ() != ElementType::Tet {
+            continue;
+        }
+        if !mesh.legal_tet_at(ElementIndex::from_usize(i)) {
+            for e in TETEDGES {
+                let (a, b) = (el[e[0]], el[e[1]]);
+                wanted.push(if b < a { (b, a) } else { (a, b) });
+            }
+        }
+    }
+    wanted.sort();
+    wanted.dedup();
+    let mut edges = Vec::new();
+    let mut local: Vec<(PointIndex, PointIndex)> = Vec::new();
+    let mut k = 0;
+    while k < wanted.len() {
+        let pi = wanted[k].0;
+        let end = k + wanted[k..].iter().take_while(|e| e.0 == pi).count();
+        local.clear();
+        for &ei in &elementsonnode[pidx(pi)] {
+            let elem = &mesh.volume_elements()[eidx(ei)];
+            if elem.is_deleted() || elem.flags.fixed {
+                continue;
+            }
+            for e in TETEDGES {
+                let (mut pi0, mut pi1) = (elem[e[0]], elem[e[1]]);
+                if pi1 < pi0 {
+                    std::mem::swap(&mut pi0, &mut pi1);
+                }
+                if pi0 == pi {
+                    local.push((pi0, pi1));
+                }
+            }
+        }
+        local.sort();
+        local.dedup();
+        edges.extend(local.iter().filter(|e| wanted[k..end].binary_search(e).is_ok()));
+        k = end;
     }
     edges
 }
@@ -728,14 +780,18 @@ impl<'a> MeshOptimize3d<'a> {
         }
         let elementsonnode = self.mesh.point_to_element_table(Some(&free_points), self.mp.only3d_domain_nr);
 
-        let mut faces: HashMap<[PointIndex; 3], i32> = HashMap::new();
+        let mut faces: HashMap<[PointIndex; 3], i32> = HashMap::default();
         if self.goal == OptimizeGoal::Conform {
             for (i, hel) in self.mesh.open_elements().iter().enumerate() {
                 faces.insert(sorted3([hel[0], hel[1], hel[2]]), i as i32 + 1);
             }
         }
 
-        let edges = build_edge_list(self.mesh, &elementsonnode);
+        let edges = if self.goal == OptimizeGoal::Legal {
+            illegal_edge_list(self.mesh, &elementsonnode)
+        } else {
+            build_edge_list(self.mesh, &elementsonnode)
+        };
         self.update_badness();
         let num_elements_before = self.mesh.volume_elements().len();
 
@@ -1117,7 +1173,11 @@ impl<'a> MeshOptimize3d<'a> {
         let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
         self.mesh.build_boundary_edges(false);
         self.update_badness();
-        let edges = build_edge_list(self.mesh, &elementsonnode);
+        let edges = if self.goal == OptimizeGoal::Legal {
+            illegal_edge_list(self.mesh, &elementsonnode)
+        } else {
+            build_edge_list(self.mesh, &elementsonnode)
+        };
         let ptmp = self.mesh.add_point(Point3::new(0.0, 0.0, 0.0));
 
         let mut locfaces = Vec::new();

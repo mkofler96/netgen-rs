@@ -12,7 +12,7 @@
 //! `ADTree`, `ADTree3Div/M/F/FM`, `ADTree6`, `T_ADTree`, and `DelaunayTree`
 //! (used only by `meshing/delaunay*.cpp`).
 
-use std::collections::HashMap;
+use crate::fxhash::FxHashMap as HashMap;
 use std::hash::Hash;
 
 use crate::bbox::BBox;
@@ -65,7 +65,7 @@ impl<T: Copy + Eq + Hash> PointTree3<T> {
         let cmax = to_f32(pmax);
         let mut root = Adt3Node::new();
         root.sep = (cmin[0] + cmax[0]) / 2.0;
-        Self { nodes: vec![root], cmin, cmax, ela: HashMap::new() }
+        Self { nodes: vec![root], cmin, cmax, ela: HashMap::default() }
     }
 
     fn node(&self, id: NodeId) -> &Adt3Node<T> {
@@ -255,7 +255,7 @@ impl<const D: usize, T: Copy + Eq + Hash> BoxTree<D, T> {
         Self {
             nodes: vec![BoxNode::Leaf(0)],
             leaves: vec![Leaf::new()],
-            leaf_index: HashMap::new(),
+            leaf_index: HashMap::default(),
             global_min: *pmin,
             global_max: *pmax,
             tol: 1e-7 * dist(pmax, pmin),

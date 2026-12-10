@@ -3,7 +3,7 @@
 //! `GetBox`, `SetLocalH`, `RestrictLocalH*`, `CalcLocalH*`, `GetH`,
 //! `GetMinH`, `LoadLocalMeshSize`).
 
-use std::collections::HashMap;
+use netgen_gprim::fxhash::FxHashMap as HashMap;
 
 use netgen_gprim::geomtest3d::compute_cylinder_radius;
 use netgen_gprim::point::{center2, center3};
@@ -398,9 +398,9 @@ impl Mesh {
         self.ensure_local_h(grading, layer);
 
         // lookups only, so HashMaps stand in for upstream's ClosedHashTables
-        let bedges: std::collections::HashSet<[PointIndex; 2]> =
+        let bedges: netgen_gprim::fxhash::FxHashSet<[PointIndex; 2]> =
             self.segments().iter().map(|s| sorted2(s[0], s[1])).collect();
-        let mut edges: HashMap<[PointIndex; 2], usize> = HashMap::new();
+        let mut edges: HashMap<[PointIndex; 2], usize> = HashMap::default();
         let mut lines: Vec<(Point3, Point3, f64)> = Vec::new();
 
         for (i, sel) in self.surface_elements().iter().enumerate() {

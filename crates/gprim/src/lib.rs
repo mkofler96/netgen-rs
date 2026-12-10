@@ -35,6 +35,7 @@
 
 pub mod adtree;
 pub mod bbox;
+pub mod fxhash;
 pub mod box3d;
 pub mod geom3d;
 pub mod geomtest3d;

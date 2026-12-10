@@ -772,8 +772,8 @@ impl<'a> MeshOptimize2d<'a> {
             return;
         }
         // the elements on each non-segment edge: first and last
-        let mut els_on_edge: std::collections::HashMap<[PointIndex; 2], (SurfaceElementIndex, SurfaceElementIndex)> =
-            std::collections::HashMap::new();
+        let mut els_on_edge: netgen_gprim::fxhash::FxHashMap<[PointIndex; 2], (SurfaceElementIndex, SurfaceElementIndex)> =
+            netgen_gprim::fxhash::FxHashMap::default();
         for &sei in &elements {
             let sel = &self.mesh.surface_elements()[sidx(sei)];
             for j in 0..3 {

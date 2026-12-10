@@ -7,7 +7,7 @@
 //! boundary layers, `FillCloseSurface` for OCC, `ConformToFreeSegments`) do
 //! nothing, as upstream for meshes without geometry.
 
-use std::collections::HashMap;
+use netgen_gprim::fxhash::FxHashMap as HashMap;
 use std::fmt;
 
 use netgen_gprim::geomtest3d::intersect_triangle_triangle;
@@ -278,7 +278,7 @@ pub fn check_overlapping_boundary(mesh: &mut Mesh) -> bool {
 /// Is every edge of the open elements used once in each direction?
 /// Returns 0 if so, else 2 (`Mesh::CheckConsistentBoundary`).
 pub fn check_consistent_boundary(mesh: &Mesh) -> i32 {
-    let mut edges: HashMap<[PointIndex; 2], i32> = HashMap::new();
+    let mut edges: HashMap<[PointIndex; 2], i32> = HashMap::default();
     for sel in mesh.open_elements() {
         let np = sel.np();
         for j in 0..np {

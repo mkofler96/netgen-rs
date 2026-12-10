@@ -237,6 +237,28 @@ impl<K: ChtKey, V: Copy + Default> ClosedHashTable<K, V> {
         }
     }
 
+    /// Empties a table whose used slots are all listed in `slots` and gives
+    /// it at least `asize` slots, reusing its memory: the same as
+    /// [`new(asize)`](Self::new) without touching every slot. `slots` is
+    /// ignored when the table grew since (all slots are cleared then).
+    pub fn reset(&mut self, slots: &[usize], grown: bool, asize: usize) {
+        if grown {
+            self.hash.fill(K::invalid());
+        } else {
+            for &pos in slots {
+                self.hash[pos] = K::invalid();
+            }
+        }
+        let size = round_up2(asize);
+        if self.hash.len() < size {
+            self.hash.resize(size, K::invalid());
+            self.cont.resize(size, V::default());
+        }
+        self.size = size;
+        self.mask = size - 1;
+        self.used = 0;
+    }
+
     /// Removes all keys, keeping the size (`DeleteData`).
     pub fn clear(&mut self) {
         self.hash.fill(K::invalid());
@@ -246,6 +268,11 @@ impl<K: ChtKey, V: Copy + Default> ClosedHashTable<K, V> {
     /// The entries in slot order, the order upstream iterates in.
     pub fn iter(&self) -> impl Iterator<Item = (K, V)> + '_ {
         (0..self.size).filter(|&i| self.used_pos(i)).map(|i| (self.hash[i], self.cont[i]))
+    }
+
+    /// The key in slot `pos` (`GetData`'s key).
+    pub fn key_at(&self, pos: usize) -> K {
+        self.hash[pos]
     }
 
     /// The value in slot `pos` (`GetData`).

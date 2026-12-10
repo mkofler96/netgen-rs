@@ -7,7 +7,7 @@
 //! that builds on topology, search trees, local mesh size or curved elements
 //! comes with those modules.
 
-use std::collections::{HashMap, HashSet};
+use netgen_gprim::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use netgen_gprim::Point3;
 
@@ -154,8 +154,8 @@ impl Mesh {
             vertex_regions: Vec::new(),
             ident: Identifications::new(),
             lockedpoints: Vec::new(),
-            segmentht: HashMap::new(),
-            surfelementht: HashMap::new(),
+            segmentht: HashMap::default(),
+            surfelementht: HashMap::default(),
             illegal_trigs: None,
             topology_numbering: TopologyNumbering::default(),
             topology_options: crate::meshtopology::TopologyOptions::default(),
@@ -507,7 +507,7 @@ impl Mesh {
                     self.surfelements[i].set_next_element(first);
                     self.face_regions[ind].firstelement = *sei;
                 }
-                let mut split_ed_cache: HashMap<(i32, i32), i32> = HashMap::new();
+                let mut split_ed_cache: HashMap<(i32, i32), i32> = HashMap::default();
                 for si in 0..self.segments.len() {
                     let seg = self.segments[si];
                     if test(&usedp, seg[0]) && test(&usedp, seg[1]) {
@@ -1117,7 +1117,7 @@ impl Mesh {
     /// illegal; returns the number of duplicates (`FindIllegalTrigs`). The
     /// marks stay until the next call.
     pub fn find_illegal_trigs(&mut self) -> usize {
-        let mut seen: HashMap<[PointIndex; 3], bool> = HashMap::new();
+        let mut seen: HashMap<[PointIndex; 3], bool> = HashMap::default();
         let mut cnt = 0;
         for sel in &self.surfelements {
             if sel.is_deleted() {

@@ -63,7 +63,7 @@ pub struct SurfaceChart<'a> {
     vmax: f64,
     /// Normals already evaluated, by the bits of their geometry
     /// information: the front transforms the same points again and again.
-    normals: std::cell::RefCell<std::collections::HashMap<(i32, u64, u64), Vec3>>,
+    normals: std::cell::RefCell<netgen_gprim::fxhash::FxHashMap<(i32, u64, u64), Vec3>>,
 }
 
 impl<'a> SurfaceChart<'a> {
@@ -91,7 +91,7 @@ impl<'a> SurfaceChart<'a> {
             umax,
             vmin,
             vmax,
-            normals: std::cell::RefCell::new(std::collections::HashMap::new()),
+            normals: std::cell::RefCell::new(netgen_gprim::fxhash::FxHashMap::default()),
         }
     }
 

@@ -10,7 +10,7 @@
 //! Upstream's arrays delete by moving the last element into the hole; the
 //! port does the same (`swap_remove`), so element order matches.
 
-use std::collections::HashMap;
+use netgen_gprim::fxhash::{FxHashMap as HashMap, FxHashSet};
 
 use netgen_gprim::adtree::BoxTree;
 use netgen_gprim::geomtest3d::{calc_sphere_center, intersect_tet_triangle};
@@ -562,7 +562,7 @@ fn remove_two_tria_tets(mesh: &Mesh, tempels: &mut Vec<DelaunayTet>) -> Vec<usiz
         row.sort();
     }
 
-    let mut face_table = std::collections::HashSet::new();
+    let mut face_table = FxHashSet::default();
     for &ei in &tets3 {
         for j in 0..4 {
             let i3 = tempels[ei].face(j);
@@ -711,7 +711,7 @@ fn remove_intersecting(mesh: &Mesh, tempels: &mut Vec<DelaunayTet>, openels: &[u
 /// by open faces) by the inside test of the first tet's centroid and removes
 /// the outer ones.
 fn remove_outer(mesh: &Mesh, tempels: &mut Vec<DelaunayTet>, adfront: &AdFront3) {
-    let boundaryfaces: std::collections::HashSet<[PointIndex; 3]> =
+    let boundaryfaces: FxHashSet<[PointIndex; 3]> =
         mesh.open_elements().iter().map(|tri| sorted3([tri[0], tri[1], tri[2]])).collect();
     for el in tempels.iter_mut() {
         el.nb = [0; 4];
@@ -728,7 +728,7 @@ fn remove_outer(mesh: &Mesh, tempels: &mut Vec<DelaunayTet>, adfront: &AdFront3)
 
     for p in 0..np {
         let pi = PointIndex::from_usize(p);
-        let mut faceht: HashMap<[PointIndex; 3], (i32, i32)> = HashMap::new();
+        let mut faceht: HashMap<[PointIndex; 3], (i32, i32)> = HashMap::default();
         for &i in &elsonpoint[p] {
             for j in 1..=4 {
                 let el = tempels[(i - 1) as usize];

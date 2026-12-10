@@ -3,7 +3,7 @@
 //! (`FindOpenElements`), boundary edges, `FreeOpenElementsEnvironment` and
 //! `Compress`.
 
-use std::collections::HashMap;
+use netgen_gprim::fxhash::FxHashMap as HashMap;
 
 use crate::element::{Element2d, ElementType, PointType, Segment};
 use crate::hashtable::ClosedHashTable;
@@ -73,26 +73,51 @@ impl Mesh {
     pub fn find_open_elements(&mut self, dom: i32) {
         let np = self.points().len();
 
-        let mut elsonpoint: Vec<Vec<usize>> = vec![Vec::new(); np];
-        for (ei, el) in self.volume_elements().iter().enumerate() {
-            if el.is_deleted() {
-                continue;
-            }
-            if dom == 0 || dom == el.index().nr1() {
+        // per point the elements that list it first (tets: their two
+        // smallest points), ascending, as flat rows
+        let in_dom = |el: &crate::element::Element| !el.is_deleted() && (dom == 0 || dom == el.index().nr1());
+        let tet_keys = |el: &crate::element::Element| {
+            let mut i4 = [el[0], el[1], el[2], el[3]];
+            i4.sort();
+            [i4[0], i4[1]]
+        };
+        let mut el_start = vec![0usize; np + 1];
+        for el in self.volume_elements() {
+            if in_dom(el) {
                 if el.np() == 4 {
-                    let mut i4 = [el[0], el[1], el[2], el[3]];
-                    i4.sort();
-                    elsonpoint[pidx(i4[0])].push(ei);
-                    elsonpoint[pidx(i4[1])].push(ei);
+                    for pi in tet_keys(el) {
+                        el_start[pidx(pi) + 1] += 1;
+                    }
                 } else {
                     for &pi in el.pnums() {
-                        elsonpoint[pidx(pi)].push(ei);
+                        el_start[pidx(pi) + 1] += 1;
                     }
                 }
             }
         }
-        for row in &mut elsonpoint {
-            row.sort();
+        for i in 0..np {
+            el_start[i + 1] += el_start[i];
+        }
+        let mut el_rows = vec![0usize; el_start[np]];
+        {
+            let mut fill = el_start.clone();
+            let mut put = |pi: PointIndex, ei: usize| {
+                el_rows[fill[pidx(pi)]] = ei;
+                fill[pidx(pi)] += 1;
+            };
+            for (ei, el) in self.volume_elements().iter().enumerate() {
+                if in_dom(el) {
+                    if el.np() == 4 {
+                        for pi in tet_keys(el) {
+                            put(pi, ei);
+                        }
+                    } else {
+                        for &pi in el.pnums() {
+                            put(pi, ei);
+                        }
+                    }
+                }
+            }
         }
 
         let hasface: Vec<bool> = self
@@ -104,26 +129,62 @@ impl Mesh {
             })
             .collect();
 
-        let mut selsonpoint: Vec<Vec<usize>> = vec![Vec::new(); np];
-        for (sii, hel) in self.surface_elements().iter().enumerate() {
-            if hasface[hel.index().idx().expect("surface element without face descriptor")] {
-                let mut mini = 0;
-                for j in 1..hel.np() {
-                    if hel[j] < hel[mini] {
-                        mini = j;
-                    }
+        // the surface elements by their smallest point
+        let sel_first = |hel: &Element2d| {
+            let mut mini = 0;
+            for j in 1..hel.np() {
+                if hel[j] < hel[mini] {
+                    mini = j;
                 }
-                selsonpoint[pidx(hel[mini])].push(sii);
+            }
+            hel[mini]
+        };
+        let sel_used =
+            |hel: &Element2d| hasface[hel.index().idx().expect("surface element without face descriptor")];
+        let mut sel_start = vec![0usize; np + 1];
+        for hel in self.surface_elements() {
+            if sel_used(hel) {
+                sel_start[pidx(sel_first(hel)) + 1] += 1;
+            }
+        }
+        for i in 0..np {
+            sel_start[i + 1] += sel_start[i];
+        }
+        let mut sel_rows = vec![0usize; sel_start[np]];
+        {
+            let mut fill = sel_start.clone();
+            for (sii, hel) in self.surface_elements().iter().enumerate() {
+                if sel_used(hel) {
+                    let p = pidx(sel_first(hel));
+                    sel_rows[fill[p]] = sii;
+                    fill[p] += 1;
+                }
             }
         }
 
+        // one table for all points, emptied through the slots it used: the
+        // same slots and order as a new table per point
+        let mut faceht = ClosedHashTable::<[PointIndex; 3], TVal>::new(16);
+        let mut slots: Vec<usize> = Vec::new();
+        let mut grown = false;
         let mut openelements = Vec::new();
-        for (p, (sels, els)) in selsonpoint.iter().zip(&elsonpoint).enumerate() {
+        for p in 0..np {
+            let sels = &sel_rows[sel_start[p]..sel_start[p + 1]];
+            let els = &el_rows[el_start[p]..el_start[p + 1]];
             if sels.len() + els.len() == 0 {
                 continue;
             }
             let pi = PointIndex::from_usize(p);
-            let mut faceht = ClosedHashTable::<[PointIndex; 3], TVal>::new(4 * sels.len() + 8 * els.len() + 16);
+            faceht.reset(&slots, grown, 4 * sels.len() + 8 * els.len() + 16);
+            slots.clear();
+            let size = faceht.size();
+            let mut set = |faceht: &mut ClosedHashTable<[PointIndex; 3], TVal>, k: [PointIndex; 3], v: TVal| {
+                let (pos, created) = faceht.position_create(k);
+                faceht.set_value_at(pos, v);
+                if created {
+                    slots.push(pos);
+                }
+            };
 
             for &sei in sels {
                 let mut hel = self.surface_elements()[sei];
@@ -136,24 +197,43 @@ impl Mesh {
                 if din != 0 && (dom == 0 || dom == din) {
                     hel.normalize_numbering();
                     if hel[0] == pi {
-                        faceht.set([hel[0], hel[1], hel[2]], TVal { index: din, p4: p4(&hel) });
+                        set(&mut faceht, [hel[0], hel[1], hel[2]], TVal { index: din, p4: p4(&hel) });
                     }
                 }
                 if dout != 0 && (dom == 0 || dom == dout) {
                     hel.invert();
                     hel.normalize_numbering();
                     if hel[0] == pi {
-                        faceht.set([hel[0], hel[1], hel[2]], TVal { index: dout, p4: p4(&hel) });
+                        set(&mut faceht, [hel[0], hel[1], hel[2]], TVal { index: dout, p4: p4(&hel) });
                     }
                 }
             }
 
             for &ei in els {
-                let el = self.volume_elements()[ei];
+                let el = &self.volume_elements()[ei];
                 if el.is_deleted() {
                     continue;
                 }
-                if dom == 0 || el.index().nr1() == dom {
+                if (dom == 0 || el.index().nr1() == dom) && el.np() == 4 {
+                    // the general path below with plain arrays: face j
+                    // inverted and normalized
+                    let index = el.index().nr1();
+                    for f in TET_FACES {
+                        let i3 = normalized3([el[f[0]], el[f[2]], el[f[1]]]);
+                        if i3[0] != pi {
+                            continue;
+                        }
+                        if let Some(mut i2) = faceht.get(&i3) {
+                            if i2.index == index {
+                                i2.index = 0;
+                                set(&mut faceht, i3, i2);
+                            }
+                        } else {
+                            let k = normalized3([i3[0], i3[2], i3[1]]);
+                            set(&mut faceht, k, TVal { index, p4: PointIndex::INVALID });
+                        }
+                    }
+                } else if dom == 0 || el.index().nr1() == dom {
                     for j in 1..=el.nfaces() {
                         let mut hel = Element2d::new(ElementType::Trig).unwrap_or_else(|_| unreachable!());
                         el.get_face(j, &mut hel);
@@ -164,7 +244,7 @@ impl Mesh {
                             if let Some(mut i2) = faceht.get(&i3) {
                                 if i2.index == el.index().nr1() {
                                     i2.index = 0;
-                                    faceht.set(i3, i2);
+                                    set(&mut faceht, i3, i2);
                                 }
                                 // upstream reports a third element on the
                                 // face when i2.index == 0
@@ -172,14 +252,14 @@ impl Mesh {
                                 hel.invert();
                                 hel.normalize_numbering();
                                 let p4 = if hel.np() == 3 { PointIndex::INVALID } else { hel[3] };
-                                faceht.set([hel[0], hel[1], hel[2]], TVal { index: el.index().nr1(), p4 });
+                                set(&mut faceht, [hel[0], hel[1], hel[2]], TVal { index: el.index().nr1(), p4 });
                             }
                         }
                     }
                 }
             }
 
-            for (i3, i2) in faceht.iter() {
+            let mut emit = |i3: [PointIndex; 3], i2: TVal| {
                 if i2.index != 0 {
                     let typ = if i2.p4.is_valid() { ElementType::Quad } else { ElementType::Trig };
                     let mut tri = Element2d::new(typ).unwrap_or_else(|_| unreachable!());
@@ -189,6 +269,18 @@ impl Mesh {
                     tri[3] = i2.p4;
                     tri.set_index(FaceRegionIndex::from_nr1(i2.index));
                     openelements.push(tri);
+                }
+            };
+            grown = faceht.size() != size;
+            if grown {
+                for (i3, i2) in faceht.iter() {
+                    emit(i3, i2);
+                }
+            } else {
+                // the used slots in slot order
+                slots.sort_unstable();
+                for &pos in &slots {
+                    emit(faceht.key_at(pos), faceht.value_at(pos));
                 }
             }
         }
@@ -225,7 +317,7 @@ impl Mesh {
         if !rebuild && self.boundaryedges.is_some() {
             return;
         }
-        let mut be = HashMap::new();
+        let mut be = HashMap::default();
         for sel in self.surface_elements() {
             if sel.is_deleted() {
                 continue;
@@ -724,5 +816,22 @@ impl Mesh {
             i -= 1;
         }
         self.rebuild_surface_element_lists();
+    }
+}
+
+/// The points of the faces of a tet, 0-based, as `Element::get_face`
+/// takes them.
+const TET_FACES: [[usize; 3]; 4] = [[1, 2, 3], [2, 0, 3], [0, 1, 3], [1, 0, 2]];
+
+/// `Element2d::normalize_numbering` of a triangle: rotated so the smallest
+/// point comes first.
+#[inline]
+fn normalized3(p: [PointIndex; 3]) -> [PointIndex; 3] {
+    if p[0] < p[1] && p[0] < p[2] {
+        p
+    } else if p[1] < p[2] {
+        [p[1], p[2], p[0]]
+    } else {
+        [p[2], p[0], p[1]]
     }
 }
