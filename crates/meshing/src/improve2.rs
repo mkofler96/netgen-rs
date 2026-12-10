@@ -122,6 +122,61 @@ pub struct MeshOptimize2d<'a> {
     pub(crate) faceindex: FaceRegionIndex,
     pub(crate) metricweight: f64,
     pub(crate) maxbend_cos: f64,
+    /// Tables by point or element of the whole mesh, reused from face to
+    /// face: a pass sets and clears only its face's entries (upstream
+    /// allocates them per face, which costs quadratic time on many faces).
+    pub(crate) scratch: Scratch,
+}
+
+/// Per-pass tables of a [`MeshOptimize2d`], all at their defaults between
+/// passes.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    pub(crate) rows: Vec<Vec<SurfaceElementIndex>>,
+    pdef: Vec<i32>,
+    pangle: Vec<f64>,
+    neighbors: Vec<[(SurfaceElementIndex, i32); 3]>,
+    swapped: Vec<bool>,
+    normals: Vec<Vec3>,
+    fixed: Vec<bool>,
+    pub(crate) mark: Vec<i32>,
+    pub(crate) elocal: Vec<usize>,
+}
+
+/// Fills `rows` (cleared, at least as long as the points) with the sorted
+/// live surface elements of face `fi` at each of its points, like
+/// [`point_to_surface_elements`]; returns those points in ascending order.
+/// Clear the rows of exactly these points when done.
+pub(crate) fn fill_point_rows(
+    mesh: &Mesh,
+    fi: FaceRegionIndex,
+    rows: &mut Vec<Vec<SurfaceElementIndex>>,
+) -> Vec<PointIndex> {
+    if rows.len() < mesh.points().len() {
+        rows.resize(mesh.points().len(), Vec::new());
+    }
+    let mut points = Vec::new();
+    for sei in mesh.surface_elements_of_face(fi) {
+        for &pi in mesh.surface_elements()[sidx(sei)].pnums() {
+            let row = &mut rows[pidx(pi)];
+            if row.is_empty() {
+                points.push(pi);
+            }
+            row.push(sei);
+        }
+    }
+    points.sort();
+    for &pi in &points {
+        rows[pidx(pi)].sort();
+    }
+    points
+}
+
+/// Clears the rows [`fill_point_rows`] filled.
+pub(crate) fn clear_point_rows(rows: &mut [Vec<SurfaceElementIndex>], points: &[PointIndex]) {
+    for &pi in points {
+        rows[pidx(pi)].clear();
+    }
 }
 
 /// For each point the (live) surface elements of a face containing it,
@@ -150,7 +205,14 @@ fn check_mixed_element(mesh: &Mesh, seia: &[SurfaceElementIndex]) -> bool {
 impl<'a> MeshOptimize2d<'a> {
     /// An optimizer for all faces of `mesh` (`MeshOptimize2d(mesh)`).
     pub fn new(mesh: &'a mut Mesh, geo: &'a dyn SurfaceGeometry) -> Self {
-        Self { mesh, geo, faceindex: FaceRegionIndex::INVALID, metricweight: 0.0, maxbend_cos: -2.0 }
+        Self {
+            mesh,
+            geo,
+            faceindex: FaceRegionIndex::INVALID,
+            metricweight: 0.0,
+            maxbend_cos: -2.0,
+            scratch: Scratch::default(),
+        }
     }
 
     /// The mesh.
@@ -317,11 +379,17 @@ impl<'a> MeshOptimize2d<'a> {
 
         let nse = self.mesh.surface_elements().len();
         let np = self.mesh.points().len();
-        let mut neighbors = vec![[(SurfaceElementIndex::INVALID, 0i32); 3]; nse];
-        let elements_on_node = point_to_surface_elements(self.mesh, self.faceindex);
-        let mut swapped = vec![false; nse];
-        let mut pdef = vec![0i32; np];
-        let mut pangle = vec![0.0f64; np];
+        let mut sc = std::mem::take(&mut self.scratch);
+        let face_points = fill_point_rows(self.mesh, self.faceindex, &mut sc.rows);
+        sc.neighbors.resize(sc.neighbors.len().max(nse), [(SurfaceElementIndex::INVALID, 0i32); 3]);
+        sc.swapped.resize(sc.swapped.len().max(nse), false);
+        sc.pdef.resize(sc.pdef.len().max(np), 0);
+        sc.pangle.resize(sc.pangle.len().max(np), 0.0);
+        let elements_on_node = &sc.rows;
+        let neighbors = &mut sc.neighbors;
+        let swapped = &mut sc.swapped;
+        let pdef = &mut sc.pdef;
+        let pangle = &mut sc.pangle;
         const MINANGLE: [f64; 8] = [0.0, 1.481, 2.565, 3.627, 4.683, 5.736, 7.0, 9.0];
 
         let p = |m: &Mesh, pi: PointIndex| *m.points()[pidx(pi)].point();
@@ -404,17 +472,34 @@ impl<'a> MeshOptimize2d<'a> {
                     continue;
                 }
                 for o1 in 0..3 {
-                    if self.edge_swapping_one(usemetric, &neighbors, &mut swapped, t1, o1, t, &mut pdef, true) {
+                    if self.edge_swapping_one(usemetric, neighbors, swapped, t1, o1, t, pdef, true) {
                         candidates.push((t1, o1));
                     }
                 }
             }
             candidates.sort();
             for (t1, o1) in candidates {
-                done |= self.edge_swapping_one(usemetric, &neighbors, &mut swapped, t1, o1, t, &mut pdef, false);
+                done |= self.edge_swapping_one(usemetric, neighbors, swapped, t1, o1, t, pdef, false);
             }
             t -= 1;
         }
+
+        // back to the defaults: the face's elements and points (swaps keep
+        // to them)
+        for &sei in &seia {
+            sc.neighbors[sidx(sei)] = [(SurfaceElementIndex::INVALID, 0i32); 3];
+            sc.swapped[sidx(sei)] = false;
+            for &pi in self.mesh.surface_elements()[sidx(sei)].pnums() {
+                sc.pdef[pidx(pi)] = 0;
+                sc.pangle[pidx(pi)] = 0.0;
+            }
+        }
+        for &pi in &face_points {
+            sc.pdef[pidx(pi)] = 0;
+            sc.pangle[pidx(pi)] = 0.0;
+        }
+        clear_point_rows(&mut sc.rows, &face_points);
+        self.scratch = sc;
     }
 
     /// Tries to collapse the edge `pi1 pi2` by moving `pi2` into `pi1`
@@ -581,12 +666,15 @@ impl<'a> MeshOptimize2d<'a> {
             return;
         }
         let np = self.mesh.points().len();
-        let elementsonnode = point_to_surface_elements(self.mesh, self.faceindex);
+        let mut sc = std::mem::take(&mut self.scratch);
+        let face_points = fill_point_rows(self.mesh, self.faceindex, &mut sc.rows);
+        let elementsonnode = &sc.rows;
 
+        // the face's points in ascending order: the only non-empty rows
         let mut edges: Vec<(PointIndex, PointIndex)> = Vec::new();
         let mut local: Vec<(PointIndex, PointIndex)> = Vec::new();
-        for (p, row) in elementsonnode.iter().enumerate() {
-            let pi = PointIndex::from_usize(p);
+        for &pi in &face_points {
+            let row = &elementsonnode[pidx(pi)];
             local.clear();
             for &ei in row {
                 let elem = &self.mesh.surface_elements()[sidx(ei)];
@@ -608,12 +696,22 @@ impl<'a> MeshOptimize2d<'a> {
             edges.extend_from_slice(&local);
         }
 
-        let mut fixed: Vec<bool> = self.mesh.points().iter().map(|p| p.typ() != PointType::Surface).collect();
-        for &pi in self.mesh.locked_points() {
-            fixed[pidx(pi)] = true;
+        // fixed and normals are read and written at the face's points only
+        sc.fixed.resize(sc.fixed.len().max(np), false);
+        sc.normals.resize(sc.normals.len().max(np), Vec3::splat(0.0));
+        let fixed = &mut sc.fixed;
+        for &pi in &face_points {
+            fixed[pidx(pi)] = self.mesh.points()[pidx(pi)].typ() != PointType::Surface;
         }
-        let mut normals = vec![Vec3::splat(0.0); np];
-        for (p, row) in elementsonnode.iter().enumerate() {
+        for &pi in self.mesh.locked_points() {
+            if !elementsonnode[pidx(pi)].is_empty() {
+                fixed[pidx(pi)] = true;
+            }
+        }
+        let normals = &mut sc.normals;
+        for &pi in &face_points {
+            let p = pidx(pi);
+            let row = &elementsonnode[p];
             if let Some(&first) = row.first() {
                 let hel = &self.mesh.surface_elements()[sidx(first)];
                 let pi = PointIndex::from_usize(p);
@@ -629,11 +727,11 @@ impl<'a> MeshOptimize2d<'a> {
 
         let mut candidates: Vec<(f64, i64)> = Vec::new();
         for (i, &(pi1, pi2)) in edges.iter().enumerate() {
-            let d = self.combine_improve_edge(&elementsonnode, &normals, &mut fixed, pi1, pi2, true);
+            let d = self.combine_improve_edge(elementsonnode, normals, fixed, pi1, pi2, true);
             if d < 0.0 {
                 candidates.push((d, i as i64));
             }
-            let d = self.combine_improve_edge(&elementsonnode, &normals, &mut fixed, pi2, pi1, true);
+            let d = self.combine_improve_edge(elementsonnode, normals, fixed, pi2, pi1, true);
             if d < 0.0 {
                 candidates.push((d, -(i as i64)));
             }
@@ -644,8 +742,14 @@ impl<'a> MeshOptimize2d<'a> {
             if ei < 0 {
                 std::mem::swap(&mut pi1, &mut pi2);
             }
-            self.combine_improve_edge(&elementsonnode, &normals, &mut fixed, pi1, pi2, false);
+            self.combine_improve_edge(elementsonnode, normals, fixed, pi1, pi2, false);
         }
+        for &pi in &face_points {
+            sc.fixed[pidx(pi)] = false;
+            sc.normals[pidx(pi)] = Vec3::splat(0.0);
+        }
+        clear_point_rows(&mut sc.rows, &face_points);
+        self.scratch = sc;
     }
 
     /// Splits each illegal triangle and its neighbour across its longest
