@@ -332,9 +332,94 @@ fn illegal_edge_list(mesh: &mut Mesh, elementsonnode: &[Vec<ElementIndex>]) -> V
     edges
 }
 
-/// The volume optimizer (`MeshOptimize3d`).
-pub struct MeshOptimize3d<'a> {
-    mesh: &'a mut Mesh,
+/// What the edge and face steps of [`MeshOptimize3d`] do to the mesh besides
+/// reading it: the legality and boundary queries, which cache, and the
+/// changes of an applied step.
+pub trait OptMesh: std::ops::Deref<Target = Mesh> {
+    /// [`Mesh::legal_tet`].
+    fn legal_tet(&mut self, el: &mut Element) -> bool;
+    /// [`Mesh::legal_tet_at`].
+    fn legal_tet_at(&mut self, ei: ElementIndex) -> bool;
+    /// [`Mesh::boundary_edge`].
+    fn boundary_edge(&mut self, pi1: PointIndex, pi2: PointIndex) -> bool;
+    /// [`Mesh::volume_element_mut`].
+    fn volume_element_mut(&mut self, ei: ElementIndex) -> Option<&mut Element>;
+    /// [`Mesh::add_volume_element`].
+    fn add_volume_element(&mut self, el: Element) -> ElementIndex;
+    /// [`Mesh::add_point`].
+    fn add_point(&mut self, p: Point3) -> PointIndex;
+    /// [`Mesh::points_mut`].
+    fn points_mut(&mut self) -> &mut [MeshPoint];
+}
+
+impl OptMesh for &mut Mesh {
+    fn legal_tet(&mut self, el: &mut Element) -> bool {
+        Mesh::legal_tet(self, el)
+    }
+    fn legal_tet_at(&mut self, ei: ElementIndex) -> bool {
+        Mesh::legal_tet_at(self, ei)
+    }
+    fn boundary_edge(&mut self, pi1: PointIndex, pi2: PointIndex) -> bool {
+        Mesh::boundary_edge(self, pi1, pi2)
+    }
+    fn volume_element_mut(&mut self, ei: ElementIndex) -> Option<&mut Element> {
+        Mesh::volume_element_mut(self, ei)
+    }
+    fn add_volume_element(&mut self, el: Element) -> ElementIndex {
+        Mesh::add_volume_element(self, el)
+    }
+    fn add_point(&mut self, p: Point3) -> PointIndex {
+        Mesh::add_point(self, p)
+    }
+    fn points_mut(&mut self) -> &mut [MeshPoint] {
+        Mesh::points_mut(self)
+    }
+}
+
+/// The mesh as a check pass sees it: queries answer without caching (the
+/// answers don't depend on when they are asked: no point moves and the
+/// boundary stays during a pass), and nothing may change it.
+struct MeshView<'m>(&'m Mesh);
+
+impl std::ops::Deref for MeshView<'_> {
+    type Target = Mesh;
+    fn deref(&self) -> &Mesh {
+        self.0
+    }
+}
+
+impl OptMesh for MeshView<'_> {
+    fn legal_tet(&mut self, el: &mut Element) -> bool {
+        // like `Mesh::legal_tet`: the element is the caller's copy
+        let legal = self.0.legal_tet_cached_or_computed(el);
+        el.set_illegal(!legal);
+        legal
+    }
+    fn legal_tet_at(&mut self, ei: ElementIndex) -> bool {
+        self.0.legal_tet_cached_or_computed(&self.0.volume_elements()[eidx(ei)])
+    }
+    fn boundary_edge(&mut self, pi1: PointIndex, pi2: PointIndex) -> bool {
+        self.0.boundary_edge_built(pi1, pi2).expect("boundary edges not built")
+    }
+    fn volume_element_mut(&mut self, _: ElementIndex) -> Option<&mut Element> {
+        unreachable!("a check pass changes no element")
+    }
+    fn add_volume_element(&mut self, _: Element) -> ElementIndex {
+        unreachable!("a check pass adds no element")
+    }
+    fn add_point(&mut self, _: Point3) -> PointIndex {
+        unreachable!("a check pass adds no point")
+    }
+    fn points_mut(&mut self) -> &mut [MeshPoint] {
+        unreachable!("a check pass moves no point")
+    }
+}
+
+/// The volume optimizer (`MeshOptimize3d`). `M` is how it holds the mesh:
+/// `&mut Mesh` normally, a read-only view for the check passes that run on
+/// several threads.
+pub struct MeshOptimize3d<'a, M = &'a mut Mesh> {
+    mesh: M,
     mp: &'a MeshingParameters,
     goal: OptimizeGoal,
     min_badness: f64,
@@ -353,7 +438,62 @@ struct CombineBufs {
     bad: Vec<f64>,
 }
 
-impl<'a> MeshOptimize3d<'a> {
+impl<'a> MeshOptimize3d<'a, &'a mut Mesh> {
+    /// The check pass of a step: `eval(optimizer, scratch, i, out)` for every
+    /// `i < n`, on a read-only optimizer, pushing candidates to `out`; the
+    /// candidates in order of `i`. Upstream runs it in parallel as well. The
+    /// optimizers see the mesh through a [`MeshView`] and each has its own
+    /// copy of the badness cache; nothing they cache would differ from what
+    /// a sequential pass caches, so the candidates are the same. Contiguous
+    /// chunks on scoped threads where there are any (not on wasm32).
+    fn check_pass<S, T>(
+        &mut self,
+        n: usize,
+        scratch: S,
+        eval: impl Fn(&mut MeshOptimize3d<'_, MeshView<'_>>, &mut S, usize, &mut Vec<(f64, T)>) + Sync,
+    ) -> Vec<(f64, T)>
+    where
+        S: Clone + Send,
+        T: Send,
+    {
+        self.ensure_badness_size();
+        let (mesh, mp, goal, min_badness, badness) = (&*self.mesh, self.mp, self.goal, self.min_badness, &self.badness);
+        let run = |range: std::ops::Range<usize>, mut scratch: S| {
+            let mut opt = MeshOptimize3d {
+                mesh: MeshView(mesh),
+                mp,
+                goal,
+                min_badness,
+                badness: badness.clone(),
+                combine_bufs: CombineBufs::default(),
+            };
+            let mut out = Vec::new();
+            for i in range {
+                eval(&mut opt, &mut scratch, i, &mut out);
+            }
+            out
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+            if threads > 1 && n >= 1024 {
+                let chunk = n.div_ceil(threads);
+                return std::thread::scope(|scope| {
+                    let run = &run;
+                    let handles: Vec<_> = (0..n)
+                        .step_by(chunk)
+                        .map(|lo| {
+                            let scratch = scratch.clone();
+                            scope.spawn(move || run(lo..(lo + chunk).min(n), scratch))
+                        })
+                        .collect();
+                    handles.into_iter().flat_map(|h| h.join().expect("check pass thread panicked")).collect()
+                });
+            }
+        }
+        run(0..n, scratch)
+    }
+
     /// An optimizer for `mesh` (`MeshOptimize3d(mesh, mp, goal)`).
     pub fn new(mesh: &'a mut Mesh, mp: &'a MeshingParameters, goal: OptimizeGoal) -> Self {
         Self { mesh, mp, goal, min_badness: 0.0, badness: Vec::new(), combine_bufs: CombineBufs::default() }
@@ -364,6 +504,361 @@ impl<'a> MeshOptimize3d<'a> {
         self.mesh
     }
 
+    /// `Mesh::Compress` keeping the badness cache aligned (`CompressMesh`).
+    fn compress_mesh(&mut self) {
+        self.ensure_badness_size();
+        let mut old_of_new: Vec<usize> = (0..self.badness.len()).collect();
+        let mut n = old_of_new.len();
+        let mut i = 0;
+        while i < n {
+            let el = &self.mesh.volume_elements()[old_of_new[i]];
+            if !el[0].is_valid() || el.is_deleted() {
+                n -= 1;
+                old_of_new[i] = old_of_new[n];
+            } else {
+                i += 1;
+            }
+        }
+        self.badness = (0..n).map(|i| self.badness[old_of_new[i]]).collect();
+        self.mesh.compress();
+    }
+
+    /// Edge swapping over the whole mesh (`SwapImprove`): candidate edges
+    /// are evaluated on the current mesh, then applied from the best
+    /// improvement on. With the conformity goal, open elements closed by new
+    /// tets are removed. Ends with `Compress`.
+    pub fn swap_improve(&mut self, working_elements: Option<&[bool]>) {
+        self.mesh.build_boundary_edges(false);
+        let np = self.mesh.points().len();
+        let mut free_points = vec![false; np];
+        for el in self.mesh.volume_elements() {
+            if el.flags.fixed || el.typ() != ElementType::Tet {
+                continue;
+            }
+            let dom = self.mp.only3d_domain_nr;
+            if dom != 0 && dom != el.index().nr1() {
+                continue;
+            }
+            for &pi in el.pnums() {
+                free_points[pi.idx().expect("invalid point")] = true;
+            }
+        }
+        let elementsonnode = self.mesh.point_to_element_table(Some(&free_points), self.mp.only3d_domain_nr);
+
+        let mut faces: HashMap<[PointIndex; 3], i32> = HashMap::default();
+        if self.goal == OptimizeGoal::Conform {
+            for (i, hel) in self.mesh.open_elements().iter().enumerate() {
+                faces.insert(sorted3([hel[0], hel[1], hel[2]]), i as i32 + 1);
+            }
+        }
+
+        let edges = if self.goal == OptimizeGoal::Legal {
+            illegal_edge_list(self.mesh, &elementsonnode)
+        } else {
+            build_edge_list(self.mesh, &elementsonnode)
+        };
+        self.update_badness();
+        let num_elements_before = self.mesh.volume_elements().len();
+
+        let mut candidates = self.check_pass(edges.len(), (), |o, (), i, out| {
+            let (pi0, pi1) = edges[i];
+            let d = o.swap_improve_edge(working_elements, &elementsonnode, &faces, pi0, pi1, true);
+            if d < 0.0 {
+                out.push((d, i));
+            }
+        });
+        sort_candidates(&mut candidates);
+        for &(_, i) in &candidates {
+            let (pi0, pi1) = edges[i];
+            self.swap_improve_edge(working_elements, &elementsonnode, &faces, pi0, pi1, false);
+        }
+
+        if self.goal == OptimizeGoal::Conform {
+            let ne = self.mesh.volume_elements().len();
+            let mut closed = Vec::new();
+            for ei in num_elements_before..ne {
+                let el = self.mesh.volume_elements()[ei];
+                for i in 1..=4 {
+                    let mut sel = Element2d::default();
+                    el.get_face(i, &mut sel);
+                    if let Some(&f) = faces.get(&sorted3([sel[0], sel[1], sel[2]])) {
+                        closed.push((f - 1) as usize);
+                    }
+                }
+            }
+            let open = self.mesh.open_elements_mut();
+            for i in closed {
+                open[i].delete();
+            }
+            let mut i = open.len();
+            while i > 0 {
+                i -= 1;
+                if open[i].is_deleted() {
+                    open.swap_remove(i);
+                }
+            }
+            self.mesh.delete_boundary_edges();
+        }
+        self.compress_mesh();
+    }
+
+    /// Edge collapsing over the whole mesh (`CombineImprove`); ends with
+    /// `Compress` and `MarkIllegalElements`.
+    pub fn combine_improve(&mut self) {
+        self.mesh.build_boundary_edges(false);
+        let np = self.mesh.points().len();
+        let mut is_point_removed = vec![false; np];
+        self.update_badness();
+        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        let edges = build_edge_list(self.mesh, &elementsonnode);
+
+        let mut candidates = self.check_pass(edges.len(), vec![false; np], |o, removed, i, out| {
+            let (p0, p1) = edges[i];
+            let d = o.combine_improve_edge(&elementsonnode, p0, p1, removed, true);
+            if d < 0.0 {
+                out.push((d, i));
+            }
+        });
+        sort_candidates(&mut candidates);
+        for &(_, i) in &candidates {
+            let (p0, p1) = edges[i];
+            self.combine_improve_edge(&elementsonnode, p0, p1, &mut is_point_removed, false);
+        }
+        self.compress_mesh();
+        self.mesh.mark_illegal_elements(0);
+    }
+
+    /// Edge splitting over the whole mesh (`SplitImprove`); ends with
+    /// `Compress` (which drops the placeholder point again).
+    pub fn split_improve(&mut self) {
+        let badmax = 0.0;
+        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        self.mesh.build_boundary_edges(false);
+        self.update_badness();
+        let edges = if self.goal == OptimizeGoal::Legal {
+            illegal_edge_list(self.mesh, &elementsonnode)
+        } else {
+            build_edge_list(self.mesh, &elementsonnode)
+        };
+        let ptmp = self.mesh.add_point(Point3::new(0.0, 0.0, 0.0));
+
+        let mut candidates = self.check_pass(edges.len(), Vec::new(), |o, locfaces, i, out| {
+            let (p0, p1) = edges[i];
+            let d = o.split_improve_edge(&elementsonnode, locfaces, badmax, p0, p1, ptmp, true);
+            if d < 0.0 {
+                out.push((d, i));
+            }
+        });
+        let mut locfaces = Vec::new();
+        sort_candidates(&mut candidates);
+        for &(_, i) in &candidates {
+            let (p0, p1) = edges[i];
+            self.split_improve_edge(&elementsonnode, &mut locfaces, badmax, p0, p1, ptmp, false);
+        }
+        self.compress_mesh();
+        if self.goal == OptimizeGoal::Quality {
+            for i in 0..self.mesh.volume_elements().len() {
+                self.mesh.legal_tet_at(ElementIndex::from_usize(i));
+            }
+        }
+    }
+
+    /// 2 -> 3 face swapping over the whole mesh (`SwapImprove2`); ends with
+    /// `Compress`.
+    pub fn swap_improve2(&mut self, conform_segments: bool) {
+        if !conform_segments && self.goal == OptimizeGoal::Conform {
+            return;
+        }
+        self.mesh.build_boundary_edges(false);
+        let np = self.mesh.points().len();
+        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        let partners = face_partners(self.mesh, &elementsonnode);
+        let partners = partners.as_deref();
+        let mut belementsonnode: Vec<Vec<usize>> = vec![Vec::new(); np];
+        for (sei, sel) in self.mesh.surface_elements().iter().enumerate() {
+            for j in 0..3 {
+                belementsonnode[pidx(sel[j])].push(sei);
+            }
+        }
+        self.update_badness();
+
+        let ne = self.mesh.volume_elements().len();
+        let mut candidates = self.check_pass(ne, (), |o, (), i, out| {
+            let eli1 = ElementIndex::from_usize(i);
+            let el = &o.mesh.volume_elements()[i];
+            if el.flags.fixed || el.typ() != ElementType::Tet {
+                return;
+            }
+            let idx = el.index().nr1();
+            if o.goal == OptimizeGoal::Legal && o.mesh.legal_tet_at(eli1) {
+                return;
+            }
+            let dom = o.mp.only3d_domain_nr;
+            if dom != 0 && dom != idx {
+                return;
+            }
+            for j in 0..4 {
+                let d =
+                    o.swap_improve2_face(eli1, j, &elementsonnode, &belementsonnode, partners, conform_segments, true);
+                if d < 0.0 {
+                    out.push((d, (eli1, j)));
+                }
+            }
+        });
+        sort_candidates(&mut candidates);
+        for &(_, (eli, j)) in &candidates {
+            if self.mesh.volume_elements()[eidx(eli)].is_deleted() {
+                continue;
+            }
+            self.swap_improve2_face(eli, j, &elementsonnode, &belementsonnode, partners, conform_segments, false);
+        }
+        self.compress_mesh();
+    }
+
+    /// Removes a very flat tet whose two opposite edges nearly cross by
+    /// splitting both edges at a common new point (`SplitImprove2Element`).
+    fn split_improve2_element(
+        &mut self,
+        ei: ElementIndex,
+        elements_of_point: &[Vec<ElementIndex>],
+        check_only: bool,
+    ) -> f64 {
+        let el = self.mesh.volume_elements()[eidx(ei)];
+        if el.typ() != ElementType::Tet {
+            return 0.0;
+        }
+        if self.get_badness(ei) < 100.0 {
+            return 0.0;
+        }
+        let pt = |m: &Mesh, pi: PointIndex| *m.points()[pidx(pi)].point();
+
+        let mut minedge: i32 = -1;
+        let mut mindist = 1e99;
+        let mut minlam0 = 0.0;
+        let mut minlam1 = 0.0;
+        for i in 0..3 {
+            let pi0 = el[TETEDGES[i][0]];
+            let pi1 = el[TETEDGES[i][1]];
+            let pi2 = el[TETEDGES[5 - i][0]];
+            let pi3 = el[TETEDGES[5 - i][1]];
+            let (dist, lam0, lam1) =
+                min_dist_ll2(&pt(self.mesh, pi0), &pt(self.mesh, pi1), &pt(self.mesh, pi2), &pt(self.mesh, pi3));
+            if dist < mindist {
+                mindist = dist;
+                minedge = i as i32;
+                minlam0 = lam0;
+                minlam1 = lam1;
+            }
+        }
+        if minedge == -1 {
+            return 0.0;
+        }
+        let me = minedge as usize;
+        let pi0 = el[TETEDGES[me][0]];
+        let pi1 = el[TETEDGES[me][1]];
+        let pi2 = el[TETEDGES[5 - me][0]];
+        let pi3 = el[TETEDGES[5 - me][1]];
+        if self.mesh.boundary_edge(pi0, pi1) || self.mesh.boundary_edge(pi2, pi3) {
+            return 0.0;
+        }
+
+        // Quirk kept from upstream: the parameters of edge `minedge` are
+        // applied to the edges 0-1 and 2-3 of the element.
+        let p: [Point3; 4] = std::array::from_fn(|i| pt(self.mesh, el[i]));
+        let center = center2(&(p[0] + (p[1] - p[0]) * minlam0), &(p[2] + (p[3] - p[2]) * minlam1));
+
+        let mut has_both_points0: Vec<ElementIndex> = Vec::new();
+        let mut has_both_points1: Vec<ElementIndex> = Vec::new();
+        for (row, other, list) in [(pi0, pi1, &mut has_both_points0), (pi2, pi3, &mut has_both_points1)] {
+            for &e in &elements_of_point[pidx(row)] {
+                let elem = &self.mesh.volume_elements()[eidx(e)];
+                if elem.is_deleted() {
+                    return 0.0;
+                }
+                if e == ei {
+                    continue;
+                }
+                if elem.typ() != ElementType::Tet {
+                    return 0.0;
+                }
+                if (elem.pnums()[..4].contains(&other) || (elem.np() == 5 && elem[4] == other)) && !list.contains(&e) {
+                    list.push(e);
+                }
+            }
+        }
+
+        let mut badness_before = f64::from(self.get_badness(ei));
+        let mut badness_after = 0.0;
+        for (list, a, b) in [(&has_both_points0, pi0, pi1), (&has_both_points1, pi2, pi3)] {
+            for &e in list {
+                let elem = self.mesh.volume_elements()[eidx(e)];
+                if elem.typ() != ElementType::Tet {
+                    return 0.0;
+                }
+                badness_before += f64::from(self.get_badness(e));
+                badness_after += split_element_badness(self.mesh.points(), self.mp, &elem, a, b, &center);
+            }
+        }
+        if check_only {
+            return badness_after - badness_before;
+        }
+        if badness_after < badness_before {
+            let pinew = self.mesh.add_point(center);
+            let o = self.mesh.volume_element_mut(ei).unwrap_or_else(|| unreachable!());
+            o.touch();
+            o.delete();
+            for (list, a, b) in [(&has_both_points0, pi0, pi1), (&has_both_points1, pi2, pi3)] {
+                for &e in list {
+                    let old = self.mesh.volume_elements()[eidx(e)];
+                    for nel in split_element(old, a, b, pinew) {
+                        self.mesh.add_volume_element(nel);
+                    }
+                    self.mesh.volume_element_mut(e).unwrap_or_else(|| unreachable!()).delete();
+                }
+            }
+        }
+        badness_after - badness_before
+    }
+
+    /// Splits very flat tets over the whole mesh (`SplitImprove2`); ends
+    /// with `Compress` if anything changed.
+    pub fn split_improve2(&mut self) {
+        let ne = self.mesh.volume_elements().len();
+        let elements_of_point = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
+        self.update_badness();
+        self.mesh.build_boundary_edges(false);
+
+        let mut candidates: Vec<(f64, ElementIndex)> = Vec::new();
+        for i in 0..ne {
+            let ei = ElementIndex::from_usize(i);
+            let dom = self.mp.only3d_domain_nr;
+            if dom != 0 && dom != self.mesh.volume_elements()[i].index().nr1() {
+                continue;
+            }
+            let d = self.split_improve2_element(ei, &elements_of_point, true);
+            if d < 0.0 {
+                candidates.push((d, ei));
+            }
+        }
+        sort_candidates(&mut candidates);
+        let mut cnt = 0;
+        for &(_, ei) in &candidates {
+            if self.split_improve2_element(ei, &elements_of_point, false) < 0.0 {
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            self.compress_mesh();
+        }
+    }
+
+    /// Smooths the inner points (`ImproveMesh`).
+    pub fn improve_mesh(&mut self) {
+        crate::smoothing3::improve_mesh(self.mesh, self.mp, self.goal);
+    }
+}
+
+impl<M: OptMesh> MeshOptimize3d<'_, M> {
     /// Sets the goal (`SetGoal`).
     pub fn set_goal(&mut self, goal: OptimizeGoal) {
         self.goal = goal;
@@ -388,25 +883,6 @@ impl<'a> MeshOptimize3d<'a> {
             self.badness[i] = calc_bad(self.mesh.points(), &self.mesh.volume_elements()[i], 0.0, self.mp) as f32;
         }
         self.badness[i]
-    }
-
-    /// `Mesh::Compress` keeping the badness cache aligned (`CompressMesh`).
-    fn compress_mesh(&mut self) {
-        self.ensure_badness_size();
-        let mut old_of_new: Vec<usize> = (0..self.badness.len()).collect();
-        let mut n = old_of_new.len();
-        let mut i = 0;
-        while i < n {
-            let el = &self.mesh.volume_elements()[old_of_new[i]];
-            if !el[0].is_valid() || el.is_deleted() {
-                n -= 1;
-                old_of_new[i] = old_of_new[n];
-            } else {
-                i += 1;
-            }
-        }
-        self.badness = (0..n).map(|i| self.badness[old_of_new[i]]).collect();
-        self.mesh.compress();
     }
 
     /// Computes missing badness values; returns the total and maximal
@@ -571,7 +1047,7 @@ impl<'a> MeshOptimize3d<'a> {
         if nsuround == 3 {
             let mut pi3 = PointIndex::INVALID;
             let mut pi4 = PointIndex::INVALID;
-            let elem = vol(self.mesh, hasbothpoints[0]);
+            let elem = vol(&self.mesh, hasbothpoints[0]);
             for l in 0..4 {
                 if elem[l] != pi1 && elem[l] != pi2 {
                     pi4 = pi3;
@@ -586,7 +1062,7 @@ impl<'a> MeshOptimize3d<'a> {
             }
             let mut pi5 = PointIndex::INVALID;
             for k in 0..3 {
-                let elemk = vol(self.mesh, hasbothpoints[k]);
+                let elemk = vol(&self.mesh, hasbothpoints[k]);
                 if elemk.pnums()[..4].contains(&pi4) {
                     for l in 0..4 {
                         if elemk[l] != pi1 && elemk[l] != pi2 && elemk[l] != pi4 {
@@ -628,7 +1104,7 @@ impl<'a> MeshOptimize3d<'a> {
         if nsuround == 4 {
             let mut pi3 = PointIndex::INVALID;
             let mut pi4 = PointIndex::INVALID;
-            let elem1 = vol(self.mesh, hasbothpoints[0]);
+            let elem1 = vol(&self.mesh, hasbothpoints[0]);
             for l in 0..4 {
                 if elem1[l] != pi1 && elem1[l] != pi2 {
                     pi4 = pi3;
@@ -641,7 +1117,7 @@ impl<'a> MeshOptimize3d<'a> {
             }
             let mut pi5 = PointIndex::INVALID;
             for k in 0..4 {
-                let elem = vol(self.mesh, hasbothpoints[k]);
+                let elem = vol(&self.mesh, hasbothpoints[k]);
                 if elem.pnums().contains(&pi4) {
                     for l in 0..4 {
                         if elem[l] != pi1 && elem[l] != pi2 && elem[l] != pi4 {
@@ -652,7 +1128,7 @@ impl<'a> MeshOptimize3d<'a> {
             }
             let mut pi6 = PointIndex::INVALID;
             for k in 0..4 {
-                let elem = vol(self.mesh, hasbothpoints[k]);
+                let elem = vol(&self.mesh, hasbothpoints[k]);
                 if elem.pnums().contains(&pi3) {
                     for l in 0..4 {
                         if elem[l] != pi1 && elem[l] != pi2 && elem[l] != pi3 {
@@ -722,7 +1198,7 @@ impl<'a> MeshOptimize3d<'a> {
         if nsuround >= 5 {
             let mut pi3 = PointIndex::INVALID;
             let mut pi4 = PointIndex::INVALID;
-            let elem = vol(self.mesh, hasbothpoints[0]);
+            let elem = vol(&self.mesh, hasbothpoints[0]);
             for l in 0..4 {
                 if elem[l] != pi1 && elem[l] != pi2 {
                     pi4 = pi3;
@@ -745,7 +1221,7 @@ impl<'a> MeshOptimize3d<'a> {
                         break;
                     }
                     if !tetused[k] {
-                        let nel = vol(self.mesh, hasbothpoints[k]);
+                        let nel = vol(&self.mesh, hasbothpoints[k]);
                         for k2 in 0..4 {
                             if newpi.is_valid() {
                                 break;
@@ -840,85 +1316,6 @@ impl<'a> MeshOptimize3d<'a> {
             }
         }
         d_badness
-    }
-
-    /// Edge swapping over the whole mesh (`SwapImprove`): candidate edges
-    /// are evaluated on the current mesh, then applied from the best
-    /// improvement on. With the conformity goal, open elements closed by new
-    /// tets are removed. Ends with `Compress`.
-    pub fn swap_improve(&mut self, working_elements: Option<&[bool]>) {
-        self.mesh.build_boundary_edges(false);
-        let np = self.mesh.points().len();
-        let mut free_points = vec![false; np];
-        for el in self.mesh.volume_elements() {
-            if el.flags.fixed || el.typ() != ElementType::Tet {
-                continue;
-            }
-            let dom = self.mp.only3d_domain_nr;
-            if dom != 0 && dom != el.index().nr1() {
-                continue;
-            }
-            for &pi in el.pnums() {
-                free_points[pi.idx().expect("invalid point")] = true;
-            }
-        }
-        let elementsonnode = self.mesh.point_to_element_table(Some(&free_points), self.mp.only3d_domain_nr);
-
-        let mut faces: HashMap<[PointIndex; 3], i32> = HashMap::default();
-        if self.goal == OptimizeGoal::Conform {
-            for (i, hel) in self.mesh.open_elements().iter().enumerate() {
-                faces.insert(sorted3([hel[0], hel[1], hel[2]]), i as i32 + 1);
-            }
-        }
-
-        let edges = if self.goal == OptimizeGoal::Legal {
-            illegal_edge_list(self.mesh, &elementsonnode)
-        } else {
-            build_edge_list(self.mesh, &elementsonnode)
-        };
-        self.update_badness();
-        let num_elements_before = self.mesh.volume_elements().len();
-
-        let mut candidates: Vec<(f64, usize)> = Vec::new();
-        for (i, &(pi0, pi1)) in edges.iter().enumerate() {
-            let d = self.swap_improve_edge(working_elements, &elementsonnode, &faces, pi0, pi1, true);
-            if d < 0.0 {
-                candidates.push((d, i));
-            }
-        }
-        sort_candidates(&mut candidates);
-        for &(_, i) in &candidates {
-            let (pi0, pi1) = edges[i];
-            self.swap_improve_edge(working_elements, &elementsonnode, &faces, pi0, pi1, false);
-        }
-
-        if self.goal == OptimizeGoal::Conform {
-            let ne = self.mesh.volume_elements().len();
-            let mut closed = Vec::new();
-            for ei in num_elements_before..ne {
-                let el = self.mesh.volume_elements()[ei];
-                for i in 1..=4 {
-                    let mut sel = Element2d::default();
-                    el.get_face(i, &mut sel);
-                    if let Some(&f) = faces.get(&sorted3([sel[0], sel[1], sel[2]])) {
-                        closed.push((f - 1) as usize);
-                    }
-                }
-            }
-            let open = self.mesh.open_elements_mut();
-            for i in closed {
-                open[i].delete();
-            }
-            let mut i = open.len();
-            while i > 0 {
-                i -= 1;
-                if open[i].is_deleted() {
-                    open.swap_remove(i);
-                }
-            }
-            self.mesh.delete_boundary_edges();
-        }
-        self.compress_mesh();
     }
 
     /// Tries to collapse the edge `pi0 pi1` (the larger index must be an
@@ -1097,32 +1494,6 @@ impl<'a> MeshOptimize3d<'a> {
         d_badness
     }
 
-    /// Edge collapsing over the whole mesh (`CombineImprove`); ends with
-    /// `Compress` and `MarkIllegalElements`.
-    pub fn combine_improve(&mut self) {
-        self.mesh.build_boundary_edges(false);
-        let np = self.mesh.points().len();
-        let mut is_point_removed = vec![false; np];
-        self.update_badness();
-        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
-        let edges = build_edge_list(self.mesh, &elementsonnode);
-
-        let mut candidates: Vec<(f64, usize)> = Vec::new();
-        for (i, &(p0, p1)) in edges.iter().enumerate() {
-            let d = self.combine_improve_edge(&elementsonnode, p0, p1, &mut is_point_removed, true);
-            if d < 0.0 {
-                candidates.push((d, i));
-            }
-        }
-        sort_candidates(&mut candidates);
-        for &(_, i) in &candidates {
-            let (p0, p1) = edges[i];
-            self.combine_improve_edge(&elementsonnode, p0, p1, &mut is_point_removed, false);
-        }
-        self.compress_mesh();
-        self.mesh.mark_illegal_elements(0);
-    }
-
     /// Tries to split the edge `pi1 pi2` at an optimized new point; the
     /// placeholder point `ptmp` stands for the new point in the legality
     /// checks (`SplitImproveEdge`).
@@ -1279,41 +1650,6 @@ impl<'a> MeshOptimize3d<'a> {
         d_badness
     }
 
-    /// Edge splitting over the whole mesh (`SplitImprove`); ends with
-    /// `Compress` (which drops the placeholder point again).
-    pub fn split_improve(&mut self) {
-        let badmax = 0.0;
-        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
-        self.mesh.build_boundary_edges(false);
-        self.update_badness();
-        let edges = if self.goal == OptimizeGoal::Legal {
-            illegal_edge_list(self.mesh, &elementsonnode)
-        } else {
-            build_edge_list(self.mesh, &elementsonnode)
-        };
-        let ptmp = self.mesh.add_point(Point3::new(0.0, 0.0, 0.0));
-
-        let mut locfaces = Vec::new();
-        let mut candidates: Vec<(f64, usize)> = Vec::new();
-        for (i, &(p0, p1)) in edges.iter().enumerate() {
-            let d = self.split_improve_edge(&elementsonnode, &mut locfaces, badmax, p0, p1, ptmp, true);
-            if d < 0.0 {
-                candidates.push((d, i));
-            }
-        }
-        sort_candidates(&mut candidates);
-        for &(_, i) in &candidates {
-            let (p0, p1) = edges[i];
-            self.split_improve_edge(&elementsonnode, &mut locfaces, badmax, p0, p1, ptmp, false);
-        }
-        self.compress_mesh();
-        if self.goal == OptimizeGoal::Quality {
-            for i in 0..self.mesh.volume_elements().len() {
-                self.mesh.legal_tet_at(ElementIndex::from_usize(i));
-            }
-        }
-    }
-
     /// Tries the 2 -> 3 swap of tet `eli1` and its neighbour across face
     /// `face` (`SwapImprove2`).
     fn swap_improve2_face(
@@ -1435,206 +1771,5 @@ impl<'a> MeshOptimize3d<'a> {
             return d_badness;
         }
         d_badness
-    }
-
-    /// 2 -> 3 face swapping over the whole mesh (`SwapImprove2`); ends with
-    /// `Compress`.
-    pub fn swap_improve2(&mut self, conform_segments: bool) {
-        if !conform_segments && self.goal == OptimizeGoal::Conform {
-            return;
-        }
-        self.mesh.build_boundary_edges(false);
-        let np = self.mesh.points().len();
-        let elementsonnode = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
-        let partners = face_partners(self.mesh, &elementsonnode);
-        let partners = partners.as_deref();
-        let mut belementsonnode: Vec<Vec<usize>> = vec![Vec::new(); np];
-        for (sei, sel) in self.mesh.surface_elements().iter().enumerate() {
-            for j in 0..3 {
-                belementsonnode[pidx(sel[j])].push(sei);
-            }
-        }
-        self.update_badness();
-
-        let mut candidates: Vec<(f64, (ElementIndex, usize))> = Vec::new();
-        for i in 0..self.mesh.volume_elements().len() {
-            let eli1 = ElementIndex::from_usize(i);
-            let el = &self.mesh.volume_elements()[i];
-            if el.flags.fixed || el.typ() != ElementType::Tet {
-                continue;
-            }
-            let idx = el.index().nr1();
-            if self.goal == OptimizeGoal::Legal && self.mesh.legal_tet_at(eli1) {
-                continue;
-            }
-            let dom = self.mp.only3d_domain_nr;
-            if dom != 0 && dom != idx {
-                continue;
-            }
-            for j in 0..4 {
-                let d = self.swap_improve2_face(
-                    eli1,
-                    j,
-                    &elementsonnode,
-                    &belementsonnode,
-                    partners,
-                    conform_segments,
-                    true,
-                );
-                if d < 0.0 {
-                    candidates.push((d, (eli1, j)));
-                }
-            }
-        }
-        sort_candidates(&mut candidates);
-        for &(_, (eli, j)) in &candidates {
-            if self.mesh.volume_elements()[eidx(eli)].is_deleted() {
-                continue;
-            }
-            self.swap_improve2_face(eli, j, &elementsonnode, &belementsonnode, partners, conform_segments, false);
-        }
-        self.compress_mesh();
-    }
-
-    /// Removes a very flat tet whose two opposite edges nearly cross by
-    /// splitting both edges at a common new point (`SplitImprove2Element`).
-    fn split_improve2_element(
-        &mut self,
-        ei: ElementIndex,
-        elements_of_point: &[Vec<ElementIndex>],
-        check_only: bool,
-    ) -> f64 {
-        let el = self.mesh.volume_elements()[eidx(ei)];
-        if el.typ() != ElementType::Tet {
-            return 0.0;
-        }
-        if self.get_badness(ei) < 100.0 {
-            return 0.0;
-        }
-        let pt = |m: &Mesh, pi: PointIndex| *m.points()[pidx(pi)].point();
-
-        let mut minedge: i32 = -1;
-        let mut mindist = 1e99;
-        let mut minlam0 = 0.0;
-        let mut minlam1 = 0.0;
-        for i in 0..3 {
-            let pi0 = el[TETEDGES[i][0]];
-            let pi1 = el[TETEDGES[i][1]];
-            let pi2 = el[TETEDGES[5 - i][0]];
-            let pi3 = el[TETEDGES[5 - i][1]];
-            let (dist, lam0, lam1) =
-                min_dist_ll2(&pt(self.mesh, pi0), &pt(self.mesh, pi1), &pt(self.mesh, pi2), &pt(self.mesh, pi3));
-            if dist < mindist {
-                mindist = dist;
-                minedge = i as i32;
-                minlam0 = lam0;
-                minlam1 = lam1;
-            }
-        }
-        if minedge == -1 {
-            return 0.0;
-        }
-        let me = minedge as usize;
-        let pi0 = el[TETEDGES[me][0]];
-        let pi1 = el[TETEDGES[me][1]];
-        let pi2 = el[TETEDGES[5 - me][0]];
-        let pi3 = el[TETEDGES[5 - me][1]];
-        if self.mesh.boundary_edge(pi0, pi1) || self.mesh.boundary_edge(pi2, pi3) {
-            return 0.0;
-        }
-
-        // Quirk kept from upstream: the parameters of edge `minedge` are
-        // applied to the edges 0-1 and 2-3 of the element.
-        let p: [Point3; 4] = std::array::from_fn(|i| pt(self.mesh, el[i]));
-        let center = center2(&(p[0] + (p[1] - p[0]) * minlam0), &(p[2] + (p[3] - p[2]) * minlam1));
-
-        let mut has_both_points0: Vec<ElementIndex> = Vec::new();
-        let mut has_both_points1: Vec<ElementIndex> = Vec::new();
-        for (row, other, list) in [(pi0, pi1, &mut has_both_points0), (pi2, pi3, &mut has_both_points1)] {
-            for &e in &elements_of_point[pidx(row)] {
-                let elem = &self.mesh.volume_elements()[eidx(e)];
-                if elem.is_deleted() {
-                    return 0.0;
-                }
-                if e == ei {
-                    continue;
-                }
-                if elem.typ() != ElementType::Tet {
-                    return 0.0;
-                }
-                if (elem.pnums()[..4].contains(&other) || (elem.np() == 5 && elem[4] == other)) && !list.contains(&e) {
-                    list.push(e);
-                }
-            }
-        }
-
-        let mut badness_before = f64::from(self.get_badness(ei));
-        let mut badness_after = 0.0;
-        for (list, a, b) in [(&has_both_points0, pi0, pi1), (&has_both_points1, pi2, pi3)] {
-            for &e in list {
-                let elem = self.mesh.volume_elements()[eidx(e)];
-                if elem.typ() != ElementType::Tet {
-                    return 0.0;
-                }
-                badness_before += f64::from(self.get_badness(e));
-                badness_after += split_element_badness(self.mesh.points(), self.mp, &elem, a, b, &center);
-            }
-        }
-        if check_only {
-            return badness_after - badness_before;
-        }
-        if badness_after < badness_before {
-            let pinew = self.mesh.add_point(center);
-            let o = self.mesh.volume_element_mut(ei).unwrap_or_else(|| unreachable!());
-            o.touch();
-            o.delete();
-            for (list, a, b) in [(&has_both_points0, pi0, pi1), (&has_both_points1, pi2, pi3)] {
-                for &e in list {
-                    let old = self.mesh.volume_elements()[eidx(e)];
-                    for nel in split_element(old, a, b, pinew) {
-                        self.mesh.add_volume_element(nel);
-                    }
-                    self.mesh.volume_element_mut(e).unwrap_or_else(|| unreachable!()).delete();
-                }
-            }
-        }
-        badness_after - badness_before
-    }
-
-    /// Splits very flat tets over the whole mesh (`SplitImprove2`); ends
-    /// with `Compress` if anything changed.
-    pub fn split_improve2(&mut self) {
-        let ne = self.mesh.volume_elements().len();
-        let elements_of_point = self.mesh.point_to_element_table(None, self.mp.only3d_domain_nr);
-        self.update_badness();
-        self.mesh.build_boundary_edges(false);
-
-        let mut candidates: Vec<(f64, ElementIndex)> = Vec::new();
-        for i in 0..ne {
-            let ei = ElementIndex::from_usize(i);
-            let dom = self.mp.only3d_domain_nr;
-            if dom != 0 && dom != self.mesh.volume_elements()[i].index().nr1() {
-                continue;
-            }
-            let d = self.split_improve2_element(ei, &elements_of_point, true);
-            if d < 0.0 {
-                candidates.push((d, ei));
-            }
-        }
-        sort_candidates(&mut candidates);
-        let mut cnt = 0;
-        for &(_, ei) in &candidates {
-            if self.split_improve2_element(ei, &elements_of_point, false) < 0.0 {
-                cnt += 1;
-            }
-        }
-        if cnt > 0 {
-            self.compress_mesh();
-        }
-    }
-
-    /// Smooths the inner points (`ImproveMesh`).
-    pub fn improve_mesh(&mut self) {
-        crate::smoothing3::improve_mesh(self.mesh, self.mp, self.goal);
     }
 }

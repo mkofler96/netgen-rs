@@ -554,10 +554,30 @@ impl Mesh {
         legal
     }
 
+    /// [`legal_tet`](Self::legal_tet) without writing a cache: `el`'s cached
+    /// answer if it has one, else the computed one. Needs the boundary edges
+    /// built (as by [`build_boundary_edges`](Self::build_boundary_edges)).
+    ///
+    /// # Panics
+    ///
+    /// If the boundary edges are not built.
+    #[must_use]
+    pub fn legal_tet_cached_or_computed(&self, el: &crate::element::Element) -> bool {
+        assert!(self.boundaryedges.is_some(), "boundary edges not built");
+        match el.illegal() {
+            Some(illegal) => !illegal,
+            None => self.legal_tet2_built(el),
+        }
+    }
+
     fn legal_tet2(&mut self, el: &crate::element::Element) -> bool {
         if self.boundaryedges.is_none() {
             self.build_boundary_edges(true);
         }
+        self.legal_tet2_built(el)
+    }
+
+    fn legal_tet2_built(&self, el: &crate::element::Element) -> bool {
         if el.typ() != ElementType::Tet {
             return true;
         }
