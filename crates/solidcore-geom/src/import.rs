@@ -230,7 +230,9 @@ fn fit_use(curve: &Curve, interval: [f64; 2], se: &solidcore::eval::SurfaceEval,
         let mut changed = false;
         for w in pts.windows(2) {
             refined.push(w[0]);
-            let bad = [0.25, 0.5, 0.75].iter().any(|&f| off(w[0].0 + f * (w[1].0 - w[0].0), hermite(&w[0], &w[1], f)) > 0.5 * tol);
+            let bad = [0.25, 0.5, 0.75]
+                .iter()
+                .any(|&f| off(w[0].0 + f * (w[1].0 - w[0].0), hermite(&w[0], &w[1], f)) > 0.5 * tol);
             if bad && refined.len() + pts.len() < 1300 {
                 refined.push(sample(0.5 * (w[0].0 + w[1].0), Some(w[0].1))?);
                 changed = true;
@@ -244,7 +246,6 @@ fn fit_use(curve: &Curve, interval: [f64; 2], se: &solidcore::eval::SurfaceEval,
     }
     Ok(pts)
 }
-
 
 /// An affine map `p -> m p + t`, `m[row][col]`.
 #[derive(Clone, Copy, Debug, PartialEq)]

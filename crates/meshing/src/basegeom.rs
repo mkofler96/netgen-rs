@@ -1102,7 +1102,11 @@ impl NetgenGeometry {
                 meshing_failed = true;
             }
             if debug_faces() {
-                eprintln!("face {}: parameter space {} triangles, {npos} along the normal, {nneg} against", k + 1, mesh.surface_elements().len() - noldsurfel);
+                eprintln!(
+                    "face {}: parameter space {} triangles, {npos} along the normal, {nneg} against",
+                    k + 1,
+                    mesh.surface_elements().len() - noldsurfel
+                );
             }
         }
 
@@ -2046,4 +2050,3 @@ fn debug_only_faces() -> Option<&'static Vec<usize>> {
     })
     .as_ref()
 }
-

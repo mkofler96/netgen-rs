@@ -129,7 +129,14 @@ impl GradingBox {
     fn new(x1: &[f64; 3], x2: &[f64; 3]) -> Self {
         let h2 = (0.5 * (x2[0] - x1[0])) as f32;
         let xmid = std::array::from_fn(|i| (0.5 * (x1[i] + x2[i])) as f32);
-        Self { xmid, h2, childs: [Link::NONE; 8], father: Link::NONE, hopt: f64::from(2.0 * h2), flags: GradingBoxFlags::default() }
+        Self {
+            xmid,
+            h2,
+            childs: [Link::NONE; 8],
+            father: Link::NONE,
+            hopt: f64::from(2.0 * h2),
+            flags: GradingBoxFlags::default(),
+        }
     }
 
     /// Centre (`PMid`).

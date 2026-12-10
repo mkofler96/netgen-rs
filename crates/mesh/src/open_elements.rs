@@ -139,8 +139,7 @@ impl Mesh {
             }
             hel[mini]
         };
-        let sel_used =
-            |hel: &Element2d| hasface[hel.index().idx().expect("surface element without face descriptor")];
+        let sel_used = |hel: &Element2d| hasface[hel.index().idx().expect("surface element without face descriptor")];
         let mut sel_start = vec![0usize; np + 1];
         for hel in self.surface_elements() {
             if sel_used(hel) {

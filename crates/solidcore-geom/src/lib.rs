@@ -815,7 +815,12 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
                     // an edge of an earlier record: its parameter is not
                     // this face's pcurve's, so the face projects instead
                     let pcurve = if e >= eo { solidcore_convert::curve2(&oe.pcurve).evaluator() } else { None };
-                    uses.push(EdgeUse { edge: e, forward: oe.forward == same_dir, pcurve, params: parts.edge_params[e] });
+                    uses.push(EdgeUse {
+                        edge: e,
+                        forward: oe.forward == same_dir,
+                        pcurve,
+                        params: parts.edge_params[e],
+                    });
                     if !fedges.contains(&e) {
                         fedges.push(e);
                     }
@@ -1008,11 +1013,7 @@ fn build(recs: &[Brep], glue: Option<f64>, dimension: i32) -> Result<NetgenGeome
     Ok(NetgenGeometry {
         vertices: parts.vertices.into_iter().map(|v| Box::new(v) as Box<dyn GeometryVertex>).collect(),
         edges: parts.edges.into_iter().map(|e| Box::new(e) as Box<dyn GeometryEdge>).collect(),
-        faces: parts
-            .faces
-            .into_iter()
-            .map(|f| Box::new(f) as Box<dyn GeometryFace>)
-            .collect(),
+        faces: parts.faces.into_iter().map(|f| Box::new(f) as Box<dyn GeometryFace>).collect(),
         solids: parts.solids,
         bounding_box,
         face_meshing: FaceMeshing::Occ,

@@ -26,7 +26,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mp = MeshingParameters { maxh, ..MeshingParameters::default() };
         let t = Instant::now();
         let res = netgen_meshing::meshfunc::mesh_volume(&mp, &mut mesh);
-        println!("volume: {:.2?} ({res:?}): {} points, {} tets", t.elapsed(), mesh.points().len(), mesh.volume_elements().len());
+        println!(
+            "volume: {:.2?} ({res:?}): {} points, {} tets",
+            t.elapsed(),
+            mesh.points().len(),
+            mesh.volume_elements().len()
+        );
         let t = Instant::now();
         netgen_meshing::meshfunc::optimize_volume(&mp, &mut mesh);
         println!("optimize volume: {:.2?}: {} tets", t.elapsed(), mesh.volume_elements().len());
@@ -54,7 +59,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let exact: f64 = if std::env::var_os("NG_EXACT_VOLUME").is_some() {
         sg.records
             .iter()
-            .filter_map(|r| solidcore_ops::body::Body::from_record(r, false).ok().and_then(|(b, _)| b.volume(1e-6).ok()))
+            .filter_map(|r| {
+                solidcore_ops::body::Body::from_record(r, false).ok().and_then(|(b, _)| b.volume(1e-6).ok())
+            })
             .sum()
     } else {
         f64::NAN
