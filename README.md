@@ -75,10 +75,12 @@ byte-identical to C++ netgen on the same machine:
   on a single domain, so `OptimizeVolume` skips most of the mesh; by default
   they are cleared first.
 
-On a 1.2 million tetrahedra STEP model this matters: with the platform libm
-and the flags kept, the repair ran and left most tets fixed (1,687,013
-tetrahedra, worst badness 1.1e7); the defaults optimize the whole mesh
-(1,186,324 tetrahedra) and give the same `.vol` natively and in wasm.
+On a 1.2 million tetrahedra STEP model the quirk showed up with solidcore on
+the platform libm: its surface needed the repair, which left most tets
+fixed, and the result kept 1,687,013 tetrahedra with a worst badness of
+1.1e7. With solidcore's math pinned (the fork) the surface needs no repair,
+so all four combinations of the switches give the same mesh, 1,186,324
+tetrahedra, the same `.vol` natively and in wasm.
 
 The library compiles to `wasm32-unknown-unknown` with no imports (threads
 are used only off wasm). Under Node, the 21 2D golden cases, four CSG cases
