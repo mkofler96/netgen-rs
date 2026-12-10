@@ -228,6 +228,8 @@ struct EdgeUse {
     edge: usize,
     forward: bool,
     pcurve: Option<Curve2Eval>,
+    /// the edge's parameter interval
+    params: (f64, f64),
 }
 
 /// A face: the record face's surface (its NURBS form for analytic
@@ -241,7 +243,6 @@ struct ScFace {
     period: [Option<f64>; 2],
     uses: Vec<EdgeUse>,
     edges: Vec<usize>,
-    edge_params: Vec<(f64, f64)>,
     bbox: BBox<3>,
     props: ShapeProperties,
     domin: i32,
@@ -466,7 +467,7 @@ impl GeometryFace for ScFace {
         }
         for u in &self.uses {
             let mut es: Vec<Segment> = on_edge.get(&(u.edge as i32 + 1)).cloned().unwrap_or_default();
-            let (t0, t1) = self.edge_params[u.edge];
+            let (t0, t1) = u.params;
             for s in &mut es {
                 for j in 0..2 {
                     let t = t0 + s.epgeominfo(j).dist * (t1 - t0);
@@ -814,7 +815,7 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
                     // an edge of an earlier record: its parameter is not
                     // this face's pcurve's, so the face projects instead
                     let pcurve = if e >= eo { solidcore_convert::curve2(&oe.pcurve).evaluator() } else { None };
-                    uses.push(EdgeUse { edge: e, forward: oe.forward == same_dir, pcurve });
+                    uses.push(EdgeUse { edge: e, forward: oe.forward == same_dir, pcurve, params: parts.edge_params[e] });
                     if !fedges.contains(&e) {
                         fedges.push(e);
                     }
@@ -832,7 +833,6 @@ fn add_record(parts: &mut Parts, rec: &Brep) -> Result<(), GeometryError> {
             period: dom.period,
             uses,
             edges: fedges,
-            edge_params: parts.edge_params.clone(),
             bbox,
             props: ShapeProperties::default(),
             domin: domin[fi],
@@ -1005,17 +1005,13 @@ fn build(recs: &[Brep], glue: Option<f64>, dimension: i32) -> Result<NetgenGeome
         bounding_box.add(b.pmin());
         bounding_box.add(b.pmax());
     }
-    let edge_params = parts.edge_params.clone();
     Ok(NetgenGeometry {
         vertices: parts.vertices.into_iter().map(|v| Box::new(v) as Box<dyn GeometryVertex>).collect(),
         edges: parts.edges.into_iter().map(|e| Box::new(e) as Box<dyn GeometryEdge>).collect(),
         faces: parts
             .faces
             .into_iter()
-            .map(|mut f| {
-                f.edge_params.clone_from(&edge_params);
-                Box::new(f) as Box<dyn GeometryFace>
-            })
+            .map(|f| Box::new(f) as Box<dyn GeometryFace>)
             .collect(),
         solids: parts.solids,
         bounding_box,

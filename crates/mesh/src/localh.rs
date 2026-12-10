@@ -68,6 +68,36 @@ fn reorder_by_box(inds: &mut [usize], boxes: &[BBox<2>], b: &BBox<2>) -> usize {
 /// Index of a box in a [`LocalH`] tree.
 pub type BoxId = u32;
 
+/// A link to a box, in four bytes (an `Option<BoxId>`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct Link(Option<std::num::NonZeroU32>);
+
+impl Link {
+    const NONE: Link = Link(None);
+    fn some(id: BoxId) -> Self {
+        Link(std::num::NonZeroU32::new(id + 1))
+    }
+    fn get(self) -> Option<BoxId> {
+        self.0.map(|n| n.get() - 1)
+    }
+}
+
+impl IntoIterator for Link {
+    type Item = BoxId;
+    type IntoIter = std::option::IntoIter<BoxId>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.get().into_iter()
+    }
+}
+
+impl IntoIterator for &Link {
+    type Item = BoxId;
+    type IntoIter = std::option::IntoIter<BoxId>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.get().into_iter()
+    }
+}
+
 /// Flags of a grading box.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct GradingBoxFlags {
@@ -86,8 +116,8 @@ pub struct GradingBoxFlags {
 pub struct GradingBox {
     xmid: [f32; 3],
     h2: f32,
-    childs: [Option<BoxId>; 8],
-    father: Option<BoxId>,
+    childs: [Link; 8],
+    father: Link,
     hopt: f64,
     /// Flags.
     pub flags: GradingBoxFlags,
@@ -99,7 +129,7 @@ impl GradingBox {
     fn new(x1: &[f64; 3], x2: &[f64; 3]) -> Self {
         let h2 = (0.5 * (x2[0] - x1[0])) as f32;
         let xmid = std::array::from_fn(|i| (0.5 * (x1[i] + x2[i])) as f32);
-        Self { xmid, h2, childs: [None; 8], father: None, hopt: f64::from(2.0 * h2), flags: GradingBoxFlags::default() }
+        Self { xmid, h2, childs: [Link::NONE; 8], father: Link::NONE, hopt: f64::from(2.0 * h2), flags: GradingBoxFlags::default() }
     }
 
     /// Centre (`PMid`).
@@ -124,17 +154,17 @@ impl GradingBox {
 
     /// Child `i` (bit 0: x, bit 1: y, bit 2: z above the centre).
     pub fn child(&self, i: usize) -> Option<BoxId> {
-        self.childs[i]
+        self.childs[i].get()
     }
 
     /// The parent box.
     pub fn father(&self) -> Option<BoxId> {
-        self.father
+        self.father.get()
     }
 
     /// Does the box have children? (`HasChilds`)
     pub fn has_childs(&self) -> bool {
-        self.childs.iter().any(Option::is_some)
+        self.childs.iter().any(|c| c.get().is_some())
     }
 
     /// `2 * h2`, evaluated in single precision like upstream.
@@ -215,12 +245,12 @@ impl LocalH {
                 continue;
             }
             mapping[i] = Some(lh.boxes.len() as BoxId);
-            lh.boxes.push(GradingBox { childs: [None; 8], father: None, ..b.clone() });
+            lh.boxes.push(GradingBox { childs: [Link::NONE; 8], father: Link::NONE, ..b.clone() });
         }
         for (i, b) in self.boxes.iter().enumerate() {
             let Some(new) = mapping[i] else { continue };
-            let childs = b.childs.map(|c| c.and_then(|c| mapping[c as usize]));
-            let father = b.father.and_then(|f| mapping[f as usize]);
+            let childs = b.childs.map(|c| c.get().and_then(|c| mapping[c as usize]).map_or(Link::NONE, Link::some));
+            let father = b.father.get().and_then(|f| mapping[f as usize]).map_or(Link::NONE, Link::some);
             let nb = &mut lh.boxes[new as usize];
             nb.childs = childs;
             nb.father = father;
@@ -235,7 +265,7 @@ impl LocalH {
     /// box list; here they are dropped.
     pub fn delete(&mut self) {
         let root = self.boxes[self.root as usize].clone();
-        self.boxes = vec![GradingBox { childs: [None; 8], ..root }];
+        self.boxes = vec![GradingBox { childs: [Link::NONE; 8], ..root }];
         self.root = 0;
     }
 
@@ -331,10 +361,10 @@ impl LocalH {
                 }
             }
             let mut ngb = GradingBox::new(&x1, &x2);
-            ngb.father = Some(bid);
+            ngb.father = Link::some(bid);
             let nid = self.boxes.len() as BoxId;
             self.boxes.push(ngb);
-            self.b_mut(bid).childs[childnr] = Some(nid);
+            self.b_mut(bid).childs[childnr] = Link::some(nid);
             bid = nid;
         }
 
@@ -383,7 +413,7 @@ impl LocalH {
         }
         let mut hmin = b.size();
         for c in b.childs.iter().flatten() {
-            hmin = min2(hmin, self.get_min_h_rec(pmin, pmax, *c));
+            hmin = min2(hmin, self.get_min_h_rec(pmin, pmax, c));
         }
         hmin
     }
@@ -402,12 +432,12 @@ impl LocalH {
         let childs = self.b(id).childs;
         if !self.b(id).flags.cutboundary {
             for c in childs.iter().flatten() {
-                self.b_mut(*c).flags.cutboundary = false;
+                self.b_mut(c).flags.cutboundary = false;
             }
         }
         self.b_mut(id).flags.cutboundary = true;
         for c in childs.iter().flatten() {
-            self.cut_boundary_rec(pmin, pmax, *c);
+            self.cut_boundary_rec(pmin, pmax, c);
         }
     }
 
@@ -423,7 +453,7 @@ impl LocalH {
                     childnr += 1 << i;
                 }
             }
-            match b.childs[childnr] {
+            match b.childs[childnr].get() {
                 Some(c) => id = c,
                 None => return id,
             }
@@ -465,7 +495,7 @@ impl LocalH {
         nfinbox: usize,
     ) {
         let b = self.b(id);
-        let father = self.b(b.father.unwrap_or_else(|| unreachable!()));
+        let father = self.b(b.father.get().unwrap_or_else(|| unreachable!()));
         let c = b.pmid();
         let v = Vec3::splat(f64::from(b.h2));
         let boxc = Box3d::from_points(&(c - v), &(c + v));
@@ -548,7 +578,7 @@ impl LocalH {
         faceinds: &mut [usize],
     ) {
         let b = self.b(id);
-        let father = self.b(b.father.unwrap_or_else(|| unreachable!()));
+        let father = self.b(b.father.get().unwrap_or_else(|| unreachable!()));
         let ff = father.flags;
         let c = Point2::from([b.pmid()[0], b.pmid()[1]]);
         let mut flags = b.flags;
@@ -677,7 +707,7 @@ impl LocalH {
         }
         if b.flags.isinner || b.flags.cutboundary {
             for c in b.childs.iter().flatten() {
-                self.inner_points_rec(*c, points);
+                self.inner_points_rec(c, points);
             }
         }
     }
@@ -714,7 +744,7 @@ impl LocalH {
         }
         // children are read one by one: set_h may have added some
         for i in 0..8 {
-            if let Some(c) = self.b(id).childs[i] {
+            if let Some(c) = self.b(id).childs[i].get() {
                 self.convexify_rec(c);
             }
         }
