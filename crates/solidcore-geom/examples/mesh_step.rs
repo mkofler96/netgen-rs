@@ -79,7 +79,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mesh.surface_elements().len(),
             mesh.volume_elements().len()
         );
-        if res != 0 {
+        if res != 0 || (name == "surface" && std::env::var_os("NG_SURFACE_ONLY").is_some()) {
             break;
         }
     }

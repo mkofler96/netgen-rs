@@ -1121,7 +1121,9 @@ impl NetgenGeometry {
         if !meshing_failed {
             self.split_bent_edges(mesh, mp, noldsurfel);
         }
-        mesh.find_illegal_trigs();
+        // upstream's FindIllegalTrigs here, after every face, rebuilds a
+        // table only surface optimization reads: mesh_surface builds it
+        // once after the last face
         meshing_failed
     }
 
@@ -1157,9 +1159,22 @@ impl NetgenGeometry {
             layer: i32,
         }
         let mut straight: BTreeSet<Key> = BTreeSet::new();
+        // the segments between points of these elements: the only ones an
+        // element edge can be (all segments, per face, cost quadratic time)
+        let mut on_face = vec![false; mesh.points().len()];
+        for el in &mesh.surface_elements()[first.min(mesh.surface_elements().len())..] {
+            for &pi in el.pnums() {
+                if let Some(i) = pi.idx() {
+                    on_face[i] = true;
+                }
+            }
+        }
+        let on = |pi: PointIndex| pi.idx().is_some_and(|i| on_face.get(i).copied().unwrap_or(false));
         let mut segedges: BTreeSet<(PointIndex, PointIndex)> = BTreeSet::new();
         for seg in mesh.segments() {
-            segedges.insert(if seg[0] < seg[1] { (seg[0], seg[1]) } else { (seg[1], seg[0]) });
+            if on(seg[0]) && on(seg[1]) {
+                segedges.insert(if seg[0] < seg[1] { (seg[0], seg[1]) } else { (seg[1], seg[0]) });
+            }
         }
         let pt = |m: &Mesh, pi: PointIndex| *m.points()[pi.idx().expect("invalid point")].point();
         let mut nsplit = 0;
@@ -1425,6 +1440,9 @@ impl NetgenGeometry {
             if failed {
                 n_failed_faces += 1;
             }
+        }
+        if self.face_meshing == FaceMeshing::Occ && self.faces.iter().any(|f| f.parametric().is_some()) {
+            mesh.find_illegal_trigs();
         }
         if n_failed_faces > 0 {
             return n_failed_faces;
