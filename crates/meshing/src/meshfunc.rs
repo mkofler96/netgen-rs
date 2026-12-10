@@ -328,6 +328,7 @@ pub fn remove_illegal_elements(mesh: &mut Mesh, domain: i32) {
     let dummymp = MeshingParameters::default();
     let mut optmesh = MeshOptimize3d::new(mesh, &dummymp, OptimizeGoal::Legal);
     let mut it = 10;
+    let mut before = volume_fingerprint(optmesh.mesh());
     while nillegal != 0 && {
         let c = it > 0;
         it -= 1;
@@ -347,7 +348,37 @@ pub fn remove_illegal_elements(mesh: &mut Mesh, domain: i32) {
         if oldn != nillegal {
             it = 10;
         }
+        // a round that changed nothing repeats exactly in every round
+        // upstream still runs (up to 10): stop with the same mesh
+        let after = volume_fingerprint(optmesh.mesh());
+        if after == before {
+            break;
+        }
+        before = after;
     }
+}
+
+/// A hash of the volume elements (points, domain, in order) and the point
+/// coordinates: what the next optimization round starts from.
+fn volume_fingerprint(mesh: &Mesh) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    mesh.volume_elements().len().hash(&mut h);
+    for el in mesh.volume_elements() {
+        el.is_deleted().hash(&mut h);
+        el.index().nr1().hash(&mut h);
+        for &pi in el.pnums() {
+            pi.idx().hash(&mut h);
+        }
+    }
+    mesh.points().len().hash(&mut h);
+    for p in mesh.points() {
+        let q = p.point();
+        for i in 0..3 {
+            q[i].to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// Closes open quads with hex, prism and pyramid rules (`CloseOpenQuads`).

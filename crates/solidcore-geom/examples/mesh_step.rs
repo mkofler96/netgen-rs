@@ -30,6 +30,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let t = Instant::now();
         netgen_meshing::meshfunc::optimize_volume(&mp, &mut mesh);
         println!("optimize volume: {:.2?}: {} tets", t.elapsed(), mesh.volume_elements().len());
+        if let Some(out) = args.get(3) {
+            std::fs::write(format!("{out}.vol"), vol::write(&mesh, vol::WRITER_VERSION))?;
+        }
         return Ok(());
     }
     let text = String::from_utf8_lossy(&std::fs::read(path)?).into_owned();

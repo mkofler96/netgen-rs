@@ -314,46 +314,75 @@ pub fn improve_mesh(mesh: &mut Mesh, mp: &MeshingParameters, _goal: OptimizeGoal
     };
 
     let par = OptiParameters { maxit_linsearch: 20, maxit_bfgs: 20, ..OptiParameters::default() };
+    // Points of one color share no tet: each one's optimization reads only
+    // the other points of its tets, so they can run at once and give the
+    // sequential result. Upstream's point function stores every trial
+    // position as `points[pi] = Point<3>(...)`, through MeshPoint's
+    // converting constructor: the point ends up in layer 1, not singular.
     for row in &color_table {
-        for &pi in row {
+        let moved = for_each_parallel(row, |&pi| {
             let k = pi.idx().expect("invalid point");
             if mesh.points()[k].typ() != PointType::Inner {
-                continue;
+                return None;
             }
-            let lh = pointh[k];
-            let par = OptiParameters { typx: lh, ..par };
-
-            // Upstream's point function assigns `points[pi] = Point<3>(...)`
-            // on every evaluation, which goes through MeshPoint's converting
-            // constructor: the point ends up in layer 1, not singular.
-            let reset = |mesh: &mut Mesh, c: Point3| mesh.points_mut()[k] = MeshPoint::new(c, 1, PointType::Inner);
-            let start = *mesh.points()[k].point();
-            reset(mesh, start);
-
-            let (pok, sp1) = {
-                let pf = PointFunction { mesh, elementsonpoint: &elementsonpoint, mp, actpind: pi, h: lh };
-                let freeminf = Opti3FreeMinFunction { pf: &pf, sp1: start };
-                if freeminf.func(&[0.0; 3]) < 1e10 {
-                    (true, start)
-                } else {
-                    let (hi, hp) = pf.inner_point();
-                    (hi, if hi { hp } else { start })
-                }
-            };
-            if sp1 != start {
-                reset(mesh, sp1);
-            }
-            if pok {
-                let mut x = [0.0; 3];
-                {
-                    let pf = PointFunction { mesh, elementsonpoint: &elementsonpoint, mp, actpind: pi, h: lh };
-                    let freeminf = Opti3FreeMinFunction { pf: &pf, sp1 };
-                    bfgs(&mut x, &freeminf, &par, 1e-8);
-                }
-                reset(mesh, Point3::new(sp1[0] + x[0], sp1[1] + x[1], sp1[2] + x[2]));
-            }
+            Some((k, smooth_point(mesh, &elementsonpoint, mp, pi, pointh[k], &par)))
+        });
+        for (k, p) in moved.into_iter().flatten() {
+            mesh.points_mut()[k] = MeshPoint::new(p, 1, PointType::Inner);
         }
     }
+}
+
+/// The optimized position of inner point `pi` with mesh size `lh`
+/// (one step of `ImproveMesh`): BFGS on the badness of its tets, from an
+/// inner point of its star if the start is invalid. Reads only the other
+/// points of its tets.
+fn smooth_point(
+    mesh: &Mesh,
+    elementsonpoint: &[Vec<ElementIndex>],
+    mp: &MeshingParameters,
+    pi: PointIndex,
+    lh: f64,
+    par: &OptiParameters,
+) -> Point3 {
+    let par = OptiParameters { typx: lh, ..*par };
+    let start = *mesh.points()[pi.idx().expect("invalid point")].point();
+    let pf = PointFunction { mesh, elementsonpoint, mp, actpind: pi, h: lh };
+    let (pok, sp1) = {
+        let freeminf = Opti3FreeMinFunction { pf: &pf, sp1: start };
+        if freeminf.func(&[0.0; 3]) < 1e10 {
+            (true, start)
+        } else {
+            let (hi, hp) = pf.inner_point();
+            (hi, if hi { hp } else { start })
+        }
+    };
+    if !pok {
+        return sp1;
+    }
+    let mut x = [0.0; 3];
+    let freeminf = Opti3FreeMinFunction { pf: &pf, sp1 };
+    bfgs(&mut x, &freeminf, &par, 1e-8);
+    Point3::new(sp1[0] + x[0], sp1[1] + x[1], sp1[2] + x[2])
+}
+
+/// `f` over `items`, results in order: on scoped threads where there are
+/// any (not on wasm32), else in turn. `f` must not depend on the order.
+fn for_each_parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        if threads > 1 && items.len() >= 64 {
+            let chunk = items.len().div_ceil(threads);
+            return std::thread::scope(|scope| {
+                let f = &f;
+                let handles: Vec<_> =
+                    items.chunks(chunk).map(|c| scope.spawn(move || c.iter().map(f).collect::<Vec<R>>())).collect();
+                handles.into_iter().flat_map(|h| h.join().expect("smoothing thread panicked")).collect()
+            });
+        }
+    }
+    items.iter().map(f).collect()
 }
 
 /// The summed badness of the tets spanned by a point and a group of faces
