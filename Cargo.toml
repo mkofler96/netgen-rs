@@ -1,8 +1,6 @@
 [workspace]
 resolver = "2"
 members = ["crates/core", "crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/stl", "crates/csg", "crates/interface", "crates/nglib", "crates/solidcore-geom"]
-# the vendored libm (behind `portable-math`) keeps its own lints
-exclude = ["vendor/libm"]
 # netgen-solidcore pulls in the solidcore kernel (a long first build)
 default-members = ["crates/core", "crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/stl", "crates/csg", "crates/interface", "crates/nglib"]
 
@@ -31,3 +29,15 @@ unreadable_literal = "allow"
 # change results (Rust never contracts or reorders floating-point operations).
 [profile.test]
 opt-level = 2
+
+# solidcore comes from the local fork next to this repository (branch
+# `portable-math` of github.com/tangency-labs/solidcore, cloned to
+# ../solidcore): it pins solidcore's transcendental functions to the `libm`
+# crate, so STEP models mesh to the same bits natively and in wasm.
+[patch."https://github.com/tangency-labs/solidcore"]
+solidcore = { path = "../solidcore/crates/solidcore" }
+solidcore-record = { path = "../solidcore/crates/solidcore-record" }
+solidcore-convert = { path = "../solidcore/crates/solidcore-convert" }
+solidcore-step = { path = "../solidcore/crates/solidcore-step" }
+solidcore-ops = { path = "../solidcore/crates/solidcore-ops" }
+solidcore-tess = { path = "../solidcore/crates/solidcore-tess" }

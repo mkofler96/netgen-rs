@@ -118,6 +118,8 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "libm"
 version = "0.2.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "memchr"
@@ -366,8 +368,8 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "solidcore"
 version = "1.0.1"
-source = "git+https://github.com/tangency-labs/solidcore?rev=fa647e66916f2e4c9ad058e2fb296c4d459c4462#fa647e66916f2e4c9ad058e2fb296c4d459c4462"
 dependencies = [
+ "libm",
  "serde",
  "spade",
  "thiserror",
@@ -376,7 +378,6 @@ dependencies = [
 [[package]]
 name = "solidcore-convert"
 version = "0.1.0"
-source = "git+https://github.com/tangency-labs/solidcore?rev=fa647e66916f2e4c9ad058e2fb296c4d459c4462#fa647e66916f2e4c9ad058e2fb296c4d459c4462"
 dependencies = [
  "solidcore",
  "solidcore-record",
@@ -385,7 +386,6 @@ dependencies = [
 [[package]]
 name = "solidcore-ops"
 version = "0.1.0"
-source = "git+https://github.com/tangency-labs/solidcore?rev=fa647e66916f2e4c9ad058e2fb296c4d459c4462#fa647e66916f2e4c9ad058e2fb296c4d459c4462"
 dependencies = [
  "serde",
  "solidcore",
@@ -396,7 +396,6 @@ dependencies = [
 [[package]]
 name = "solidcore-record"
 version = "0.1.0"
-source = "git+https://github.com/tangency-labs/solidcore?rev=fa647e66916f2e4c9ad058e2fb296c4d459c4462#fa647e66916f2e4c9ad058e2fb296c4d459c4462"
 dependencies = [
  "serde",
  "serde_json",
@@ -406,7 +405,6 @@ dependencies = [
 [[package]]
 name = "solidcore-step"
 version = "0.1.0"
-source = "git+https://github.com/tangency-labs/solidcore?rev=fa647e66916f2e4c9ad058e2fb296c4d459c4462#fa647e66916f2e4c9ad058e2fb296c4d459c4462"
 dependencies = [
  "solidcore",
  "solidcore-convert",
@@ -417,7 +415,6 @@ dependencies = [
 [[package]]
 name = "solidcore-tess"
 version = "0.1.0"
-source = "git+https://github.com/tangency-labs/solidcore?rev=fa647e66916f2e4c9ad058e2fb296c4d459c4462#fa647e66916f2e4c9ad058e2fb296c4d459c4462"
 dependencies = [
  "rayon",
  "serde",

@@ -190,17 +190,16 @@ pub fn cbrt(x: f64) -> f64 {
 /// `exp`, `log`, ...; upstream calls `std::pow` and friends, and the
 /// `sin`/`cos`/`atan2` here are the port's direct `std` calls, not ngcore's).
 ///
-/// By default each calls the `std` method of the same name, which calls the
-/// platform's libm: the bits C++ netgen gets on the same machine. Those differ
-/// by an ulp or so between Apple's libm, glibc, the MSVC CRT and wasm. With the
-/// `portable-math` feature they call the vendored pure-Rust libm, the one `std`
-/// uses on `wasm32-unknown-unknown`, so every platform gets the bits a browser
-/// build gets.
+/// By default each calls the pure-Rust `libm` crate, the libm `std` itself
+/// uses on `wasm32-unknown-unknown`: every platform gets the bits a browser
+/// build gets. With the `cpp-math` feature each calls the `std` method of the
+/// same name, i.e. the platform's libm: the bits C++ netgen gets on the same
+/// machine (Apple's libm, glibc, the MSVC CRT and wasm differ by an ulp or so).
 pub mod libm {
-    /// Whether these functions are the vendored libm (`portable-math`).
-    /// Golden tests whose C++ output depends on the platform's libm compare
-    /// only when this is `false`.
-    pub const PORTABLE: bool = cfg!(feature = "portable-math");
+    /// Whether these functions are the `libm` crate's (the default) rather
+    /// than the platform's (`cpp-math`). Golden tests whose C++ output
+    /// depends on the platform's libm compare only when this is `false`.
+    pub const PORTABLE: bool = !cfg!(feature = "cpp-math");
 
     macro_rules! pick {
         ($(#[$doc:meta] $name:ident($($a:ident),+) => $std:expr, $lm:path;)*) => {$(
@@ -208,11 +207,11 @@ pub mod libm {
             #[inline]
             #[must_use]
             pub fn $name($($a: f64),+) -> f64 {
-                #[cfg(feature = "portable-math")]
+                #[cfg(not(feature = "cpp-math"))]
                 {
                     $lm($($a),+)
                 }
-                #[cfg(not(feature = "portable-math"))]
+                #[cfg(feature = "cpp-math")]
                 {
                     $std
                 }

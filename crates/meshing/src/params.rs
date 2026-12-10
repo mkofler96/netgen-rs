@@ -99,6 +99,13 @@ pub struct MeshingParameters {
     pub nthreads: i32,
     /// Points with a restricted mesh size (`meshsize_points`).
     pub meshsize_points: Vec<MeshSizePoint>,
+    /// Reproduce C++ netgen exactly, including its quirks: with `false` (the
+    /// default) the port fixes them. So far one: upstream keeps the `fixed`
+    /// flags the open-face repair of volume meshing sets on a single domain,
+    /// and `OptimizeVolume` then skips every tet away from the last open
+    /// faces; by default they are cleared first. (The platform libm, the
+    /// other half of byte-identity, is the `cpp-math` cargo feature.)
+    pub cpp_compat: bool,
 }
 
 /// A mesh size restriction at a point (`MeshingParameters::MeshSizePoint`).
@@ -161,6 +168,7 @@ impl Default for MeshingParameters {
             parallel_meshing: true,
             nthreads: 4,
             meshsize_points: Vec::new(),
+            cpp_compat: false,
         }
     }
 }

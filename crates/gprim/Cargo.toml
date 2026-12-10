@@ -10,11 +10,12 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# Elementary functions netgen takes from the platform's libm (`pow`, `exp`,
-# `ln`, ...) come from the vendored pure-Rust libm, the one std uses on wasm:
-# the same bits on every platform. Off, they are std's, as in C++ netgen.
-portable-math = ["dep:libm"]
+# The elementary functions netgen takes from the platform's libm (`pow`,
+# `exp`, `ln`, ...) from std, i.e. the platform's C library, like C++ netgen:
+# output byte-identical to C++ on the same machine. By default they come from
+# the pure-Rust `libm` crate (the one std uses on wasm): the same bits on
+# every platform.
+cpp-math = []
 
 [dependencies]
-libm = { path = "../../vendor/libm", default-features = false, optional = true }
-
+libm = { version = "0.2.16", default-features = false }

@@ -631,3 +631,46 @@ fn bc_colours_match_cpp() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Volume optimization and the `fixed` flags the open-face repair leaves on
+/// a single domain: with `cpp_compat` they stay, like upstream, and the
+/// optimization leaves every fixed tet alone; by default they are cleared
+/// and the optimization works on the whole mesh.
+#[test]
+fn optimize_volume_clears_leftover_fixed_flags() {
+    use netgen_csg::genmesh::generate_mesh;
+    use netgen_mesh::{vol, ElementIndex, Mesh};
+    use netgen_meshing::basegeom::MESHCONST_MESHVOLUME;
+    use netgen_meshing::meshfunc::optimize_volume;
+    use netgen_meshing::params::MeshingParameters;
+    let src = std::fs::read_to_string(data("geo/cubeandspheres.geo")).expect("read geo");
+    let mut geom = load_geo(&src).expect("parse geo");
+    let mut mesh = Mesh::new();
+    let mp = MeshingParameters {
+        perfstepsend: MESHCONST_MESHVOLUME,
+        parallel_meshing: false,
+        ..MeshingParameters::default()
+    };
+    generate_mesh(&mut geom, &mut mesh, &mp).expect("mesh");
+    assert!(!mesh.volume_elements().is_empty());
+    // what the repair leaves behind when every tet is far from the open faces
+    for i in 0..mesh.volume_elements().len() {
+        mesh.volume_element_mut(ElementIndex::from_usize(i)).expect("element").flags.fixed = true;
+    }
+    let before = vol::write(&mesh, "6.2");
+    let run = |cpp_compat: bool| {
+        let mut m = mesh.clone();
+        optimize_volume(
+            &MeshingParameters { cpp_compat, parallel_meshing: false, ..MeshingParameters::default() },
+            &mut m,
+        );
+        vol::write(&m, "6.2")
+    };
+    let kept = run(true);
+    let cleared = run(false);
+    // upstream: smoothing still moves points, but no tet is split, swapped or
+    // collapsed, so the element lists stay as they were
+    let elements = |v: &str| v.split("\npoints\n").next().map(str::to_owned);
+    assert_eq!(elements(&kept), elements(&before), "cpp_compat keeps the fixed tets");
+    assert_ne!(elements(&cleared), elements(&before), "by default the fixed tets are optimized");
+}

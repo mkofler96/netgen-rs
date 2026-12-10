@@ -764,6 +764,16 @@ pub fn mesh_volume(mp: &MeshingParameters, mesh3d: &mut Mesh) -> Meshing3Result 
 /// `D` split2, `s` swap, `t` swap2, `m`/`M` smoothing, `j` Jacobian
 /// smoothing), `mp.optsteps3d` times each.
 pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
+    if !mp.cpp_compat {
+        // upstream keeps the `fixed` flags the open-face repair in
+        // `mesh_domain` set (a single domain is meshed in place, so no merge
+        // clears them), and every step below skips fixed tets
+        for i in 0..mesh.volume_elements().len() {
+            if let Some(el) = mesh.volume_element_mut(ElementIndex::from_usize(i)) {
+                el.flags.fixed = false;
+            }
+        }
+    }
     mesh.calc_surfaces_of_node();
     let mut optmesh = MeshOptimize3d::new(mesh, mp, OptimizeGoal::Quality);
 

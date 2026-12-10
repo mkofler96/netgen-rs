@@ -45,6 +45,13 @@ cargo test
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+solidcore comes from a fork next to this repository: clone
+github.com/tangency-labs/solidcore to `../solidcore` and check out its branch
+`portable-math` (the `[patch]` at the end of [Cargo.toml](Cargo.toml) points
+there; cargo needs it for every command, as it resolves the whole workspace).
+The fork pins solidcore's transcendental functions to the `libm` crate, behind
+its own `portable-math` feature, which `netgen-solidcore` turns on.
+
 The solidcore geometry is outside the default members; its tests need the
 kernel's 8 MiB stack:
 
@@ -52,25 +59,35 @@ kernel's 8 MiB stack:
 RUST_MIN_STACK=8388608 cargo test -p netgen-solidcore
 ```
 
+### Defaults and C++ mode
+
+By default the port gives the same bits on every platform, wasm included,
+and fixes upstream quirks where they hurt the mesh. Two switches give output
+byte-identical to C++ netgen on the same machine:
+
+- the `cpp-math` cargo feature (on `netgen-gprim`, forwarded by every crate):
+  `pow`, `exp`, `ln`, `hypot` and the port's direct `sin`/`cos`/`atan2` calls
+  use the platform's libm, like C++, instead of the pure-Rust `libm` crate
+  (the one std uses on wasm). netgen's own `sin`, `cos`, `atan2`, `acos` and
+  `cbrt` are ngcore's polynomials either way.
+- `MeshingParameters::cpp_compat`: keeps upstream's quirks. So far one:
+  upstream keeps the `fixed` flags the open-face repair of volume meshing sets
+  on a single domain, so `OptimizeVolume` skips most of the mesh; by default
+  they are cleared first.
+
+On a 1.2 million tetrahedra STEP model this matters: with the platform libm
+and the flags kept, the repair ran and left most tets fixed (1,687,013
+tetrahedra, worst badness 1.1e7); the defaults optimize the whole mesh
+(1,186,324 tetrahedra) and give the same `.vol` natively and in wasm.
+
 The library compiles to `wasm32-unknown-unknown` with no imports (threads
-are used only off wasm). Under Node, four CSG golden cases (sphere,
-cubeandspheres, boxcyl, matrix) and `part1.stl` mesh to the same files as C++, and solidcore's primitives to the same meshes as natively.
-Results are not identical everywhere by default, though: wasm's `pow`,
-`exp`, `ln` and friends (Rust's own libm) differ in the last bit from the
-system libm the native and C++ builds use. (netgen's `sin`, `cos`, `atan2`,
-`acos` and `cbrt` are ngcore's own and agree everywhere.) On large STEP models
-these differences can grow into a different but valid mesh. The
-`portable-math` feature (on `netgen-gprim`, forwarded by the other crates)
-makes the remaining functions call the vendored libm ([vendor/libm](vendor/libm),
-the one std uses on wasm), so native and browser builds give the same bits.
-It costs byte-identity with C++ only where those functions reach the output:
-the field line and `ExtendCurving` goldens differ in the last digits (those
-tests then skip the comparison); every other golden still matches. STEP models
-also need solidcore's transcendental functions (`solidcore::math::det`) pinned
-the same way, which solidcore has not done yet; with them pinned in a local
-copy, a 1.2 million tetrahedra STEP model meshed natively and in wasm to
-the same `.vol` text (equal hashes). Large models need a big stack
-(`-C link-arg=-zstack-size=67108864`) and took more than 2 GB of wasm memory.
+are used only off wasm). Under Node, the 21 2D golden cases, four CSG cases
+(sphere, cubeandspheres, boxcyl, matrix) and `part1.stl` mesh to the same files
+as C++, and solidcore's primitives and that STEP model to the same meshes as
+natively. One source of difference remains: solidcore's tessellator uses the
+`spade` crate, which calls std's `log2`/`exp2` (the platform's libm); it did
+not change the STEP model above. Large models need a big stack
+(`-C link-arg=-zstack-size=67108864`); that model took 1.8 GB of wasm memory.
 
 To mesh a STEP file (writes one `.vol` per solid):
 
@@ -80,7 +97,11 @@ RUST_MIN_STACK=8388608 cargo run --release -p netgen-solidcore --example mesh_st
 
 ## Golden tests
 
-Each crate is checked **bit for bit** against the C++ netgen. The generators in
+Each crate is checked **bit for bit** against the C++ netgen. Run them in
+C++ mode (`cargo test --features netgen-gprim/cpp-math`) for the full check;
+in the default mode they pass too, but the field line and `ExtendCurving`
+tests skip comparing, since their output holds the platform libm's last
+digits. The generators in
 [goldens/cpp](goldens/cpp) are built against a netgen checkout, run the C++ code
 on pseudo-random and degenerate inputs, and write inputs plus expected outputs to
 `crates/*/tests/data/`. The Rust tests replay them:
@@ -163,8 +184,8 @@ NETGEN_SRC=/path/to/netgen NETGEN_BUILD=/path/to/netgen/build goldens/build.sh
 
 ## Porting rules
 
-These keep the port bit-identical to upstream, which is what lets us compare
-whole meshes later.
+These keep the port bit-identical to upstream in C++ mode (see "Defaults and
+C++ mode" above), which is what lets us compare whole meshes.
 
 1. **Same arithmetic, same order.** Sum loops from index 0 starting at `0.0`,
    keep upstream's parenthesization, and copy constants digit for digit. netgen
@@ -180,8 +201,9 @@ whole meshes later.
 4. **Keep quirks, document them.** Where upstream has odd behaviour (e.g.
    `Vec::Normalize` adds `1e-40`, `MinDistLL2` returns overwritten parameters,
    `Transformation(c, axes, angle)` uses an unnormalized frame vector), port it
-   as is and say so in the doc comment. Fixes come later, deliberately, with
-   the goldens re-blessed.
+   as is and say so in the doc comment. A fix becomes the default only with
+   the upstream behaviour kept behind `cpp_compat` (or `cpp-math` for libm),
+   so the goldens still compare.
 5. **Keep iteration order.** Search trees must return elements in upstream's
    order (mesh generation depends on it). That's why `BoxTree` reimplements
    ngcore's `QuickSortI` instead of using `sort_by`.

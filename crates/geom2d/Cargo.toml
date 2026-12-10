@@ -7,8 +7,8 @@ license.workspace = true
 rust-version.workspace = true
 
 [features]
-# Platform-independent elementary functions (see netgen-gprim).
-portable-math = ["netgen-gprim/portable-math"]
+# The platform libm, for output byte-identical to C++ (see netgen-gprim).
+cpp-math = ["netgen-gprim/cpp-math"]
 
 [dependencies]
 netgen-gprim = { path = "../gprim" }

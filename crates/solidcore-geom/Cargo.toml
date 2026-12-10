@@ -8,14 +8,14 @@ rust-version = "1.88"
 publish = false
 
 [features]
-# Platform-independent elementary functions (see netgen-gprim).
-portable-math = ["netgen-gprim/portable-math"]
+# The platform libm, for output byte-identical to C++ (see netgen-gprim).
+cpp-math = ["netgen-gprim/cpp-math"]
 
 [dependencies]
 netgen-gprim = { path = "../gprim" }
 netgen-mesh = { path = "../mesh" }
 netgen-meshing = { path = "../meshing" }
-solidcore = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
+solidcore = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462", features = ["portable-math"] }
 solidcore-record = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
 solidcore-convert = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
 solidcore-step = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
