@@ -91,6 +91,37 @@ natively. One source of difference remains: solidcore's tessellator uses the
 not change the STEP model above. Large models need a big stack
 (`-C link-arg=-zstack-size=67108864`); that model took 1.8 GB of wasm memory.
 
+### Modern mode
+
+`MeshingParameters::modern` (its default is the `modern` cargo feature)
+swaps in newer algorithms where they give better or faster meshes; the
+meshes then differ from C++ netgen's, and stay the same on every platform:
+
+- surfaces: frontal-Delaunay meshing of each parametric face in its
+  parameters, in the metric of the surface (Rebay's point placement, exact
+  orientation tests); a face whose boundary is not closed in its parameters,
+  or whose triangles would fold, keeps the advancing front;
+- volume: Bowyer-Watson Delaunay with exact predicates and symbolic
+  perturbation, in BRIO/Hilbert order; front faces the Delaunay mesh misses
+  are recovered by flips instead of upstream's cleanup and re-meshing, and
+  inside and outside are told apart by the recovered faces;
+- optimization: passes on the worst tets (edge removal, multi-face removal,
+  max-min smoothing).
+
+On the 3408-face STEP model `uz` (maxh unlimited), with the advancing-front
+surface and with the frontal-Delaunay one:
+
+| surface | triangles | surface time | tets | tets under 10° | mean badness | volume error |
+|---|---|---|---|---|---|---|
+| advancing front | 314,822 | 13.7 s | 1,174,555 | 1,115 | 3.344 | +0.56 % |
+| frontal Delaunay | 343,588 | 11.0 s | 1,234,721 | 1,129 | 3.287 | +0.45 % |
+
+The volume error is against the volume both surfaces give once corrected
+for the chords of their triangles (they agree to 1e-5). Every missing front
+face (about 1,900) is recovered, none is left to the advancing front. The
+smallest angles are set by the edge discretization of narrow faces: every
+surface triangle under 10° has its three corners on CAD edges.
+
 To mesh a STEP file (writes one `.vol` per solid):
 
 ```bash

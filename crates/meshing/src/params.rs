@@ -107,10 +107,12 @@ pub struct MeshingParameters {
     /// other half of byte-identity, is the `cpp-math` cargo feature.)
     pub cpp_compat: bool,
     /// Newer algorithms in place of upstream's where they give better or
-    /// faster meshes: a Delaunay core with exact predicates, BRIO/Hilbert
-    /// insertion order and walking point location; volume optimization that
-    /// targets the worst tets. Results differ from C++ netgen. Defaults to
-    /// whether the `modern` cargo feature is on.
+    /// faster meshes: frontal-Delaunay meshing of parametric faces (the
+    /// advancing front where it can't); a Delaunay core with exact
+    /// predicates, BRIO/Hilbert insertion order and walking point location,
+    /// whose missing boundary faces are recovered by flips; volume
+    /// optimization that targets the worst tets. Results differ from C++
+    /// netgen. Defaults to whether the `modern` cargo feature is on.
     pub modern: bool,
 }
 

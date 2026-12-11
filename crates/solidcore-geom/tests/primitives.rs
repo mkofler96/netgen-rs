@@ -12,12 +12,22 @@ use solidcore::{Kernel, Vec3};
 /// Meshes a primitive and checks the mesh, its volume within `tol`
 /// (relative); returns it.
 fn mesh_primitive_tol(make: impl Fn(&mut Kernel) -> solidcore::Brep, maxh: f64, exact_volume: f64, tol: f64) -> Mesh {
+    mesh_primitive_mp(make, &MeshingParameters { maxh, ..MeshingParameters::default() }, exact_volume, tol)
+}
+
+/// [`mesh_primitive_tol`] with the meshing parameters `mp`.
+fn mesh_primitive_mp(
+    make: impl Fn(&mut Kernel) -> solidcore::Brep,
+    mp: &MeshingParameters,
+    exact_volume: f64,
+    tol: f64,
+) -> Mesh {
     let mut k = Kernel::default();
     let mut body = make(&mut k);
     let (rec, _) = solidcore_convert::brep::to_record(&mut k, &mut body).expect("record");
     let geo = geometry_from_record(&rec).expect("geometry");
     let mut mesh = Mesh::new();
-    let mp = MeshingParameters { maxh, ..MeshingParameters::default() };
+    let mp = mp.clone();
     let res = geo.generate_mesh(&mut mesh, &mp);
     assert_eq!(res, 0, "volume meshing failed");
     assert!(!mesh.volume_elements().is_empty(), "no tets");
@@ -155,4 +165,27 @@ fn curvature_refines_coarse_mesh() {
     }
     assert!(longest < 2.0 * target, "longest surface edge {longest}, size from curvature {target}");
     assert!(mesh.surface_elements().len() > 50, "only {} surface triangles", mesh.surface_elements().len());
+}
+
+/// Modern mode (frontal-Delaunay faces, boundary recovery, worst-tet
+/// optimization) meshes every primitive validly, with the same volume.
+#[test]
+fn primitives_mesh_in_modern_mode() {
+    let o = Vec3::new(0.0, 0.0, 0.0);
+    let pi = std::f64::consts::PI;
+    let mp = |maxh: f64| MeshingParameters { maxh, modern: true, ..MeshingParameters::default() };
+    let mesh = mesh_primitive_mp(|k| api::create_box(k, o, 2.0, 1.0, 1.0).expect("box"), &mp(0.4), 2.0, 1e-9);
+    assert!(mesh.surface_elements().len() > 40);
+    mesh_primitive_mp(|k| api::create_cylinder(k, o, 1.0, 2.0).expect("cylinder"), &mp(0.3), 2.0 * pi, 0.05);
+    mesh_primitive_mp(|k| api::create_sphere(k, o, 1.0).expect("sphere"), &mp(0.3), 4.0 / 3.0 * pi, 0.05);
+    let (r0, r1, h) = (1.0, 0.5, 2.0);
+    let v = pi * h / 3.0 * (r0 * r0 + r0 * r1 + r1 * r1);
+    mesh_primitive_mp(|k| api::create_cone(k, o, r0, r1, h).expect("cone"), &mp(0.3), v, 0.05);
+    let (big, small) = (2.0, 0.5);
+    mesh_primitive_mp(
+        |k| api::create_torus(k, o, big, small).expect("torus"),
+        &mp(0.25),
+        2.0 * pi * pi * big * small * small,
+        0.05,
+    );
 }

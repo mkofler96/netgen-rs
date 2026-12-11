@@ -24,6 +24,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(vol_path) = std::env::var_os("NG_FROM_VOL") {
         let mut mesh = vol::read(&std::fs::read_to_string(vol_path)?)?;
         let mp = MeshingParameters { maxh, ..MeshingParameters::default() };
+        if std::env::var_os("NG_CHECK_OVERLAP").is_some() {
+            let t = Instant::now();
+            netgen_meshing::meshfunc::check_overlapping_boundary(&mut mesh);
+            let bad: Vec<_> = mesh.surface_elements().iter().filter(|el| el.flags.badel).collect();
+            let mut faces: Vec<usize> = bad.iter().map(|el| el.index().nr1() as usize).collect();
+            faces.sort_unstable();
+            faces.dedup();
+            println!("overlap check {:.2?}: {} triangles meet others, on faces {faces:?}", t.elapsed(), bad.len());
+        }
         let t = Instant::now();
         let res = netgen_meshing::meshfunc::mesh_volume(&mp, &mut mesh);
         println!(
@@ -90,6 +99,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             mesh.surface_elements().len(),
             mesh.volume_elements().len()
         );
+        if name == "surface" && std::env::var_os("NG_CHORD").is_some() {
+            print_chord_volume(&mesh, &sg.geometry.faces);
+        }
         if res != 0 || (name == "surface" && std::env::var_os("NG_SURFACE_ONLY").is_some()) {
             break;
         }
@@ -103,12 +115,45 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The volume the surface mesh encloses, and the same corrected for the
+/// chords: each triangle's centroid projected to its face, the gap along
+/// the outer normal times the area times 3/4 (the mean of a quadratic
+/// that vanishes at the corners against its value at the centroid).
+fn print_chord_volume(mesh: &Mesh, faces: &[Box<dyn netgen_meshing::basegeom::GeometryFace>]) {
+    let pts = mesh.points();
+    let (mut vol, mut corr) = (0.0, 0.0);
+    for el in mesh.surface_elements() {
+        let p: Vec<_> = (0..3).map(|k| *pts[el[k].idx().unwrap()].point()).collect();
+        let face = &faces[el.index().nr0() as usize];
+        // the elements' normals point to the face's outer domain
+        let flip = if face.domin() == 0 { -1.0 } else { 1.0 };
+        let n = (p[1] - p[0]).cross(&(p[2] - p[0])) * flip;
+        vol += (p[0] - netgen_gprim::Point3::new(0.0, 0.0, 0.0)) * n / 6.0;
+        let c = netgen_gprim::point::center3(&p[0], &p[1], &p[2]);
+        let g = el.geominfo();
+        let mut gi = netgen_mesh::PointGeomInfo {
+            trignum: g[0].trignum,
+            u: (g[0].u + g[1].u + g[2].u) / 3.0,
+            v: (g[0].v + g[1].v + g[2].v) / 3.0,
+        };
+        let mut q = c;
+        if !face.project_point_gi(&mut q, &mut gi) {
+            continue;
+        }
+        corr += 0.75 * ((q - c) * n) / 2.0;
+    }
+    // the orientation: enclosed volume positive
+    let s = vol.signum();
+    println!("surface encloses {:.1}, corrected for chords {:.1}", vol * s, (vol + corr) * s);
+}
+
 /// Tet quality: counts of tets by smallest dihedral angle, mean badness.
 fn print_quality(mesh: &Mesh, mp: &MeshingParameters) {
     let pts = mesh.points();
     let (mut n5, mut n10, mut n20, mut nt, mut bad, mut worst) = (0, 0, 0, 0usize, 0.0, 0.0f64);
     let mut min_dih = 180.0f64;
     let mut on_surface = [0usize; 5];
+    let mut inverted = 0usize;
     for el in mesh.volume_elements() {
         if el.np() != 4 {
             continue;
@@ -133,6 +178,9 @@ fn print_quality(mesh: &Mesh, mp: &MeshingParameters) {
             }
         }
         min_dih = min_dih.min(dmin);
+        if el.volume(pts) <= 0.0 {
+            inverted += 1;
+        }
         if dmin < 10.0 {
             let surf = (0..4).filter(|&k| pts[el[k].idx().unwrap()].typ() != netgen_mesh::PointType::Inner).count();
             on_surface[surf] += 1;
@@ -149,8 +197,10 @@ fn print_quality(mesh: &Mesh, mp: &MeshingParameters) {
         "quality: {nt} tets, min dihedral {min_dih:.2} deg, under 5 deg {n5}, under 10 {n10}, under 20 {n20}, mean badness {:.4}, worst {worst:.1}",
         bad / nt.max(1) as f64
     );
-    println!("tets under 10 deg by number of surface points: {on_surface:?}");
+    println!("tets under 10 deg by number of surface points: {on_surface:?}; {inverted} inverted or flat");
     let mut tri = [0usize; 4];
+    let mut edge_pts = [0usize; 4];
+    let mut edge_pts30 = [0usize; 4];
     let mut amin = 180.0f64;
     for sel in mesh.surface_elements() {
         if sel.np() != 3 {
@@ -164,6 +214,20 @@ fn print_quality(mesh: &Mesh, mp: &MeshingParameters) {
         }
         amin = amin.min(m);
         tri[0] += 1;
+        if m < 30.0 {
+            let on_edges = (0..3)
+                .filter(|&k| {
+                    matches!(
+                        pts[sel[k].idx().unwrap()].typ(),
+                        netgen_mesh::PointType::Edge | netgen_mesh::PointType::Fixed
+                    )
+                })
+                .count();
+            edge_pts[on_edges] += 1;
+            if m >= 10.0 {
+                edge_pts30[on_edges] += 1;
+            }
+        }
         tri[1] += usize::from(m < 10.0);
         tri[2] += usize::from(m < 20.0);
         tri[3] += usize::from(m < 30.0);
@@ -172,4 +236,15 @@ fn print_quality(mesh: &Mesh, mp: &MeshingParameters) {
         "surface: {} triangles, min angle {amin:.2} deg, under 10 deg {}, under 20 {}, under 30 {}",
         tri[0], tri[1], tri[2], tri[3]
     );
+    let edge_pts10: Vec<usize> = (0..4).map(|k| edge_pts[k] - edge_pts30[k]).collect();
+    println!(
+        "surface triangles by number of corners on edges: under 10 deg {edge_pts10:?}, 10 to 30 deg {edge_pts30:?}"
+    );
+    let mut types = [0usize; 5];
+    for p in pts.iter() {
+        types[p.typ() as usize] += 1;
+    }
+    let on_segments: std::collections::HashSet<usize> =
+        mesh.segments().iter().flat_map(|s| [s[0].idx().unwrap(), s[1].idx().unwrap()]).collect();
+    println!("point types (fixed, edge, surface, inner): {:?}; {} points on segments", &types[1..], on_segments.len());
 }

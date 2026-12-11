@@ -1198,6 +1198,200 @@ impl NetgenGeometry {
         meshing_failed
     }
 
+    /// Meshes face `k` by frontal Delaunay in its parameters
+    /// ([`crate::frontal2d`], modern mode); `false`, with nothing added, if
+    /// the face has no parameters, its boundary is no set of closed loops
+    /// in them, or the triangles fold over in space (then the advancing
+    /// front meshes it).
+    fn mesh_face_frontal(&self, mesh: &mut Mesh, mp: &MeshingParameters, k: usize, segtab: &mut SegmentTables) -> bool {
+        use crate::frontal2d::{mesh_frontal, FrontalInput, Metric};
+        let face = self.faces[k].as_ref();
+        let Some(surf) = face.parametric() else {
+            return false;
+        };
+        segtab.refresh(mesh);
+        let segments = face.boundary_with(mesh, &|e| segtab.of_edge(mesh, e));
+        if segments.is_empty() {
+            return false;
+        }
+        let k1 = k as i32 + 1;
+        // the boundary points: a mesh point at one place in the parameters
+        // (a point on a seam is at two)
+        let uv_of = |seg: &Segment, j: usize| [seg.geominfo(j).u, seg.geominfo(j).v];
+        let mut tol = f64::INFINITY;
+        for seg in &segments {
+            let (a, b) = (uv_of(seg, 0), uv_of(seg, 1));
+            tol = tol.min(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt());
+        }
+        tol *= 0.5;
+        let mut uv: Vec<[f64; 2]> = Vec::new();
+        let mut global: Vec<PointIndex> = Vec::new();
+        let mut by_global: HashMap<PointIndex, Vec<u32>> = HashMap::new();
+        let mut segs: Vec<[u32; 2]> = Vec::with_capacity(segments.len());
+        for seg in &segments {
+            let mut ends = [0u32; 2];
+            for j in 0..2 {
+                let p = uv_of(seg, j);
+                let row = by_global.entry(seg[j]).or_default();
+                let found = row.iter().copied().find(|&l| {
+                    let q = uv[l as usize];
+                    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt() < tol
+                });
+                ends[j] = found.unwrap_or_else(|| {
+                    uv.push(p);
+                    global.push(seg[j]);
+                    let l = (uv.len() - 1) as u32;
+                    row.push(l);
+                    l
+                });
+            }
+            if ends[0] == ends[1] {
+                return false;
+            }
+            segs.push(ends);
+        }
+        let nb = uv.len();
+        let props = face.properties();
+        let maxh = min2(mp.maxh, props.maxh);
+        let layer = props.layer.max(0) as usize;
+        let result = {
+            let mesh_ref: &Mesh = mesh;
+            let metric = |q: [f64; 2]| {
+                let (p, du, dv) = surf.d1(q[0], q[1]);
+                let h = min2(maxh, mesh_ref.get_h(p, layer));
+                Metric::of_surface([du[0], du[1], du[2]], [dv[0], dv[1], dv[2]], h)
+            };
+            mesh_frontal(&FrontalInput { uv, segments: segs, metric: &metric })
+        };
+        let fm = match result {
+            Ok(fm) => fm,
+            Err(e) => {
+                if debug_faces() {
+                    eprintln!("face {k1}: frontal Delaunay: {}", e.0);
+                }
+                return false;
+            }
+        };
+        let pts: Vec<Point3> = fm
+            .uv
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                if i < nb {
+                    *mesh.points()[global[i].idx().expect("invalid point")].point()
+                } else {
+                    surf.value(q[0], q[1])
+                }
+            })
+            .collect();
+        // the triangles must not fold over in space
+        let (mut npos, mut nneg) = (0, 0);
+        for t in &fm.triangles {
+            let [p0, p1, p2] = t.map(|i| pts[i as usize]);
+            let n = (p1 - p0).cross(&(p2 - p0));
+            let lmax2 = (p1 - p0).length2().max((p2 - p0).length2()).max((p2 - p1).length2());
+            if n.length() < 0.05 * lmax2 {
+                continue;
+            }
+            let c = netgen_gprim::point::center3(&p0, &p1, &p2);
+            let q = t.map(|i| fm.uv[i as usize]);
+            let gi = PointGeomInfo {
+                trignum: k1,
+                u: (q[0][0] + q[1][0] + q[2][0]) / 3.0,
+                v: (q[0][1] + q[1][1] + q[2][1]) / 3.0,
+            };
+            let ns = face.normal(&c, Some(&gi));
+            let cos = n * ns / (n.length() * ns.length() + 1e-300);
+            if cos > 0.5 {
+                npos += 1;
+            }
+            if cos < -0.5 {
+                nneg += 1;
+            }
+        }
+        if npos > 0 && nneg > 0 {
+            if debug_faces() {
+                eprintln!("face {k1}: frontal Delaunay folds over ({npos} along the normal, {nneg} against)");
+            }
+            return false;
+        }
+        // nor turn by more than a right angle from one to the next: on a
+        // narrow face whose normal turns half round, triangles that each
+        // follow the normal can still fold onto each other
+        {
+            let normal = |t: &[u32; 3]| {
+                let [p0, p1, p2] = t.map(|i| pts[i as usize]);
+                let n = (p1 - p0).cross(&(p2 - p0));
+                let lmax2 = (p1 - p0).length2().max((p2 - p0).length2()).max((p2 - p1).length2());
+                (n.length() >= 0.05 * lmax2).then(|| n * (1.0 / n.length()))
+            };
+            let mut by_edge: HashMap<[u32; 2], usize> = HashMap::new();
+            for (ti, t) in fm.triangles.iter().enumerate() {
+                for j in 0..3 {
+                    let (a, b) = (t[j], t[(j + 1) % 3]);
+                    let key = if a < b { [a, b] } else { [b, a] };
+                    if let Some(other) = by_edge.insert(key, ti) {
+                        if let (Some(n1), Some(n2)) = (normal(t), normal(&fm.triangles[other])) {
+                            if n1 * n2 < 0.0 {
+                                if debug_faces() {
+                                    eprintln!("face {k1}: frontal Delaunay folds at an edge");
+                                }
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // a point at two places in the parameters (a seam or pole) must not
+        // be twice in a triangle
+        if fm.triangles.iter().any(|t| {
+            let g = t.map(|i| if (i as usize) < nb { global[i as usize] } else { PointIndex::INVALID });
+            (g[0] == g[1] && g[0].is_valid()) || (g[1] == g[2] && g[1].is_valid()) || (g[0] == g[2] && g[0].is_valid())
+        }) {
+            if debug_faces() {
+                eprintln!("face {k1}: frontal Delaunay joins a point with itself");
+            }
+            return false;
+        }
+        if debug_faces() {
+            let mut amin = 180.0f64;
+            let mut bad_inner = 0;
+            for t in &fm.triangles {
+                let p = t.map(|i| pts[i as usize]);
+                let mut tmin = 180.0f64;
+                for i in 0..3 {
+                    let (u, v) = (p[(i + 1) % 3] - p[i], p[(i + 2) % 3] - p[i]);
+                    tmin = tmin.min(((u * v) / (u.length() * v.length())).clamp(-1.0, 1.0).acos().to_degrees());
+                }
+                amin = amin.min(tmin);
+                if tmin < 10.0 && t.iter().any(|&i| i as usize >= nb) {
+                    bad_inner += 1;
+                }
+            }
+            eprintln!("face {k1}: frontal Delaunay, smallest angle {amin:.2}, {bad_inner} bad with new points, {} boundary points", nb);
+        }
+        let noldsurfel = mesh.surface_elements().len();
+        let mut index: Vec<PointIndex> = global;
+        for p in &pts[nb..] {
+            index.push(mesh.add_point_with(*p, layer as i32, PointType::Inner));
+        }
+        for t in &fm.triangles {
+            let mut el = Element2d::trig(t.map(|i| index[i as usize]));
+            el.set_index(FaceRegionIndex::from_nr1(k1));
+            for j in 0..3 {
+                let q = fm.uv[t[j] as usize];
+                el.geominfo_mut()[j] = PointGeomInfo { trignum: k1, u: q[0], v: q[1] };
+            }
+            mesh.add_surface_element(el);
+        }
+        if debug_faces() {
+            eprintln!("face {k1}: frontal Delaunay, {} triangles", fm.triangles.len());
+        }
+        self.split_bent_edges(mesh, mp, noldsurfel, segtab);
+        true
+    }
+
     /// Splits the surface edges (of elements from `first` on) whose
     /// normals turn by more than the bent edge angle at their midpoint on
     /// the surface, unless the new triangles would overlap the mesh
@@ -1495,6 +1689,13 @@ impl NetgenGeometry {
             let debug_n0 = mesh.surface_elements().len();
             let mut debug_fallback = false;
             let failed = match (self.face_meshing, self.faces[k].parametric()) {
+                (FaceMeshing::Occ, Some(_))
+                    if mp.modern
+                        && std::env::var_os("NG_NO_FRONTAL").is_none()
+                        && self.mesh_face_frontal(mesh, mp, k, &mut segtab) =>
+                {
+                    false
+                }
                 (FaceMeshing::Occ, Some(_)) => {
                     let mut failed =
                         self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::ParameterSpace, true, &mut segtab);

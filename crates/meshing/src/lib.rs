@@ -15,6 +15,7 @@ mod delaunay_modern;
 pub mod extend_curving;
 pub mod fieldlines;
 pub mod findip;
+pub mod frontal2d;
 pub mod geometry;
 pub mod hpref_tables;
 pub mod hprefinement;
