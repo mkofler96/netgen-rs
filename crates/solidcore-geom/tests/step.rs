@@ -9,7 +9,7 @@ use netgen_mesh::index::FaceRegionIndex;
 use netgen_mesh::Mesh;
 use netgen_meshing::basegeom::MESHCONST_MESHVOLUME;
 use netgen_meshing::params::MeshingParameters;
-use netgen_solidcore::{geometry_from_records, read_step_geometry, SolidGeometry};
+use netgen_solidcore::{geometry_from_records, read_step_geometry, read_step_traced, SolidGeometry};
 use solidcore::primitive::api_primitives as api;
 use solidcore::{Kernel, Vec3};
 
@@ -412,4 +412,63 @@ fn sheets_mesh_in_2d() {
     assert_eq!(sg.generate_mesh(&mut mesh, &mp), 0, "disc");
     let n = mesh.surface_elements().len();
     assert!(n > 50, "disc triangles {n}");
+}
+
+/// The entity `#n` of a STEP file: its type name, e.g. `ADVANCED_FACE`.
+fn entity_type(text: &str, n: u64) -> &str {
+    let head = format!("#{n}");
+    text.split(';')
+        .map(str::trim)
+        .find_map(|item| {
+            let rest = item.strip_prefix(&head)?.trim_start();
+            let rest = rest.strip_prefix('=')?.trim_start();
+            rest.split('(').next()
+        })
+        .unwrap_or_else(|| panic!("no entity #{n}"))
+        .trim()
+}
+
+/// Every face of a read part names the STEP face it was read from, once:
+/// what a caller needs to match the faces to another reader's.
+#[test]
+fn step_faces_name_their_entities() {
+    let text = SolidGeometry::from_records(vec![unit_box(0.0)]).expect("geometry").to_step().expect("write");
+    let read = read_step_traced(&text).expect("read");
+    assert!(read.failures.is_empty(), "{:?}", read.failures);
+    assert_eq!(read.face_entities.len(), read.geometry.geometry.faces.len());
+    let mut ids: Vec<u64> = read.face_entities.iter().map(|id| id.expect("face entity")).collect();
+    for &id in &ids {
+        assert_eq!(entity_type(&text, id), "ADVANCED_FACE", "#{id}");
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), 6, "one entity per face");
+}
+
+/// A part placed twice: each of its STEP faces becomes two faces of the
+/// geometry, one per place.
+#[test]
+fn placed_parts_name_their_faces_once_per_place() {
+    use solidcore_step::write::product::{products, ExportBody, ExportProduct, Header};
+    let part = unit_box(0.0);
+    let body = ExportBody { name: "cube".into(), record: &part, color: None, faces: Vec::new(), layer: String::new() };
+    let shift = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.], [5., 0., 0., 1.]];
+    let turn = [[0., 1., 0., 0.], [-1., 0., 0., 0.], [0., 0., 1., 0.], [0., 5., 0., 1.]];
+    let prods = vec![
+        ExportProduct {
+            name: "assy".into(),
+            bodies: Vec::new(),
+            children: vec![(1, shift, "a".into()), (1, turn, "b".into())],
+        },
+        ExportProduct { name: "part".into(), bodies: vec![body], children: Vec::new() },
+    ];
+    let text = products(&prods, 0, &Header::default()).expect("write");
+    let read = read_step_traced(&text).expect("read");
+    assert_eq!(read.face_entities.len(), 12);
+    let mut ids: Vec<u64> = read.face_entities.iter().map(|id| id.expect("face entity")).collect();
+    ids.sort_unstable();
+    for pair in ids.chunks(2) {
+        assert_eq!(pair[0], pair[1], "each face entity twice: {ids:?}");
+        assert_eq!(entity_type(&text, pair[0]), "ADVANCED_FACE");
+    }
 }
