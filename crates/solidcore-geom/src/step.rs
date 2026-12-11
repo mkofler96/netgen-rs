@@ -449,6 +449,32 @@ fn collect_style(ex: &Exchange, id: u64, in_surface: bool, st: &mut Style, depth
 /// If the file cannot be parsed, no solid can be read, or a record cannot
 /// be evaluated.
 pub fn read_step_geometry(text: &str) -> Result<(SolidGeometry, Vec<String>), GeometryError> {
+    let read = read_step_traced(text)?;
+    Ok((read.geometry, read.failures))
+}
+
+/// A STEP file read into one geometry ([`read_step_traced`]), with the STEP
+/// face each of its faces was read from.
+pub struct StepRead {
+    /// The geometry, as [`read_step_geometry`] reads it.
+    pub geometry: SolidGeometry,
+    /// Why solids of the file could not be read.
+    pub failures: Vec<String>,
+    /// Per face of the geometry, the number `n` of the STEP face entity
+    /// `#n` it was read from; `None` for a face the kernel made while
+    /// placing a part. A part placed twice in an assembly gives each of its
+    /// STEP faces two faces of the geometry.
+    pub face_entities: Vec<Option<u64>>,
+}
+
+/// [`read_step_geometry`], also returning the STEP face entity of every
+/// face, so that a caller can match the faces to another reader's of the
+/// same file.
+///
+/// # Errors
+///
+/// As [`read_step_geometry`].
+pub fn read_step_traced(text: &str) -> Result<StepRead, GeometryError> {
     let ex = p21::parse(text).map_err(|e| err(format!("STEP: {e:?}")))?;
     let read = solidcore_step::topology::read_solids_with(&ex, &crate::import::FitTrims);
     let failures: Vec<String> =
@@ -462,6 +488,13 @@ pub fn read_step_geometry(text: &str) -> Result<(SolidGeometry, Vec<String>), Ge
     let offs = sg.offsets();
 
     let mut map = ItemMap::default();
+    // solidcore records no origin (0) for a face it made while placing a part
+    let mut face_entities: Vec<Option<u64>> = vec![None; sg.geometry.faces.len()];
+    for (s, o) in placed.iter().zip(&offs) {
+        for (f, &id) in s.face_origin.iter().enumerate() {
+            face_entities[o.face + f] = (id != 0).then_some(id);
+        }
+    }
     for (s, o) in placed.iter().zip(&offs) {
         let rec = &s.brep;
         map.solids.entry(s.item).or_default().extend(o.solid..o.solid + n_solids(rec));
@@ -633,7 +666,7 @@ pub fn read_step_geometry(text: &str) -> Result<(SolidGeometry, Vec<String>), Ge
         geo.process_identifications();
     }
     sg.propagate_maxh();
-    Ok((sg, failures))
+    Ok(StepRead { geometry: sg, failures, face_entities })
 }
 
 /// Reads a STEP file (`Ng_OCC_Load_STEP`), see [`read_step_geometry`].
