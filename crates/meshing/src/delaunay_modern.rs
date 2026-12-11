@@ -13,6 +13,9 @@ use netgen_gprim::hilbert::{brio_order, SplitMix64};
 use netgen_gprim::predicates::{insphere, orient3d};
 use netgen_gprim::Point3;
 
+mod recovery;
+pub(crate) use recovery::{RecoveryStats, Side};
+
 /// The faces of a tet, face `i` opposite vertex `i` (upstream's
 /// `deltetfaces`). With this order `orient3d(face i, vertex i)` is minus the
 /// tet's orientation.
@@ -43,6 +46,10 @@ pub(crate) struct Tetrahedralization<'p> {
     cavity: Vec<u32>,
     boundary: Vec<(u32, usize)>,
     edges: HashMap<[u32; 2], (u32, usize)>,
+    /// a live tet at each inserted point, [`NONE`] for the others
+    pt_tet: Vec<u32>,
+    /// points inserted into the tets holding them only
+    pub(crate) fallback_inserts: usize,
 }
 
 impl<'p> Tetrahedralization<'p> {
@@ -64,6 +71,14 @@ impl<'p> Tetrahedralization<'p> {
             cavity: Vec::new(),
             boundary: Vec::new(),
             edges: HashMap::default(),
+            fallback_inserts: 0,
+            pt_tet: {
+                let mut v = vec![NONE; pts.len()];
+                for &i in &start {
+                    v[i as usize] = 0;
+                }
+                v
+            },
         }
     }
 
@@ -170,8 +185,31 @@ impl<'p> Tetrahedralization<'p> {
                 self.tet_mark[c as usize] = stamp;
             }
             if !self.close_cavity(&p, stamp, false) {
+                // co-spherical points can make the Delaunay cavity
+                // impossible to close; then only the tets holding p are
+                // split, and p's surroundings stay slightly non-Delaunay
                 self.unmark_cavity();
-                return false;
+                self.stamp += 1;
+                let stamp = self.stamp;
+                self.cavity.push(t0);
+                self.tet_mark[t0 as usize] = stamp;
+                let mut k = 0;
+                while k < self.cavity.len() {
+                    let c = self.cavity[k];
+                    k += 1;
+                    for i in 0..4 {
+                        let n = self.tets[c as usize].nb[i];
+                        if n != NONE && self.tet_mark[n as usize] != stamp && self.holds(n, &p) {
+                            self.tet_mark[n as usize] = stamp;
+                            self.cavity.push(n);
+                        }
+                    }
+                }
+                self.fallback_inserts += 1;
+                if !self.close_cavity(&p, stamp, false) {
+                    self.unmark_cavity();
+                    return false;
+                }
             }
         }
 
@@ -195,6 +233,9 @@ impl<'p> Tetrahedralization<'p> {
                 on[slot] = id;
             }
             new_ids.push(id);
+            for &v in &[f[0], f[1], f[2], pi] {
+                self.pt_tet[v as usize] = id;
+            }
         }
         self.edges.clear();
         for &id in &new_ids {
@@ -225,6 +266,12 @@ impl<'p> Tetrahedralization<'p> {
         self.boundary = boundary;
         self.last = *new_ids.last().expect("a cavity has faces");
         true
+    }
+
+    /// Does the closed tet `t` hold `p`?
+    fn holds(&self, t: u32, p: &[f64; 3]) -> bool {
+        let orient = self.tets[t as usize].orient;
+        (0..4).all(|i| self.orient_face(self.face(t, i), p) * orient <= 0.0)
     }
 
     /// Grows the cavity (tets marked `stamp`) until `p` sees each of its
@@ -302,6 +349,7 @@ impl<'p> Tetrahedralization<'p> {
 /// The Delaunay tetrahedralization of the points `insert` (indices into
 /// `pts`) inside the start tet `start`, inserted in BRIO order. Returns the
 /// tets (including those at the start tet's corners).
+#[cfg(test)]
 pub(crate) fn tetrahedralize(pts: &[[f64; 3]], start: [u32; 4], insert: &[u32]) -> Vec<[u32; 4]> {
     let coords: Vec<Point3> = insert
         .iter()
@@ -315,6 +363,32 @@ pub(crate) fn tetrahedralize(pts: &[[f64; 3]], start: [u32; 4], insert: &[u32]) 
         tr.insert(insert[k]);
     }
     tr.tets()
+}
+
+/// [`tetrahedralize`], then the front faces `faces` recovered by flips and
+/// the tets classified against them: the inner tets.
+pub(crate) fn tetrahedralize_recover(
+    pts: &[[f64; 3]],
+    start: [u32; 4],
+    insert: &[u32],
+    faces: &[[u32; 3]],
+) -> (Vec<[u32; 4]>, RecoveryStats) {
+    let coords: Vec<Point3> = insert
+        .iter()
+        .map(|&i| {
+            let p = pts[i as usize];
+            Point3::new(p[0], p[1], p[2])
+        })
+        .collect();
+    let mut tr = Tetrahedralization::new(pts, start);
+    for k in brio_order(&coords) {
+        tr.insert(insert[k]);
+    }
+    let mut stats = RecoveryStats { fallback_inserts: tr.fallback_inserts, ..RecoveryStats::default() };
+    let missing = tr.recover(faces, &mut stats);
+    let sides = tr.classify(faces, &missing, start, &mut stats);
+    let inner = tr.tets().into_iter().zip(sides).filter(|(_, s)| *s == Side::Inner).map(|(t, _)| t).collect();
+    (inner, stats)
 }
 
 #[cfg(test)]
@@ -395,5 +469,90 @@ mod tests {
         let total: f64 = tets.iter().map(vol).sum();
         let whole = vol(&start);
         assert!((total - whole).abs() < 1e-6 * whole, "{total} vs {whole}");
+    }
+
+    /// The surface of the unit box, `n` by `n` squares a side, each cut by
+    /// a diagonal in alternating directions, oriented outwards, and points
+    /// inside: the Delaunay mesh of the co-spherical grid misses many of
+    /// these faces; all come back, and the inner tets fill the box.
+    #[test]
+    fn box_surface_is_recovered() {
+        let n = 6usize;
+        let mut pts: Vec<[f64; 3]> = Vec::new();
+        let mut index: std::collections::HashMap<[usize; 3], u32> = std::collections::HashMap::new();
+        let mut id = |c: [usize; 3], pts: &mut Vec<[f64; 3]>| {
+            *index.entry(c).or_insert_with(|| {
+                pts.push(c.map(|x| x as f64 / n as f64));
+                (pts.len() - 1) as u32
+            })
+        };
+        let mut faces = Vec::new();
+        for d in 0..3 {
+            let (a, b) = ((d + 1) % 3, (d + 2) % 3);
+            for side in [0, n] {
+                for i in 0..n {
+                    for j in 0..n {
+                        let mut corner = |di: usize, dj: usize, pts: &mut Vec<[f64; 3]>| {
+                            let mut c = [0; 3];
+                            c[d] = side;
+                            c[a] = i + di;
+                            c[b] = j + dj;
+                            id(c, pts)
+                        };
+                        let (c00, c10, c11, c01) = (
+                            corner(0, 0, &mut pts),
+                            corner(1, 0, &mut pts),
+                            corner(1, 1, &mut pts),
+                            corner(0, 1, &mut pts),
+                        );
+                        let mut tris = if (i + j) % 2 == 0 {
+                            [[c00, c10, c11], [c00, c11, c01]]
+                        } else {
+                            [[c00, c10, c01], [c10, c11, c01]]
+                        };
+                        if side == 0 {
+                            for t in &mut tris {
+                                t.swap(1, 2);
+                            }
+                        }
+                        faces.extend(tris);
+                    }
+                }
+            }
+        }
+        let mut rng = SplitMix64::new(3);
+        for _ in 0..150 {
+            pts.push(std::array::from_fn(|_| 0.1 + 0.8 * (rng.next_u64() % 1_000_000) as f64 / 1e6));
+        }
+        let insert: Vec<u32> = (0..pts.len() as u32).collect();
+        let start = start_tet(&mut pts);
+        let (inner, stats) = tetrahedralize_recover(&pts, start, &insert, &faces);
+        assert!(stats.missing_before > 0, "{stats:?}");
+        assert_eq!(stats.missing_after, 0, "{stats:?}");
+        assert_eq!(stats.cut, 0, "{stats:?}");
+        let vol = |t: &[u32; 4]| {
+            let p = |k: usize| pts[t[k] as usize];
+            let e: [[f64; 3]; 3] = std::array::from_fn(|k| std::array::from_fn(|i| p(k + 1)[i] - p(0)[i]));
+            (e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0])
+                + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0]))
+                .abs()
+                / 6.0
+        };
+        let total: f64 = inner.iter().map(vol).sum();
+        assert!((total - 1.0).abs() < 1e-12, "{total}");
+        // every surface triangle is a face of exactly one inner tet
+        let mut count: std::collections::HashMap<[u32; 3], usize> = std::collections::HashMap::new();
+        for t in &inner {
+            for k in 0..4 {
+                let mut f = [t[(k + 1) % 4], t[(k + 2) % 4], t[(k + 3) % 4]];
+                f.sort_unstable();
+                *count.entry(f).or_insert(0) += 1;
+            }
+        }
+        for f in &faces {
+            let mut f = *f;
+            f.sort_unstable();
+            assert_eq!(count.get(&f), Some(&1), "face {f:?}");
+        }
     }
 }

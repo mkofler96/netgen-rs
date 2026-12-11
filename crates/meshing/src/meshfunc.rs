@@ -560,10 +560,15 @@ fn mesh_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters) -> Resu
     }
     if mp.delaunay && mesh.n_open_elements() != 0 {
         let oldne = mesh.volume_elements().len();
+        let t = std::time::Instant::now();
         meshing.delaunay(mesh, domain, mp);
         set_new_element_indices(mesh, oldne, domain);
         mesh.find_open_elements(domain);
+        if std::env::var_os("NG_DELAUNAY_STATS").is_some() {
+            eprintln!("delaunay stage {:.2?}: {} open faces left", t.elapsed(), mesh.n_open_elements());
+        }
     }
+    let t_front = std::time::Instant::now();
 
     let mut domain_bbox = BBox::<3>::empty();
     for sel in mesh.surface_elements() {
@@ -625,6 +630,9 @@ fn mesh_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters) -> Resu
         }
     }
 
+    if std::env::var_os("NG_DELAUNAY_STATS").is_some() {
+        eprintln!("front stage {:.2?}: {cntsteps} outer steps", t_front.elapsed());
+    }
     mesh.find_open_elements(domain);
     if check_consistent_boundary(mesh) != 0 {
         return Err(MeshingError("Stop meshing since surface mesh not consistent".into()));
