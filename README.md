@@ -99,8 +99,10 @@ meshes then differ from C++ netgen's, and stay the same on every platform:
 
 - surfaces: frontal-Delaunay meshing of each parametric face in its
   parameters, in the metric of the surface (Rebay's point placement, exact
-  orientation tests); a face whose boundary is not closed in its parameters,
-  or whose triangles would fold, keeps the advancing front;
+  orientation tests); at a pole (a cone's apex, a sphere's poles) the loop is
+  closed along the pole line and the triangles there collapse into a fan; a
+  face whose loop is open elsewhere, or whose triangles would fold, keeps the
+  advancing front;
 - volume: Bowyer-Watson Delaunay with exact predicates and symbolic
   perturbation, in BRIO/Hilbert order; front faces the Delaunay mesh misses
   are recovered by flips instead of upstream's cleanup and re-meshing, and
@@ -109,12 +111,13 @@ meshes then differ from C++ netgen's, and stay the same on every platform:
   max-min smoothing).
 
 On the 3408-face STEP model `uz` (maxh unlimited), with the advancing-front
-surface and with the frontal-Delaunay one:
+surface and with the frontal-Delaunay one (3400 faces frontal, 248 of them
+with a pole):
 
 | surface | triangles | surface time | tets | tets under 10° | mean badness | volume error |
 |---|---|---|---|---|---|---|
 | advancing front | 314,822 | 13.7 s | 1,174,555 | 1,115 | 3.344 | +0.56 % |
-| frontal Delaunay | 343,588 | 11.0 s | 1,234,721 | 1,129 | 3.287 | +0.45 % |
+| frontal Delaunay | 343,556 | 11.0 s | 1,234,693 | 1,140 | 3.291 | +0.45 % |
 
 The volume error is against the volume both surfaces give once corrected
 for the chords of their triangles (they agree to 1e-5). Every missing front

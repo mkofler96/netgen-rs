@@ -1250,10 +1250,16 @@ impl NetgenGeometry {
             }
             segs.push(ends);
         }
-        let nb = uv.len();
         let props = face.properties();
         let maxh = min2(mp.maxh, props.maxh);
         let layer = props.layer.max(0) as usize;
+        let Some(on_pole) = close_at_poles(surf, mesh, &mut uv, &mut global, &mut segs, maxh, layer) else {
+            if debug_faces() {
+                eprintln!("face {k1}: frontal Delaunay: boundary not closed in the parameters");
+            }
+            return false;
+        };
+        let nb = uv.len();
         let result = {
             let mesh_ref: &Mesh = mesh;
             let metric = |q: [f64; 2]| {
@@ -1272,6 +1278,9 @@ impl NetgenGeometry {
                 return false;
             }
         };
+        // the triangles on the pole lines collapse in space
+        let mut fm = fm;
+        fm.triangles.retain(|t| t.iter().filter(|&&i| on_pole.get(i as usize) == Some(&true)).count() < 2);
         let pts: Vec<Point3> = fm
             .uv
             .iter()
@@ -1388,7 +1397,17 @@ impl NetgenGeometry {
         if debug_faces() {
             eprintln!("face {k1}: frontal Delaunay, {} triangles", fm.triangles.len());
         }
-        self.split_bent_edges(mesh, mp, noldsurfel, segtab);
+        // a face finer than the mesh: the size field learns it, or the
+        // surface optimization coarsens the face back to the field's size
+        if props.maxh < mp.maxh {
+            for p in &pts {
+                mesh.restrict_local_h(*p, props.maxh, layer);
+            }
+        }
+        let mut poles: Vec<PointIndex> = (0..nb).filter(|&i| on_pole[i]).map(|i| index[i]).collect();
+        poles.sort_unstable();
+        poles.dedup();
+        self.split_bent_edges_except(mesh, mp, noldsurfel, segtab, &poles);
         true
     }
 
@@ -1397,6 +1416,20 @@ impl NetgenGeometry {
     /// the surface, unless the new triangles would overlap the mesh
     /// (`SplitBentEdges`).
     pub fn split_bent_edges(&self, mesh: &mut Mesh, mp: &MeshingParameters, first: usize, segtab: &mut SegmentTables) {
+        self.split_bent_edges_except(mesh, mp, first, segtab, &[]);
+    }
+
+    /// [`Self::split_bent_edges`], leaving the edges at the points `poles`
+    /// alone: at a pole the normal jumps, so an edge there stays bent
+    /// however often it is split.
+    fn split_bent_edges_except(
+        &self,
+        mesh: &mut Mesh,
+        mp: &MeshingParameters,
+        first: usize,
+        segtab: &mut SegmentTables,
+        poles: &[PointIndex],
+    ) {
         use std::collections::{BTreeMap, BTreeSet};
         let maxturn = self.bent_edge_angle(mp);
         if maxturn <= 0.0 || self.faces.is_empty() {
@@ -1476,7 +1509,7 @@ impl NetgenGeometry {
                     if opposite.get(&e).map_or(0, Vec::len) != 2 || marked.contains_key(&e) || straight.contains(&e) {
                         continue;
                     }
-                    if segedges.contains(&(e.1, e.2)) {
+                    if segedges.contains(&(e.1, e.2)) || poles.contains(&e.1) || poles.contains(&e.2) {
                         continue;
                     }
                     let (mut g1, mut g2) = (el.geominfo()[i], el.geominfo()[j]);
@@ -2329,4 +2362,108 @@ fn debug_only_faces() -> Option<&'static Vec<usize>> {
         Some(v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
     })
     .as_ref()
+}
+
+/// Closes the boundary loops of a face in its parameters at its poles: a
+/// pole is a line in the parameters (`u` or `v` constant) that the surface
+/// maps to one point, where the loop arrives at one end of the line and
+/// leaves from the other. The gap gets segments along the line, all at the
+/// pole's mesh point, as many as fit around the pole at the mesh size `h`
+/// (its triangles there collapse onto the pole and are dropped after
+/// meshing, leaving a fan). Returns which points lie on a pole line, `None`
+/// if a loop is open anywhere else.
+fn close_at_poles(
+    surf: &dyn ParametricSurface,
+    mesh: &Mesh,
+    uv: &mut Vec<[f64; 2]>,
+    global: &mut Vec<PointIndex>,
+    segs: &mut Vec<[u32; 2]>,
+    maxh: f64,
+    layer: usize,
+) -> Option<Vec<bool>> {
+    let n = uv.len();
+    let mut degree = vec![0i32; n];
+    for s in segs.iter() {
+        degree[s[0] as usize] += 1;
+        degree[s[1] as usize] -= 1;
+    }
+    let mut on_pole = vec![false; n];
+    if degree.iter().all(|&d| d == 0) {
+        return Some(on_pole);
+    }
+    if degree.iter().any(|&d| d.abs() > 1) {
+        return None;
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in uv.iter() {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let tol = 1e-9 * (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let ins: Vec<usize> = (0..n).filter(|&i| degree[i] < 0).collect();
+    let outs: Vec<usize> = (0..n).filter(|&i| degree[i] > 0).collect();
+    let mut used = vec![false; outs.len()];
+    for &a in &ins {
+        // the loop arrives at a and leaves from b, the same mesh point
+        let j = (0..outs.len()).find(|&j| !used[j] && global[outs[j]] == global[a])?;
+        used[j] = true;
+        let b = outs[j];
+        let (pa, pb) = (uv[a], uv[b]);
+        // k: the coordinate along the pole line, c the constant one
+        let k = if (pa[1] - pb[1]).abs() <= tol {
+            0
+        } else if (pa[0] - pb[0]).abs() <= tol {
+            1
+        } else {
+            return None;
+        };
+        let c = 1 - k;
+        let deriv = |q: [f64; 2]| {
+            let (_, du, dv) = surf.d1(q[0], q[1]);
+            if k == 0 {
+                (du.length(), dv.length())
+            } else {
+                (dv.length(), du.length())
+            }
+        };
+        let (da, xa) = deriv(pa);
+        let (db, xb) = deriv(pb);
+        if da.is_nan() || db.is_nan() || da > 1e-6 * xa || db > 1e-6 * xb {
+            return None;
+        }
+        // the circumference around the pole at distance h, into the face
+        let pole = *mesh.points()[global[a].idx().expect("invalid point")].point();
+        let h = min2(maxh, mesh.get_h(pole, layer));
+        let toward = if pa[c] - lo[c] <= hi[c] - pa[c] { 1.0 } else { -1.0 };
+        let delta = toward * (h / (0.5 * (xa + xb))).min(0.5 * (hi[c] - lo[c]));
+        let at = |t: f64| {
+            let mut q = [0.0; 2];
+            q[k] = pa[k] + t * (pb[k] - pa[k]);
+            q[c] = pa[c] + delta;
+            surf.value(q[0], q[1])
+        };
+        const SAMPLES: usize = 32;
+        let ring: f64 =
+            (0..SAMPLES).map(|i| (at((i + 1) as f64 / SAMPLES as f64) - at(i as f64 / SAMPLES as f64)).length()).sum();
+        let pieces = ((ring / h).round() as usize).clamp(1, 64);
+        on_pole[a] = true;
+        on_pole[b] = true;
+        let mut prev = a as u32;
+        for i in 1..pieces {
+            let t = i as f64 / pieces as f64;
+            let mut q = [0.0; 2];
+            q[k] = pa[k] + t * (pb[k] - pa[k]);
+            q[c] = pa[c];
+            uv.push(q);
+            global.push(global[a]);
+            on_pole.push(true);
+            let id = (uv.len() - 1) as u32;
+            segs.push([prev, id]);
+            prev = id;
+        }
+        segs.push([prev, b as u32]);
+    }
+    Some(on_pole)
 }

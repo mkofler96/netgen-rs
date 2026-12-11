@@ -855,6 +855,14 @@ mod tests {
         let metric = |_: [f64; 2]| Metric([100.0, 0.0, 100.0]);
         let mesh = mesh_frontal(&FrontalInput { uv, segments: segs.clone(), metric: &metric }).expect("mesh");
         let angle = check(&mesh, &segs, 1.0, true, 1.0);
+        let mut lmax = 0.0f64;
+        for t in &mesh.triangles {
+            for i in 0..3 {
+                let (a, b) = (mesh.uv[t[i] as usize], mesh.uv[t[(i + 1) % 3] as usize]);
+                lmax = lmax.max(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt());
+            }
+        }
+        assert!(lmax < 1.5 * 0.1, "longest edge {lmax}");
         // h = 0.1: about 2 / (sqrt(3) / 4 h^2) = 230 triangles
         assert!((180..300).contains(&mesh.triangles.len()), "{} triangles", mesh.triangles.len());
         assert!(angle > 25.0, "smallest angle {angle}");

@@ -89,6 +89,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     for (name, start, end) in stages {
         let t = Instant::now();
+        // NG_NO_OPTSURFACE: the surface as meshed, without its optimization
+        let end = if end == MESHCONST_OPTSURFACE && std::env::var_os("NG_NO_OPTSURFACE").is_some() {
+            MESHCONST_MESHSURFACE
+        } else {
+            end
+        };
         let mps = MeshingParameters { perfstepsstart: start, perfstepsend: end, ..mp.clone() };
         let res = sg.generate_mesh(&mut mesh, &mps);
         println!(
