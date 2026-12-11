@@ -605,6 +605,43 @@ impl Mesher<'_> {
     }
 }
 
+/// Puts the points of a boundary run along an iso-line on one exact line.
+///
+/// An edge along `u = const` comes with its points' `u` off by rounding
+/// (some 1e-15). The exact orientation tests take that for dents, and a
+/// dent's triangle has its three corners on the edge: on a curved edge
+/// it stands across the surface. Segments whose `k` changes by at most
+/// 1e-9 of the box while the other coordinate really changes join their
+/// points; each group takes the `k` of its first point.
+fn straighten_iso_runs(uv: &mut [[f64; 2]], segments: &[[u32; 2]], extent: [f64; 2]) {
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for k in 0..2 {
+        let c = 1 - k;
+        let (tol, along) = (1e-9 * extent[k], 1e-6 * extent[c]);
+        let mut parent: Vec<usize> = (0..uv.len()).collect();
+        for s in segments {
+            let (a, b) = (s[0] as usize, s[1] as usize);
+            if (uv[a][k] - uv[b][k]).abs() <= tol && (uv[a][c] - uv[b][c]).abs() > along {
+                let (ra, rb) = (root(&mut parent, a), root(&mut parent, b));
+                if ra != rb {
+                    // the smaller index is the root: the first point's value
+                    parent[ra.max(rb)] = ra.min(rb);
+                }
+            }
+        }
+        for i in 0..uv.len() {
+            let r = root(&mut parent, i);
+            uv[i][k] = uv[r][k];
+        }
+    }
+}
+
 /// Meshes the face (see the module documentation).
 ///
 /// # Errors
@@ -638,6 +675,7 @@ pub fn mesh_frontal(input: &FrontalInput) -> Result<FrontalMesh, FrontalError> {
     }
     let c = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
     let mut uv = input.uv.clone();
+    straighten_iso_runs(&mut uv, &input.segments, [hi[0] - lo[0], hi[1] - lo[1]]);
     let mut m: Vec<Metric> = uv.iter().map(|&p| (input.metric)(p)).collect();
     let mean = Metric::mean(&m);
     if m.iter().any(|x| x.0.iter().any(|v| !v.is_finite()) || x.0[0] <= 0.0 || x.0[2] <= 0.0) {
@@ -796,7 +834,8 @@ pub fn mesh_frontal(input: &FrontalInput) -> Result<FrontalMesh, FrontalError> {
             triangles.push(if inner_left { [a, b, c] } else { [a, c, b] });
         }
     }
-    let mut out_uv = input.uv.clone();
+    // the boundary points as meshed (iso-line runs straightened)
+    let mut out_uv = ms.uv[..n].to_vec();
     out_uv.extend_from_slice(&ms.uv[n + 3..]);
     Ok(FrontalMesh { uv: out_uv, triangles })
 }
@@ -866,6 +905,56 @@ mod tests {
         // h = 0.1: about 2 / (sqrt(3) / 4 h^2) = 230 triangles
         assert!((180..300).contains(&mesh.triangles.len()), "{} triangles", mesh.triangles.len());
         assert!(angle > 25.0, "smallest angle {angle}");
+    }
+
+    #[test]
+    fn rounding_on_iso_edges_makes_no_dents() {
+        // a fillet strip of a STEP part (uz face 3175) with its metric: 2.7e-4
+        // by 1 in the parameters, both long sides u = 0 and u = w carrying u
+        // off by rounding
+        #[rustfmt::skip]
+        let input: Vec<([f64; 2], [f64; 3])> = vec![
+            ([2.701984184933e-4, 1e0], [1.3688556016127147e7, 1.3271737288650715e4, 3.184707037907513e2]),
+            ([0e0, 1e0], [1.3708575346527224e7, 1.342564491872751e4, 3.0936245585647424e2]),
+            ([1.520993419518075e-14, 9.328004511961524e-1], [5.517837930300135e6, 5.261367544340946e3, 1.3760449963740209e2]),
+            ([1.4616471054067384e-14, 8.346502081830987e-1], [2.8709568364429274e6, 2.5012886912733125e3, 8.134380729608851e1]),
+            ([1.3166959801345056e-14, 6.934380258759353e-1], [8.866396817368198e5, 5.777743635468285e2, 2.875603077784011e1]),
+            ([9.96377341589584e-15, 4.9136270472907306e-1], [4.992437013348653e5, 8.79167850198573e1, 1.732962103008679e1]),
+            ([4.635199655941456e-15, 2.135233265309716e-1], [1.4641683083037254e6, -6.511230957166977e2, 4.3029995026795405e1]),
+            ([2.542866179375711e-15, 9.745897255656377e-2], [3.9606181327269776e6, -2.359421864796126e3, 1.0074534498648364e2]),
+            ([9.694040111707619e-16, 3.615654412204974e-14], [1.3756024535109052e7, -9.168572779489741e3, 3.0249875991048026e2]),
+            ([2.701984184933e-4, 0e0], [1.364022931417435e7, -9.231684009871822e3, 3.1140492683737835e2]),
+            ([2.701984184924066e-4, 8.08157144548187e-2], [3.978368869450495e6, -2.485148192879811e3, 1.0304373750978823e2]),
+            ([2.701984184920046e-4, 2.2793307063665255e-1], [1.4377099153765668e6, -6.277277823005588e2, 4.500480232204504e1]),
+            ([2.701984184932795e-4, 4.9170139720393374e-1], [3.27571424203948e5, 5.5436156022203576e1, 1.1976279289463221e1]),
+            ([2.701984184917645e-4, 6.958532800192362e-1], [8.483340482553348e5, 5.558060528731048e2, 2.8783024563517827e1]),
+            ([2.701984184919948e-4, 8.41730580406744e-1], [2.863551134848274e6, 2.5085933564511593e3, 8.37233079751192e1]),
+            ([2.7019841849168784e-4, 9.406955932859905e-1], [5.523243872890801e6, 5.2515571310273535e3, 1.409180530967915e2]),
+        ];
+        let uv: Vec<[f64; 2]> = input.iter().map(|x| x.0).collect();
+        let w = uv[0][0];
+        let sides: Vec<Option<usize>> =
+            uv.iter().map(|q| (q[1] > 1e-9 && q[1] < 1.0 - 1e-9).then_some(usize::from(q[0] > 0.5 * w))).collect();
+        let n = uv.len() as u32;
+        let segs: Vec<[u32; 2]> = (0..n).map(|i| [i, (i + 1) % n]).collect();
+        // the metric of the nearest boundary point
+        let metric = |q: [f64; 2]| {
+            let d = |p: [f64; 2]| ((p[0] - q[0]) / w).abs() + (p[1] - q[1]).abs();
+            let near = input.iter().min_by(|a, b| d(a.0).total_cmp(&d(b.0))).expect("points");
+            Metric(near.1)
+        };
+        let mesh = mesh_frontal(&FrontalInput { uv, segments: segs, metric: &metric }).expect("mesh");
+        for t in &mesh.triangles {
+            let s = t.map(|i| sides.get(i as usize).copied().flatten());
+            assert!(!(s[0].is_some() && s[0] == s[1] && s[1] == s[2]), "triangle {t:?} on one side");
+        }
+        for (i, s) in sides.iter().enumerate() {
+            match s {
+                Some(0) => assert_eq!(mesh.uv[i][0], 0.0, "point {i} off the line"),
+                Some(_) => assert_eq!(mesh.uv[i][0], w, "point {i} off the line"),
+                None => {}
+            }
+        }
     }
 
     #[test]
