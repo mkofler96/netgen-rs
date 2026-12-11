@@ -560,15 +560,16 @@ fn mesh_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters) -> Resu
     }
     if mp.delaunay && mesh.n_open_elements() != 0 {
         let oldne = mesh.volume_elements().len();
-        let t = std::time::Instant::now();
+        // no clock on wasm32-unknown-unknown: timed only when asked for
+        let t = delaunay_stats().then(std::time::Instant::now);
         meshing.delaunay(mesh, domain, mp);
         set_new_element_indices(mesh, oldne, domain);
         mesh.find_open_elements(domain);
-        if std::env::var_os("NG_DELAUNAY_STATS").is_some() {
+        if let Some(t) = t {
             eprintln!("delaunay stage {:.2?}: {} open faces left", t.elapsed(), mesh.n_open_elements());
         }
     }
-    let t_front = std::time::Instant::now();
+    let t_front = delaunay_stats().then(std::time::Instant::now);
 
     let mut domain_bbox = BBox::<3>::empty();
     for sel in mesh.surface_elements() {
@@ -630,7 +631,7 @@ fn mesh_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters) -> Resu
         }
     }
 
-    if std::env::var_os("NG_DELAUNAY_STATS").is_some() {
+    if let Some(t_front) = t_front {
         eprintln!("front stage {:.2?}: {cntsteps} outer steps", t_front.elapsed());
     }
     mesh.find_open_elements(domain);
@@ -836,4 +837,9 @@ pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
         crate::improve3_modern::improve_worst(mesh, mp, true);
         crate::improve3_modern::sort_tets_hilbert(mesh);
     }
+}
+
+/// Timings and counts of the volume stages on stderr (`NG_DELAUNAY_STATS`).
+fn delaunay_stats() -> bool {
+    std::env::var_os("NG_DELAUNAY_STATS").is_some()
 }
