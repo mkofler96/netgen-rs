@@ -50,7 +50,10 @@ github.com/tangency-labs/solidcore to `../solidcore` and check out its branch
 `portable-math` (the `[patch]` at the end of [Cargo.toml](Cargo.toml) points
 there; cargo needs it for every command, as it resolves the whole workspace).
 The fork pins solidcore's transcendental functions to the `libm` crate, behind
-its own `portable-math` feature, which `netgen-solidcore` turns on.
+its own `portable-math` feature, which `netgen-solidcore`'s tests and examples
+turn on. A crate that depends on `netgen-solidcore` by git gets upstream
+solidcore without it: in wasm `std` calls the same `libm`, while a native build
+may round differently.
 
 The solidcore geometry is outside the default members; its tests need the
 kernel's 8 MiB stack:

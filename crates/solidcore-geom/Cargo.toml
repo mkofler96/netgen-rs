@@ -16,14 +16,19 @@ modern = ["netgen-meshing/modern"]
 netgen-gprim = { path = "../gprim" }
 netgen-mesh = { path = "../mesh" }
 netgen-meshing = { path = "../meshing" }
-solidcore = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462", features = ["portable-math"] }
+solidcore = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
 solidcore-record = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
 solidcore-convert = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
 solidcore-step = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
 solidcore-ops = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
 solidcore-tess = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462" }
 
+# The local fork's feature (see the workspace's [patch]), for this repository's
+# tests and examples only: upstream solidcore has no such feature, and a crate
+# depending on this one by git gets upstream (it sees neither the [patch] nor
+# the dev-dependencies).
 [dev-dependencies]
+solidcore = { git = "https://github.com/tangency-labs/solidcore", rev = "fa647e66916f2e4c9ad058e2fb296c4d459c4462", features = ["portable-math"] }
 
 [lints]
 workspace = true
