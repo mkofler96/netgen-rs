@@ -95,11 +95,43 @@ impl<'p> Tetrahedralization<'p> {
         orient3d(self.pt(f[0]), self.pt(f[1]), self.pt(f[2]), p)
     }
 
-    /// Is `p` strictly inside the circumsphere of `t`?
-    fn in_sphere(&self, t: u32, p: &[f64; 3]) -> bool {
+    /// Is point `pi` inside the circumsphere of `t`? Ties (co-spherical
+    /// points) are broken by a symbolic perturbation, as in CGAL
+    /// (Devillers and Teillaud, "Perturbations for Delaunay and weighted
+    /// Delaunay 3D triangulations"): each point is lifted by an
+    /// infinitesimal that grows with its lexicographic order, so the
+    /// triangulation is the Delaunay triangulation of points in general
+    /// position. Its cavities are then star-shaped from the new point, with
+    /// no flat face on their boundary, even for the many co-circular points
+    /// of a structured surface mesh on a plane.
+    fn in_sphere(&self, t: u32, pi: u32) -> bool {
         let tet = &self.tets[t as usize];
         let v = |k: usize| self.pt(tet.v[k]);
-        insphere(v(0), v(1), v(2), v(3), p) * tet.orient > 0.0
+        let p = self.pt(pi);
+        let s = insphere(v(0), v(1), v(2), v(3), p) * tet.orient;
+        if s != 0.0 {
+            return s > 0.0;
+        }
+        let mut order = [tet.v[0], tet.v[1], tet.v[2], tet.v[3], pi];
+        order.sort_unstable_by(|&a, &b| {
+            let (pa, pb) = (self.pt(a), self.pt(b));
+            pb[0].total_cmp(&pa[0]).then(pb[1].total_cmp(&pa[1])).then(pb[2].total_cmp(&pa[2])).then(b.cmp(&a))
+        });
+        // the leading terms of the perturbed determinant, largest first:
+        // two are enough as the tet is not flat
+        for &q in &order[..2] {
+            if q == pi {
+                return false;
+            }
+            let k = tet.v.iter().position(|&w| w == q).unwrap_or_else(|| unreachable!());
+            let w = |j: usize| if j == k { p } else { v(j) };
+            let o = orient3d(w(0), w(1), w(2), w(3));
+            if o != 0.0 {
+                // inside if p is on v_k's side of the face opposite v_k
+                return o * tet.orient > 0.0;
+            }
+        }
+        false
     }
 
     /// The tet containing `p` (on its boundary or inside), walking from the
@@ -146,8 +178,12 @@ impl<'p> Tetrahedralization<'p> {
             return false;
         };
         // a point in the closed tet but on its sphere is one of its vertices
-        if !self.in_sphere(t0, &p) {
-            return false;
+        {
+            let tet = &self.tets[t0 as usize];
+            let v = |k: usize| self.pt(tet.v[k]);
+            if insphere(v(0), v(1), v(2), v(3), &p) * tet.orient <= 0.0 {
+                return false;
+            }
         }
         self.stamp += 1;
         let stamp = self.stamp;
@@ -162,54 +198,41 @@ impl<'p> Tetrahedralization<'p> {
             k += 1;
             for i in 0..4 {
                 let n = self.tets[c as usize].nb[i];
-                if n != NONE && self.tet_mark[n as usize] != stamp && self.in_sphere(n, &p) {
+                if n != NONE && self.tet_mark[n as usize] != stamp && self.in_sphere(n, pi) {
                     self.tet_mark[n as usize] = stamp;
                     self.cavity.push(n);
                 }
             }
         }
 
-        // its boundary, first avoiding flat new tets, which the volume mesher
-        // would throw away with all tets around them
-        let delaunay_len = self.cavity.len();
-        if !self.close_cavity(&p, stamp, true) {
-            for k in delaunay_len..self.cavity.len() {
-                let c = self.cavity[k];
-                self.tet_mark[c as usize] = 0;
-            }
-            self.cavity.truncate(delaunay_len);
+        // its boundary; with the perturbed insphere test the cavity is
+        // star-shaped from p, so this fails only if the triangulation is no
+        // longer Delaunay
+        if !self.close_cavity(&p, stamp) {
+            // a safety net, not reached on any mesh tried: only the tets
+            // holding p are split, and p's surroundings stay slightly
+            // non-Delaunay
+            self.unmark_cavity();
             self.stamp += 1;
             let stamp = self.stamp;
-            for k in 0..self.cavity.len() {
+            self.cavity.push(t0);
+            self.tet_mark[t0 as usize] = stamp;
+            let mut k = 0;
+            while k < self.cavity.len() {
                 let c = self.cavity[k];
-                self.tet_mark[c as usize] = stamp;
-            }
-            if !self.close_cavity(&p, stamp, false) {
-                // co-spherical points can make the Delaunay cavity
-                // impossible to close; then only the tets holding p are
-                // split, and p's surroundings stay slightly non-Delaunay
-                self.unmark_cavity();
-                self.stamp += 1;
-                let stamp = self.stamp;
-                self.cavity.push(t0);
-                self.tet_mark[t0 as usize] = stamp;
-                let mut k = 0;
-                while k < self.cavity.len() {
-                    let c = self.cavity[k];
-                    k += 1;
-                    for i in 0..4 {
-                        let n = self.tets[c as usize].nb[i];
-                        if n != NONE && self.tet_mark[n as usize] != stamp && self.holds(n, &p) {
-                            self.tet_mark[n as usize] = stamp;
-                            self.cavity.push(n);
-                        }
+                k += 1;
+                for i in 0..4 {
+                    let n = self.tets[c as usize].nb[i];
+                    if n != NONE && self.tet_mark[n as usize] != stamp && self.holds(n, &p) {
+                        self.tet_mark[n as usize] = stamp;
+                        self.cavity.push(n);
                     }
                 }
-                self.fallback_inserts += 1;
-                if !self.close_cavity(&p, stamp, false) {
-                    self.unmark_cavity();
-                    return false;
-                }
+            }
+            self.fallback_inserts += 1;
+            if !self.close_cavity(&p, stamp) {
+                self.unmark_cavity();
+                return false;
             }
         }
 
@@ -275,12 +298,10 @@ impl<'p> Tetrahedralization<'p> {
     }
 
     /// Grows the cavity (tets marked `stamp`) until `p` sees each of its
-    /// boundary faces, collected in `self.boundary`. With co-spherical points
-    /// a face can be flat or turned away; then the tet behind it joins. With
-    /// `avoid_flat` so does the tet behind a face that would make a flat new
-    /// tet. `false` if the cavity can't be closed this way: it would reach
-    /// past the start tet or swallow a point.
-    fn close_cavity(&mut self, p: &[f64; 3], stamp: u32, avoid_flat: bool) -> bool {
+    /// boundary faces, collected in `self.boundary`: when a face is flat or
+    /// turned away, the tet behind it joins. `false` if the cavity can't be
+    /// closed this way: it would reach past the start tet or swallow a point.
+    fn close_cavity(&mut self, p: &[f64; 3], stamp: u32) -> bool {
         'grow: loop {
             self.boundary.clear();
             for k in 0..self.cavity.len() {
@@ -292,7 +313,7 @@ impl<'p> Tetrahedralization<'p> {
                     }
                     let f = self.face(c, i);
                     let visible = self.orient_face(f, p) * self.tets[c as usize].orient < 0.0;
-                    if visible && !(avoid_flat && n != NONE && self.is_flat(f, p)) {
+                    if visible {
                         self.boundary.push((c, i));
                     } else if n == NONE {
                         return false;
@@ -317,20 +338,6 @@ impl<'p> Tetrahedralization<'p> {
                 self.pt_mark[v as usize] = stamp;
             }
         }
-    }
-
-    /// Would the tet on face `f` and `p` be one the volume mesher discards
-    /// as degenerate (volume below `1e-8 h^3`, `h` the sum of edge lengths
-    /// from `p`)?
-    fn is_flat(&self, f: [u32; 3], p: &[f64; 3]) -> bool {
-        let e: [[f64; 3]; 3] = std::array::from_fn(|k| {
-            let q = self.pt(f[k]);
-            [q[0] - p[0], q[1] - p[1], q[2] - p[2]]
-        });
-        let det = e[0][0] * (e[1][1] * e[2][2] - e[1][2] * e[2][1]) - e[0][1] * (e[1][0] * e[2][2] - e[1][2] * e[2][0])
-            + e[0][2] * (e[1][0] * e[2][1] - e[1][1] * e[2][0]);
-        let h: f64 = e.iter().map(|v| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()).sum();
-        det.abs() < 1e-8 * h * h * h
     }
 
     fn unmark_cavity(&mut self) {
@@ -362,7 +369,14 @@ pub(crate) fn tetrahedralize(pts: &[[f64; 3]], start: [u32; 4], insert: &[u32]) 
     for k in brio_order(&coords) {
         tr.insert(insert[k]);
     }
-    tr.tets()
+    // the perturbed insphere test keeps every cavity star-shaped
+    assert_eq!(tr.fallback_inserts, 0, "fallback insertions");
+    let tets = tr.tets();
+    for t in &tets {
+        let p = |k: usize| &pts[t[k] as usize];
+        assert!(orient3d(p(0), p(1), p(2), p(3)) != 0.0, "flat tet {t:?}");
+    }
+    tets
 }
 
 /// [`tetrahedralize`], then the front faces `faces` recovered by flips and

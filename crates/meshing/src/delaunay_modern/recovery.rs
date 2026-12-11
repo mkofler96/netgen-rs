@@ -10,7 +10,8 @@
 //! dynamic programming), each flip decided with exact predicates and
 //! accepted only if it brings front faces or edges in, or takes away an
 //! edge or face that blocks the face being recovered; no flip removes a
-//! front face or edge that is there. Then the tets are split into the
+//! front face or edge that is there. Where no single flip gains, a pair
+//! does: a neutral flip, tried and undone, then one that gains. Then the tets are split into the
 //! connected groups between the front faces, and each group is inner or
 //! outer by the side of the front faces it touches: no ray casting, no
 //! tolerances. Only tets meeting a face that could not be recovered are cut
@@ -31,6 +32,8 @@ const MAX_ROUNDS: usize = 8;
 /// The score of a front face or edge a flip brings in; an edge or face that
 /// blocks the face being recovered counts one.
 const GAIN: i32 = 4;
+/// First flips a lookahead tries at most.
+const MAX_LOOKAHEAD: usize = 16;
 
 /// What [`Tetrahedralization::recover`] and [`Tetrahedralization::classify`]
 /// did (shown with `NG_DELAUNAY_STATS` set).
@@ -49,6 +52,8 @@ pub(crate) struct RecoveryStats {
     pub flips23: usize,
     /// Edge removals applied.
     pub edge_removals: usize,
+    /// Flip pairs found by lookahead (counted in the flips too).
+    pub lookaheads: usize,
     /// Tets cut out at the faces still missing.
     pub cut: usize,
     /// Groups of tets touching front faces from both sides.
@@ -154,6 +159,22 @@ impl Tetrahedralization<'_> {
                 }
             }
         }
+    }
+
+    /// The live tet with the points of `q`.
+    fn find_tet(&mut self, q: [u32; 4], buf: &mut Vec<u32>) -> Option<u32> {
+        self.star(q[0], buf);
+        buf.iter().copied().find(|&t| {
+            let v = &self.tets[t as usize].v;
+            q[1..].iter().all(|x| v.contains(x))
+        })
+    }
+
+    /// Replaces the tets with the points `old` by `new`; `None` if one of
+    /// them is not in the mesh.
+    fn apply(&mut self, old: &[[u32; 4]], new: &[[u32; 4]], buf: &mut Vec<u32>) -> Option<Vec<u32>> {
+        let ids: Option<Vec<u32>> = old.iter().map(|&q| self.find_tet(q, buf)).collect();
+        Some(self.replace(&ids?, new))
     }
 
     fn has_face(&mut self, f: [u32; 3], buf: &mut Vec<u32>) -> bool {
@@ -465,11 +486,10 @@ impl Tetrahedralization<'_> {
         Some(Flip { old: tets, new, score: score + removed, quality, edge: true })
     }
 
-    /// The best flip towards the target face, if it scores above zero:
-    /// removing an edge through the face, a 2-3 flip of a face a missing
-    /// edge passes through, or removing an edge of such a face (when the
-    /// 2-3 flip is not possible there).
-    fn best_flip(&mut self, tg: &Target, buf: &mut Vec<u32>) -> Option<Flip> {
+    /// The flips towards the target face: removing an edge through the
+    /// face, a 2-3 flip of a face a missing edge passes through, or removing
+    /// an edge of such a face (when the 2-3 flip is not possible there).
+    fn candidate_flips(&mut self, tg: &Target, buf: &mut Vec<u32>) -> Vec<Flip> {
         let mut near: Vec<u32> = Vec::new();
         for &v in &tg.face {
             self.star(v, buf);
@@ -477,22 +497,15 @@ impl Tetrahedralization<'_> {
         }
         near.sort_unstable();
         near.dedup();
-        let mut best: Option<Flip> = None;
+        let mut out = Vec::new();
         let mut seen_edges: HashSet<[u32; 2]> = HashSet::default();
-        let consider = |f: Option<Flip>, best: &mut Option<Flip>| {
-            if let Some(f) = f {
-                if f.better_than(best) {
-                    *best = Some(f);
-                }
-            }
-        };
         for &t in &near {
             let v = self.tets[t as usize].v;
             for i in 0..4 {
                 for j in i + 1..4 {
                     let (p, q) = (v[i], v[j]);
                     if self.seg_crosses_tri(p, q, tg.face) && seen_edges.insert(sort2(p, q)) {
-                        consider(self.plan_edge_removal(p, q, t, tg), &mut best);
+                        out.extend(self.plan_edge_removal(p, q, t, tg));
                     }
                 }
             }
@@ -504,20 +517,76 @@ impl Tetrahedralization<'_> {
                 if self.face_blocking(tg, f) == 0 {
                     continue;
                 }
-                consider(self.plan_flip23(t, i, tg), &mut best);
+                out.extend(self.plan_flip23(t, i, tg));
                 for k in 0..3 {
                     let (p, q) = (f[k], f[(k + 1) % 3]);
                     if seen_edges.insert(sort2(p, q)) {
-                        consider(self.plan_edge_removal(p, q, t, tg), &mut best);
+                        out.extend(self.plan_edge_removal(p, q, t, tg));
                     }
                 }
+            }
+        }
+        out
+    }
+
+    /// The best of [`Self::candidate_flips`], if it scores above zero.
+    fn best_flip(&mut self, tg: &Target, buf: &mut Vec<u32>) -> Option<Flip> {
+        let mut best: Option<Flip> = None;
+        for f in self.candidate_flips(tg, buf) {
+            if f.better_than(&best) {
+                best = Some(f);
             }
         }
         best.filter(|f| f.score > 0)
     }
 
+    /// The front face `face`'s edges missing in the mesh.
+    fn missing_edges(&mut self, face: [u32; 3], buf: &mut Vec<u32>) -> Vec<[u32; 2]> {
+        (0..3).map(|k| [face[k], face[(k + 1) % 3]]).filter(|e| self.find_edge(e[0], e[1], buf).is_none()).collect()
+    }
+
+    /// When no single flip scores: a flip that scores nothing followed by
+    /// one that does, the pair with the best score, then the best worst
+    /// tet. The first flips are tried and undone. Applies the pair and
+    /// returns the number of 2-3 flips and edge removals in it.
+    fn lookahead(&mut self, tg: &Target, buf: &mut Vec<u32>) -> Option<[usize; 2]> {
+        let mut firsts: Vec<(Vec<[u32; 4]>, Flip)> = self
+            .candidate_flips(tg, buf)
+            .into_iter()
+            .filter(|f| f.score >= 0)
+            .map(|f| (f.old.iter().map(|&t| self.tets[t as usize].v).collect(), f))
+            .collect();
+        firsts.sort_by(|a, b| b.1.quality.total_cmp(&a.1.quality));
+        firsts.truncate(MAX_LOOKAHEAD);
+        // tet numbers change with every flip: tets are named by their points
+        let mut best: Option<(i32, f64, usize)> = None;
+        for (k, (old, first)) in firsts.iter().enumerate() {
+            let ids = self.apply(old, &first.new, buf)?;
+            let missing_edges = self.missing_edges(tg.face, buf);
+            let tg2 = Target { cf: tg.cf, ce: tg.ce, face: tg.face, missing_edges };
+            if let Some(second) = self.best_flip(&tg2, buf) {
+                let key = (first.score + second.score, first.quality.min(second.quality));
+                if best.is_none_or(|b| key > (b.0, b.1)) {
+                    best = Some((key.0, key.1, k));
+                }
+            }
+            self.replace(&ids, old);
+        }
+        let (_, _, k) = best?;
+        let (old, first) = &firsts[k];
+        self.apply(old, &first.new, buf)?;
+        let missing_edges = self.missing_edges(tg.face, buf);
+        let tg2 = Target { cf: tg.cf, ce: tg.ce, face: tg.face, missing_edges };
+        let second = self.best_flip(&tg2, buf)?;
+        self.replace(&second.old, &second.new);
+        let mut n = [0; 2];
+        n[usize::from(first.edge)] += 1;
+        n[usize::from(second.edge)] += 1;
+        Some(n)
+    }
+
     /// Replaces the tets `old` by `new`, which fill the same space.
-    fn replace(&mut self, old: &[u32], new: &[[u32; 4]]) {
+    fn replace(&mut self, old: &[u32], new: &[[u32; 4]]) -> Vec<u32> {
         self.stamp += 1;
         let s = self.stamp;
         for &c in old {
@@ -568,6 +637,7 @@ impl Tetrahedralization<'_> {
             }
         }
         self.last = ids[0];
+        ids
     }
 
     /// Recovers the front faces `faces` by flips (see the module
@@ -603,14 +673,19 @@ impl Tetrahedralization<'_> {
                         }
                     }
                     let tg = Target { cf: &cf, ce: &ce, face: f, missing_edges };
-                    let Some(flip) = self.best_flip(&tg, &mut buf) else {
-                        break;
-                    };
-                    self.replace(&flip.old, &flip.new);
-                    if flip.edge {
-                        stats.edge_removals += 1;
+                    if let Some(flip) = self.best_flip(&tg, &mut buf) {
+                        self.replace(&flip.old, &flip.new);
+                        if flip.edge {
+                            stats.edge_removals += 1;
+                        } else {
+                            stats.flips23 += 1;
+                        }
+                    } else if let Some([f23, er]) = self.lookahead(&tg, &mut buf) {
+                        stats.flips23 += f23;
+                        stats.edge_removals += er;
+                        stats.lookaheads += 1;
                     } else {
-                        stats.flips23 += 1;
+                        break;
                     }
                     progress = true;
                 }
