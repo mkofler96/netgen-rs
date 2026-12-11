@@ -103,9 +103,10 @@ meshes then differ from C++ netgen's, and stay the same on every platform:
   closed along the pole line, the edges meeting the pole the way they
   approach it, and the triangles there collapse into a fan; a
   boundary run along an iso-line is put on one exact line (rounding would
-  leave dents whose triangles stand across a narrow face); a face whose loop
-  is open elsewhere, or whose triangles would fold, keeps the advancing
-  front;
+  leave dents whose triangles stand across a narrow face); where the curves of
+  two edges leave a small gap at their vertex (a model within its CAD
+  tolerance) their ends become one; a face whose loop stays open, or whose
+  triangles would fold, keeps the advancing front;
 - volume: Bowyer-Watson Delaunay with exact predicates and symbolic
   perturbation, in BRIO/Hilbert order; front faces the Delaunay mesh misses
   are recovered by flips instead of upstream's cleanup and re-meshing, and
@@ -114,21 +115,21 @@ meshes then differ from C++ netgen's, and stay the same on every platform:
   max-min smoothing).
 
 On the 3408-face STEP model `uz` (maxh unlimited), with the advancing-front
-surface and with the frontal-Delaunay one (3407 faces frontal, 252 of them
-with a pole):
+surface and with the frontal-Delaunay one (all 3408 faces frontal, 252 of
+them with a pole):
 
 | surface | triangles | surface time | tets | tets under 10° | mean badness | volume error |
 |---|---|---|---|---|---|---|
-| advancing front | 314,822 | 13.9 s | 1,174,555 | 1,115 | 3.344 | +0.56 % |
-| frontal Delaunay | 343,552 | 11.7 s | 1,234,862 | 1,118 | 3.285 | +0.45 % |
+| advancing front | 314,822 | 14.9 s | 1,174,555 | 1,115 | 3.344 | +0.56 % |
+| frontal Delaunay | 343,560 | 12.5 s | 1,234,461 | 1,126 | 3.286 | +0.45 % |
 
 The volume error is against the volume both surfaces give once corrected
 for the chords of their triangles (they agree to 1e-5). Every missing front
 face (about 1,900) is recovered, none is left to the advancing front. The
 smallest angles are set by the edge discretization of narrow faces: every
 surface triangle under 10° has its three corners on CAD edges. The whole
-run takes 50.1 s, against 61.1 s with modern mode off (volume meshing 9.4 s
-against 19.2 s), measured one after the other.
+run takes 54.4 s, against 63.2 s with modern mode off (volume meshing 9.9 s
+against 19.8 s), measured one after the other.
 
 To mesh a STEP file (writes one `.vol` per solid):
 

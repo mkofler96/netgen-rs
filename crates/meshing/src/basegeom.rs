@@ -2405,6 +2405,8 @@ fn close_at_poles(
     let ins: Vec<usize> = (0..n).filter(|&i| degree[i] < 0).collect();
     let outs: Vec<usize> = (0..n).filter(|&i| degree[i] > 0).collect();
     let mut used = vec![false; outs.len()];
+    // pairs of ends at one place: (a, b, the parameters they share)
+    let mut merges: Vec<(usize, usize, [f64; 2])> = Vec::new();
     for &a in &ins {
         // the loop arrives at a and leaves from b, the same mesh point
         let j = (0..outs.len()).find(|&j| !used[j] && global[outs[j]] == global[a])?;
@@ -2413,12 +2415,50 @@ fn close_at_poles(
         let (pa, pb) = (uv[a], uv[b]);
         // k: the coordinate along the pole line, c the constant one
         let k = if (pa[1] - pb[1]).abs() <= tol {
-            0
+            Some(0)
         } else if (pa[0] - pb[0]).abs() <= tol {
-            1
+            Some(1)
         } else {
-            return None;
+            None
         };
+        let pole = k.is_some_and(|k| {
+            let deriv = |q: [f64; 2]| {
+                let (_, du, dv) = surf.d1(q[0], q[1]);
+                if k == 0 {
+                    (du.length(), dv.length())
+                } else {
+                    (dv.length(), du.length())
+                }
+            };
+            let (da, xa) = deriv(pa);
+            let (db, xb) = deriv(pb);
+            !(da.is_nan() || db.is_nan() || da > 1e-6 * xa || db > 1e-6 * xb)
+        });
+        if !pole {
+            // the curves of two edges ending at a vertex leave a gap in the
+            // parameters (a CAD model within its tolerance): small next to
+            // the segments there, the ends become one, where the surface
+            // is nearest the vertex
+            let at = |i: usize| *mesh.points()[global[i].idx().expect("invalid point")].point();
+            let vertex = at(a);
+            let (sa, sb) = (surf.value(pa[0], pa[1]), surf.value(pb[0], pb[1]));
+            let next = |i: usize, incoming: bool| {
+                segs.iter()
+                    .find(|s| s[usize::from(incoming)] as usize == i)
+                    .map(|s| (at(s[usize::from(!incoming)] as usize) - vertex).length())
+            };
+            let (Some(lin), Some(lout)) = (next(a, true), next(b, false)) else {
+                return None;
+            };
+            let gap = (sa - sb).length();
+            if gap >= 0.5 * lin.min(lout) || gap.is_nan() {
+                return None;
+            }
+            let keep = if (sa - vertex).length() <= (sb - vertex).length() { pa } else { pb };
+            merges.push((a, b, keep));
+            continue;
+        }
+        let k = k?;
         let c = 1 - k;
         // along the pole line the parameter of a point on the pole is
         // arbitrary: the end of an edge there takes it from the edge's next
@@ -2438,11 +2478,8 @@ fn close_at_poles(
                 (dv.length(), du.length())
             }
         };
-        let (da, xa) = deriv(pa);
-        let (db, xb) = deriv(pb);
-        if da.is_nan() || db.is_nan() || da > 1e-6 * xa || db > 1e-6 * xb {
-            return None;
-        }
+        let (_, xa) = deriv(pa);
+        let (_, xb) = deriv(pb);
         // the circumference around the pole at distance h, into the face
         let pole = *mesh.points()[global[a].idx().expect("invalid point")].point();
         let h = min2(maxh, mesh.get_h(pole, layer));
@@ -2475,5 +2512,103 @@ fn close_at_poles(
         }
         segs.push([prev, b as u32]);
     }
+    // b goes, a takes its segments
+    let mut gone: Vec<usize> = Vec::new();
+    for &(a, b, keep) in &merges {
+        uv[a] = keep;
+        for s in segs.iter_mut() {
+            for e in s.iter_mut() {
+                if *e as usize == b {
+                    *e = a as u32;
+                }
+            }
+        }
+        gone.push(b);
+    }
+    gone.sort_unstable();
+    for &b in gone.iter().rev() {
+        uv.remove(b);
+        global.remove(b);
+        on_pole.remove(b);
+        for s in segs.iter_mut() {
+            for e in s.iter_mut() {
+                if *e as usize > b {
+                    *e -= 1;
+                }
+            }
+        }
+    }
     Some(on_pole)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The plane z = 0 over the unit square.
+    struct Plane;
+
+    impl ParametricSurface for Plane {
+        fn value(&self, u: f64, v: f64) -> Point3 {
+            Point3::new(u, v, 0.0)
+        }
+        fn d1(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+            (Point3::new(u, v, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+        }
+        fn normal(&self, _: &PointGeomInfo) -> Vec3 {
+            Vec3::new(0.0, 0.0, 1.0)
+        }
+        fn project(&self, p: &mut Point3, gi: &mut PointGeomInfo) {
+            *p = Point3::new(p[0], p[1], 0.0);
+            gi.u = p[0];
+            gi.v = p[1];
+        }
+        fn uv_bounds(&self) -> [f64; 4] {
+            [0.0, 1.0, 0.0, 1.0]
+        }
+    }
+
+    /// A mesh and a face's loop: parameters, mesh points, segments.
+    type Loop = (Mesh, Vec<[f64; 2]>, Vec<PointIndex>, Vec<[u32; 2]>);
+
+    /// The unit square's loop with the curve of the bottom edge ending
+    /// `gap` below the vertex at (1, 0.01), where the right edge starts.
+    fn square_with_gap(gap: f64) -> Loop {
+        let mut mesh = Mesh::new();
+        let uv = vec![
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [1.0, 0.01 - gap],
+            [1.0, 0.01],
+            [1.0, 0.5],
+            [1.0, 1.0],
+            [0.5, 1.0],
+            [0.0, 1.0],
+            [0.0, 0.5],
+        ];
+        let mut global = Vec::new();
+        for (i, q) in uv.iter().enumerate() {
+            global.push(if i == 3 { global[2] } else { mesh.add_point(Point3::new(q[0], q[1], 0.0)) });
+        }
+        mesh.points_mut()[global[2].idx().expect("point")].set_point(Point3::new(1.0, 0.01, 0.0));
+        let segs = vec![[0, 1], [1, 2], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 0]];
+        (mesh, uv, global, segs)
+    }
+
+    #[test]
+    fn small_parameter_gap_at_a_vertex_is_closed() {
+        let (mesh, mut uv, mut global, mut segs) = square_with_gap(0.01);
+        let on_pole = close_at_poles(&Plane, &mesh, &mut uv, &mut global, &mut segs, 1.0, 0).expect("closed");
+        assert_eq!((uv.len(), global.len(), on_pole.len()), (8, 8, 8));
+        assert!(on_pole.iter().all(|&p| !p));
+        // the end where the surface meets the vertex
+        assert_eq!(uv[2], [1.0, 0.01]);
+        assert_eq!(segs, vec![[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 0]]);
+    }
+
+    #[test]
+    fn large_parameter_gap_stays_open() {
+        let (mesh, mut uv, mut global, mut segs) = square_with_gap(0.3);
+        assert!(close_at_poles(&Plane, &mesh, &mut uv, &mut global, &mut segs, 1.0, 0).is_none());
+    }
 }
