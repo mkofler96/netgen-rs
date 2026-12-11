@@ -2420,6 +2420,16 @@ fn close_at_poles(
             return None;
         };
         let c = 1 - k;
+        // along the pole line the parameter of a point on the pole is
+        // arbitrary: the end of an edge there takes it from the edge's next
+        // point, so the edge meets the pole the way it approaches it
+        if let Some(s) = segs.iter().find(|s| s[1] as usize == a) {
+            uv[a][k] = uv[s[0] as usize][k];
+        }
+        if let Some(s) = segs.iter().find(|s| s[0] as usize == b) {
+            uv[b][k] = uv[s[1] as usize][k];
+        }
+        let (pa, pb) = (uv[a], uv[b]);
         let deriv = |q: [f64; 2]| {
             let (_, du, dv) = surf.d1(q[0], q[1]);
             if k == 0 {

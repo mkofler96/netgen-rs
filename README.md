@@ -100,7 +100,8 @@ meshes then differ from C++ netgen's, and stay the same on every platform:
 - surfaces: frontal-Delaunay meshing of each parametric face in its
   parameters, in the metric of the surface (Rebay's point placement, exact
   orientation tests); at a pole (a cone's apex, a sphere's poles) the loop is
-  closed along the pole line and the triangles there collapse into a fan; a
+  closed along the pole line, the edges meeting the pole the way they
+  approach it, and the triangles there collapse into a fan; a
   face whose loop is open elsewhere, or whose triangles would fold, keeps the
   advancing front;
 - volume: Bowyer-Watson Delaunay with exact predicates and symbolic
@@ -111,19 +112,21 @@ meshes then differ from C++ netgen's, and stay the same on every platform:
   max-min smoothing).
 
 On the 3408-face STEP model `uz` (maxh unlimited), with the advancing-front
-surface and with the frontal-Delaunay one (3400 faces frontal, 248 of them
+surface and with the frontal-Delaunay one (3404 faces frontal, 252 of them
 with a pole):
 
 | surface | triangles | surface time | tets | tets under 10° | mean badness | volume error |
 |---|---|---|---|---|---|---|
-| advancing front | 314,822 | 13.7 s | 1,174,555 | 1,115 | 3.344 | +0.56 % |
-| frontal Delaunay | 343,556 | 11.0 s | 1,234,693 | 1,140 | 3.291 | +0.45 % |
+| advancing front | 314,822 | 12.0 s | 1,174,555 | 1,115 | 3.344 | +0.56 % |
+| frontal Delaunay | 343,562 | 10.4 s | 1,234,479 | 1,140 | 3.293 | +0.45 % |
 
 The volume error is against the volume both surfaces give once corrected
 for the chords of their triangles (they agree to 1e-5). Every missing front
 face (about 1,900) is recovered, none is left to the advancing front. The
 smallest angles are set by the edge discretization of narrow faces: every
-surface triangle under 10° has its three corners on CAD edges.
+surface triangle under 10° has its three corners on CAD edges. The whole
+run takes 43.5 s, against 50.8 s with modern mode off (volume meshing 8.6 s
+against 16.8 s).
 
 To mesh a STEP file (writes one `.vol` per solid):
 
