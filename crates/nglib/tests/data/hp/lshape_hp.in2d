@@ -1,0 +1,21 @@
+splinecurves2dv2
+5
+
+points
+1 0 0
+2 1 0
+3 1 1
+4 0.5 1
+5 0.5 0.5 -hpref
+6 0 0.5
+
+segments
+1 0 2 1 2 -bc=1
+1 0 2 2 3 -bc=1
+1 0 2 3 4 -bc=1
+1 0 2 4 5 -bc=2 -hpref
+1 0 2 5 6 -bc=2
+1 0 2 6 1 -bc=1
+
+materials
+1 domain1 -maxh=0.25

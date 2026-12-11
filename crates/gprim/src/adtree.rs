@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use crate::bbox::BBox;
-use crate::point::{dist, Point, Point3};
+use crate::point::{dist, Point, Point2, Point3};
 
 type NodeId = u32;
 
@@ -442,12 +442,180 @@ impl<const D: usize, T: Copy + Eq + Hash> BoxTree<D, T> {
     }
 }
 
+/// Entries per leaf of a [`DelaunayTree2`].
+const DT_N: usize = 100;
+
+struct DtLeaf {
+    p: Vec<[f64; 4]>,
+    index: Vec<usize>,
+    nr: usize,
+}
+
+struct DtNode {
+    children: Option<[usize; 2]>,
+    leaf: usize,
+    sep: f64,
+}
+
+/// The box search tree of 2D Delaunay meshing (`DelaunayTree<2>`): boxes
+/// are points `(pmin, pmax)` in 4D, kept in leaves of up to 100 that split
+/// at the median of the next coordinate.
+pub struct DelaunayTree2 {
+    nodes: Vec<DtNode>,
+    leaf_store: Vec<DtLeaf>,
+    leaves: Vec<usize>,
+    leaf_index: Vec<i64>,
+    global_min: Point2,
+    global_max: Point2,
+    tol: f64,
+}
+
+impl DelaunayTree2 {
+    /// An empty tree for boxes in `[pmin, pmax]`.
+    pub fn new(pmin: Point2, pmax: Point2) -> Self {
+        Self {
+            nodes: vec![DtNode { children: None, leaf: 0, sep: 0.0 }],
+            leaf_store: vec![DtLeaf { p: Vec::new(), index: Vec::new(), nr: 0 }],
+            leaves: vec![0],
+            leaf_index: Vec::new(),
+            global_min: pmin,
+            global_max: pmax,
+            tol: 1e-7 * crate::point::dist(&pmax, &pmin),
+        }
+    }
+
+    /// The query tolerance, `1e-7` of the diagonal (`GetTolerance`).
+    pub fn tolerance(&self) -> f64 {
+        self.tol
+    }
+
+    fn leaf_add(&mut self, leaf: usize, p: [f64; 4], aindex: usize) {
+        let l = &mut self.leaf_store[leaf];
+        l.p.push(p);
+        l.index.push(aindex);
+        if self.leaf_index.len() < aindex + 1 {
+            self.leaf_index.resize(aindex + 1, -1);
+        }
+        self.leaf_index[aindex] = l.nr as i64;
+    }
+
+    /// Calls `func` with the boxes meeting `[pmin, pmax]` (enlarged by the
+    /// tolerance) until it returns `true` (`GetFirstIntersecting`).
+    pub fn get_first_intersecting(&self, pmin: &Point2, pmax: &Point2, mut func: impl FnMut(usize) -> bool) {
+        let mut tpmin = [0.0; 4];
+        let mut tpmax = [0.0; 4];
+        for i in 0..2 {
+            tpmin[i] = self.global_min[i];
+            tpmax[i] = pmax[i] + self.tol;
+            tpmin[i + 2] = pmin[i] - self.tol;
+            tpmax[i + 2] = self.global_max[i];
+        }
+        let mut stack = vec![(0usize, 0usize)];
+        while let Some((node, dir)) = stack.pop() {
+            let n = &self.nodes[node];
+            match n.children {
+                None => {
+                    let leaf = &self.leaf_store[n.leaf];
+                    for (i, p) in leaf.p.iter().enumerate() {
+                        let mut intersect = true;
+                        for d in 0..2 {
+                            if p[d] > tpmax[d] {
+                                intersect = false;
+                            }
+                        }
+                        for d in 2..4 {
+                            if p[d] < tpmin[d] {
+                                intersect = false;
+                            }
+                        }
+                        if intersect && func(leaf.index[i]) {
+                            return;
+                        }
+                    }
+                }
+                Some([c0, c1]) => {
+                    let newdir = if dir + 1 == 4 { 0 } else { dir + 1 };
+                    if tpmin[dir] <= n.sep {
+                        stack.push((c0, newdir));
+                    }
+                    if tpmax[dir] >= n.sep {
+                        stack.push((c1, newdir));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Inserts the box `[pmin, pmax]` as `pi` (`Insert`).
+    pub fn insert(&mut self, pmin: &Point2, pmax: &Point2, pi: usize) {
+        let p = [pmin[0], pmin[1], pmax[0], pmax[1]];
+        let mut dir = 0;
+        let mut node = 0;
+        while let Some([c0, c1]) = self.nodes[node].children {
+            node = if p[dir] < self.nodes[node].sep { c0 } else { c1 };
+            dir += 1;
+            if dir == 4 {
+                dir = 0;
+            }
+        }
+        let leaf = self.nodes[node].leaf;
+        if self.leaf_store[leaf].p.len() < DT_N {
+            self.leaf_add(leaf, p, pi);
+            return;
+        }
+        // split the leaf at the median in direction dir
+        let n_elements = self.leaf_store[leaf].p.len();
+        let coords: Vec<f64> = self.leaf_store[leaf].p.iter().map(|q| q[dir]).collect();
+        let mut order: Vec<usize> = (0..n_elements).collect();
+        quick_sort_indices(&coords, &mut order);
+        let isplit = DT_N / 2;
+        let old = std::mem::replace(&mut self.leaf_store[leaf], DtLeaf { p: Vec::new(), index: Vec::new(), nr: 0 });
+        let leaf1 = leaf;
+        self.leaf_store[leaf1].nr = old.nr;
+        let leaf2 = self.leaf_store.len();
+        self.leaf_store.push(DtLeaf { p: Vec::new(), index: Vec::new(), nr: self.leaves.len() });
+        self.leaves.push(leaf2);
+        self.leaves[old.nr] = leaf1;
+        for &i in &order[..isplit] {
+            self.leaf_add(leaf1, old.p[i], old.index[i]);
+        }
+        for &i in &order[isplit..DT_N] {
+            self.leaf_add(leaf2, old.p[i], old.index[i]);
+        }
+        let node1 = self.nodes.len();
+        self.nodes.push(DtNode { children: None, leaf: leaf1, sep: 0.0 });
+        let node2 = self.nodes.len();
+        self.nodes.push(DtNode { children: None, leaf: leaf2, sep: 0.0 });
+        let sep = 0.5 * (old.p[order[isplit - 1]][dir] + old.p[order[isplit]][dir]);
+        let n = &mut self.nodes[node];
+        n.children = Some([node1, node2]);
+        n.sep = sep;
+        if p[dir] < sep {
+            self.leaf_add(leaf1, p, pi);
+        } else {
+            self.leaf_add(leaf2, p, pi);
+        }
+    }
+
+    /// Removes box `pi` (`DeleteElement`); the last box of its leaf takes
+    /// its place.
+    pub fn delete_element(&mut self, pi: usize) {
+        let leaf = self.leaves[self.leaf_index[pi] as usize];
+        self.leaf_index[pi] = -1;
+        let l = &mut self.leaf_store[leaf];
+        if let Some(i) = l.index.iter().position(|&x| x == pi) {
+            l.index.swap_remove(i);
+            l.p.swap_remove(i);
+        }
+    }
+}
+
 /// ngcore's `QuickSortI`: sorts `index` so that `data[index[..]]` ascends.
 ///
 /// Reimplemented exactly (Hoare partition, middle pivot) rather than using
 /// `sort_by`, because the order of equal keys decides which leaf a box lands in
 /// and therefore the order of query results.
-fn quick_sort_indices(data: &[f64], index: &mut [usize]) {
+pub fn quick_sort_indices(data: &[f64], index: &mut [usize]) {
     if index.len() <= 1 {
         return;
     }

@@ -1,0 +1,18 @@
+# the original format: grading, points with refinement factors, segments
+# with a refinement factor
+splinecurves2d
+1
+6
+0    0    1
+1    0    1
+1    0.5  1  -hpref
+0.5  0.5  1
+0.5  1    1
+0    1    1
+6
+1  0  2  1  2  1  -bc=1
+1  0  2  2  3  1  -bc=2
+1  0  2  3  4  1  -bc=2  -hpref
+1  0  2  4  5  1  -bc=2
+1  0  2  5  6  1  -bc=3
+1  0  2  6  1  1  -bc=1  -hmax=0.1

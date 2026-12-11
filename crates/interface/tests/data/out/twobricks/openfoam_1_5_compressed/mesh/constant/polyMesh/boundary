@@ -1,0 +1,100 @@
+/*--------------------------------*- C++ -*----------------------------------*\
+| =========                 |                                                 |
+| \\      /  F ield         | OpenFOAM: The Open Source CFD Toolbox           |
+|  \\    /   O peration     | Version:  1.5                                   |
+|   \\  /    A nd           | Web:      http://www.OpenFOAM.org               |
+|    \\/     M anipulation  |                                                 |
+\*---------------------------------------------------------------------------*/
+FoamFile 
+{ 
+    version     2.0; 
+    format      ascii; 
+    class       polyBoundaryMesh; 
+    note        "Mesh generated and converted using NETGEN-6.2-dev"; 
+    location    "constant\polyMesh"; 
+    object      boundary; 
+} 
+// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //
+
+11
+(
+    patch1
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          4;
+        startFace       44;
+    }
+    patch2
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          11;
+        startFace       48;
+    }
+    patch3
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          4;
+        startFace       59;
+    }
+    patch4
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          3;
+        startFace       63;
+    }
+    patch5
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          3;
+        startFace       66;
+    }
+    patch6
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          5;
+        startFace       69;
+    }
+    patch7
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          3;
+        startFace       74;
+    }
+    patch8
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          4;
+        startFace       77;
+    }
+    patch9
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          5;
+        startFace       81;
+    }
+    patch10
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          4;
+        startFace       86;
+    }
+    patch11
+    {
+        type            patch;
+        physicalType    patch;
+        nFaces          4;
+        startFace       90;
+    }
+)
+
+// ************************************************************************* //

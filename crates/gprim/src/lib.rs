@@ -6,6 +6,7 @@
 //! | [`math`] | ngcore's `sin`, `cos`, `atan2`, `acos`, `cbrt` (`core/simd_math.hpp`), which netgen uses instead of libm |
 //! | [`mat`] | `Mat<H,W>`, products, `CalcInverse`, `Det`, `EigenValues`, `StableSolve` |
 //! | [`bbox`] | `Box<D>`, `BoxSphere<D>` |
+//! | [`box3d`] | the legacy `Box3d` |
 //! | [`geom3d`] | `geom3d.cpp` helpers and the 2D angle functions of `geom2d.cpp` |
 //! | [`geomtest3d`] | `geomtest3d.cpp`: intersection tests, circumcenters, distances |
 //! | [`transform`] | `Transformation<D>` (`transform3d.hpp`) |
@@ -23,27 +24,30 @@
 //!
 //! - Legacy duplicates nothing outside gprim needs: `Transformation3d`,
 //!   `ADTree`, `ADTree3Div/M/F/FM`, `ADTree6`, `T_ADTree`, `ROTDenseMatrix3D`.
-//! - `Box3d` / `Box3dSphere` (37 uses, mostly older meshing code). They differ
-//!   from `Box<3>` in details (1-based corner numbering, `inner` halved), so
-//!   they will be ported or folded into [`bbox::BBox`] together with their
-//!   call sites.
+//! - `Box3dSphere`. (`Box3d` is in [`box3d`], ported with the volume mesher
+//!   that uses it.)
 //! - `Line2d`, `TRIANGLE2D` and the other legacy 2D classes of `geom2d.hpp`.
-//! - `DelaunayTree` (only used by `meshing/delaunay*.cpp`).
+//! - `DelaunayTree<3>` (the 3D Delaunay mesher searches a [`BoxTree`]);
+//!   the 2D tree is [`DelaunayTree2`].
 //! - `spline.hpp` / `splinegeometry.hpp`: they belong with the `geom2d` and
 //!   `csg` geometry modules.
 //! - Generic scalar types (`Point<D, SIMD<double>>`): everything is `f64`.
 
 pub mod adtree;
 pub mod bbox;
+pub mod box3d;
 pub mod geom3d;
 pub mod geomtest3d;
 pub mod mat;
 pub mod math;
 pub mod point;
+pub mod spline;
+pub mod spline3d;
 pub mod transform;
 
-pub use adtree::{BoxTree, PointTree3};
+pub use adtree::{BoxTree, DelaunayTree2, PointTree3};
 pub use bbox::{BBox, BoxSphere};
+pub use box3d::Box3d;
 pub use mat::{Inverse, Mat, Mat2, Mat3};
 pub use point::{dist, dist2, Point, Point2, Point3, Vec2, Vec3, Vector};
 pub use transform::Transformation;

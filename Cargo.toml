@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/gprim"]
+members = ["crates/core", "crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/stl", "crates/csg", "crates/interface", "crates/nglib", "crates/solidcore-geom"]
+# netgen-solidcore pulls in the solidcore kernel (a long first build)
+default-members = ["crates/core", "crates/gprim", "crates/mesh", "crates/meshing", "crates/geom2d", "crates/stl", "crates/csg", "crates/interface", "crates/nglib"]
 
 [workspace.package]
 edition = "2021"
@@ -22,3 +24,8 @@ needless_range_loop = "allow"
 # Upstream constants are copied digit for digit.
 excessive_precision = "allow"
 unreadable_literal = "allow"
+
+# The end-to-end meshing goldens are slow unoptimized; optimization does not
+# change results (Rust never contracts or reorders floating-point operations).
+[profile.test]
+opt-level = 2

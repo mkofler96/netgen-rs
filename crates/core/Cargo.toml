@@ -1,0 +1,10 @@
+[package]
+name = "netgen-core"
+description = "ngcore's runtime for the netgen-rs mesher: task manager, profiler, status, messages"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true

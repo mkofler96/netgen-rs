@@ -1,0 +1,48 @@
+puretet 0 puretrig 0 0
+averageh 1.0017353680925827 1.0009659668477038
+totalbad 0.00013000000000000002
+totalbad2 0.00013000000000000002
+totalbad3 0.0060340654836966174
+minmaxangle 572.95779513082323 0 572.95779513082323 0
+bad
+negative
+elementerror
+incidence 0 1
+incidence 0 2
+incidence 0 3
+incidence 1 0
+incidence 1 2
+incidence 1 3
+incidence 2 0
+
+
+
+
+
+
+
+incidence 2 1
+
+
+
+
+
+
+
+incidence 2 3
+0 1 
+0 1 
+0 1 
+0 1 
+0 
+1 
+0 1 
+incidence 3 0
+
+
+incidence 3 1
+
+
+incidence 3 2
+0 1 2 3 4 6 
+0 1 2 3 5 6 
