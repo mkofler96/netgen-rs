@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let t = Instant::now();
         netgen_meshing::meshfunc::optimize_volume(&mp, &mut mesh);
         println!("optimize volume: {:.2?}: {} tets", t.elapsed(), mesh.volume_elements().len());
+        print_quality(&mesh, &mp);
         if let Some(out) = args.get(3) {
             std::fs::write(format!("{out}.vol"), vol::write(&mesh, vol::WRITER_VERSION))?;
         }
@@ -93,10 +94,82 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
     }
+    print_quality(&mesh, &mp);
     let volume: f64 = mesh.volume_elements().iter().map(|e| e.volume(mesh.points())).sum();
     println!("total {:.2?}; mesh volume {volume:.6}, exact {exact:.6}", total.elapsed());
     let file = format!("{out}.vol");
     std::fs::write(&file, vol::write(&mesh, vol::WRITER_VERSION))?;
     println!("wrote {file}");
     Ok(())
+}
+
+/// Tet quality: counts of tets by smallest dihedral angle, mean badness.
+fn print_quality(mesh: &Mesh, mp: &MeshingParameters) {
+    let pts = mesh.points();
+    let (mut n5, mut n10, mut n20, mut nt, mut bad, mut worst) = (0, 0, 0, 0usize, 0.0, 0.0f64);
+    let mut min_dih = 180.0f64;
+    let mut on_surface = [0usize; 5];
+    for el in mesh.volume_elements() {
+        if el.np() != 4 {
+            continue;
+        }
+        let p: Vec<_> = (0..4).map(|k| *pts[el[k].idx().unwrap()].point()).collect();
+        let mut dmin = 180.0f64;
+        for i in 0..4 {
+            for j in i + 1..4 {
+                let (k, l) = match (i, j) {
+                    (0, 1) => (2, 3),
+                    (0, 2) => (1, 3),
+                    (0, 3) => (1, 2),
+                    (1, 2) => (0, 3),
+                    (1, 3) => (0, 2),
+                    _ => (0, 1),
+                };
+                let e = p[j] - p[i];
+                let n1 = e.cross(&(p[k] - p[i]));
+                let n2 = e.cross(&(p[l] - p[i]));
+                let c = (n1 * n2) / (n1.length() * n2.length());
+                dmin = dmin.min(c.clamp(-1.0, 1.0).acos().to_degrees());
+            }
+        }
+        min_dih = min_dih.min(dmin);
+        if dmin < 10.0 {
+            let surf = (0..4).filter(|&k| pts[el[k].idx().unwrap()].typ() != netgen_mesh::PointType::Inner).count();
+            on_surface[surf] += 1;
+        }
+        n5 += usize::from(dmin < 5.0);
+        n10 += usize::from(dmin < 10.0);
+        n20 += usize::from(dmin < 20.0);
+        nt += 1;
+        let b = netgen_meshing::meshtool::calc_bad(pts, el, 0.0, mp);
+        bad += b;
+        worst = worst.max(b);
+    }
+    println!(
+        "quality: {nt} tets, min dihedral {min_dih:.2} deg, under 5 deg {n5}, under 10 {n10}, under 20 {n20}, mean badness {:.4}, worst {worst:.1}",
+        bad / nt.max(1) as f64
+    );
+    println!("tets under 10 deg by number of surface points: {on_surface:?}");
+    let mut tri = [0usize; 4];
+    let mut amin = 180.0f64;
+    for sel in mesh.surface_elements() {
+        if sel.np() != 3 {
+            continue;
+        }
+        let p: Vec<_> = (0..3).map(|k| *pts[sel[k].idx().unwrap()].point()).collect();
+        let mut m = 180.0f64;
+        for i in 0..3 {
+            let (u, v) = (p[(i + 1) % 3] - p[i], p[(i + 2) % 3] - p[i]);
+            m = m.min(((u * v) / (u.length() * v.length())).clamp(-1.0, 1.0).acos().to_degrees());
+        }
+        amin = amin.min(m);
+        tri[0] += 1;
+        tri[1] += usize::from(m < 10.0);
+        tri[2] += usize::from(m < 20.0);
+        tri[3] += usize::from(m < 30.0);
+    }
+    println!(
+        "surface: {} triangles, min angle {amin:.2} deg, under 10 deg {}, under 20 {}, under 30 {}",
+        tri[0], tri[1], tri[2], tri[3]
+    );
 }

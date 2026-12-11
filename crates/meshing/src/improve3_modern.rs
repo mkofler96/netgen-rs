@@ -12,8 +12,9 @@
 //!   dynamic programming to maximize its worst tet (Shewchuk, "Two Discrete
 //!   Optimization Algorithms for the Topological Improvement of Tetrahedral
 //!   Meshes", 2002);
-//! * face removal: the two tets on an interior face become three around the
-//!   edge joining their apexes (the 2-3 flip);
+//! * multi-face removal: the `2k` tets on a sandwich of `k` interior faces
+//!   between two points become `k + 2` tets around the edge joining them,
+//!   the sandwich grown by dynamic programming (`k = 1` is the 2-3 flip);
 //! * max-min smoothing: an inner point moves along the gradient of the
 //!   qualities of its worst tets while the worst of its star improves
 //!   (after Freitag, Jones and Plassmann's non-smooth optimization).
@@ -33,6 +34,8 @@ use crate::params::MeshingParameters;
 pub const MAX_RING: usize = 12;
 /// Tets below this quality are worked on.
 const TARGET: f64 = 0.35;
+/// The most faces a multi-face removal takes away.
+const MAX_SANDWICH: usize = 10;
 /// Passes over the bad tets at most.
 const MAX_PASSES: usize = 8;
 
@@ -94,10 +97,18 @@ pub struct WorstStats {
     pub min_after: f64,
     /// Edge removals applied.
     pub edge_removals: usize,
-    /// 2-3 flips applied.
+    /// Multi-face removals applied (2-3 flips included).
     pub face_removals: usize,
     /// Points moved by max-min smoothing.
     pub smoothed: usize,
+}
+
+/// A sandwich edge in [`Improver::multi_face_removal`]: it stays, or the
+/// face across it joins (the tets with `a` and `b` on that face, and the
+/// nodes of its two other edges).
+struct SandwichNode {
+    uv: [PointIndex; 2],
+    expand: Option<(ElementIndex, ElementIndex, [usize; 2])>,
 }
 
 /// A change: tets to delete and their replacements.
@@ -269,42 +280,185 @@ impl Improver<'_> {
         Some(Change { old: ring_tets, new, new_min, edge: true })
     }
 
-    /// Removing face `face` of tet `ei` by a 2-3 flip.
-    fn face_removal(&self, ei: ElementIndex, face: usize) -> Option<Change> {
+    /// The tet with apex `apex` across the face `apex u v` from tet `from`,
+    /// and its fourth point.
+    fn across(
+        &self,
+        apex: PointIndex,
+        u: PointIndex,
+        v: PointIndex,
+        from: ElementIndex,
+    ) -> Option<(ElementIndex, PointIndex)> {
+        let t = self.p2t[pidx(apex)].iter().copied().find(|&o| {
+            o != from && {
+                let x = self.tet(o);
+                x.contains(&u) && x.contains(&v)
+            }
+        })?;
+        let x = self.tet(t).into_iter().find(|&p| p != apex && p != u && p != v)?;
+        Some((t, x))
+    }
+
+    /// The best value of sandwich edge `u v` (its face has `a` on the
+    /// positive side and is the face of tets `ta`, `tb`): either the new tet
+    /// `u v b a`, or the face across the edge joins the sandwich and the
+    /// value is the worse of its two other edges. Nodes go to `nodes`; the
+    /// node index is returned with the value.
+    #[allow(clippy::too_many_arguments)]
+    fn sandwich_edge(
+        &self,
+        a: PointIndex,
+        b: PointIndex,
+        dom: i32,
+        uv: [PointIndex; 2],
+        ta: ElementIndex,
+        tb: ElementIndex,
+        path: &mut Vec<PointIndex>,
+        nodes: &mut Vec<SandwichNode>,
+        budget: &mut usize,
+    ) -> (f64, usize) {
+        let [u, v] = uv;
+        let stop = self.q4([u, v, b, a]);
+        let id = nodes.len();
+        nodes.push(SandwichNode { uv, expand: None });
+        if *budget == 0 || self.mesh.boundary_edge_built(u, v) != Some(false) {
+            return (stop, id);
+        }
+        let expand = (|| {
+            if self.boundary_faces.contains(&sorted3([a, u, v])) || self.boundary_faces.contains(&sorted3([b, u, v])) {
+                return None;
+            }
+            let (na, x) = self.across(a, u, v, ta)?;
+            let (nb, y) = self.across(b, u, v, tb)?;
+            if x != y || x == a || x == b || path.contains(&x) {
+                return None;
+            }
+            if self.changeable(na)? != dom || self.changeable(nb)? != dom {
+                return None;
+            }
+            if self.boundary_faces.contains(&sorted3([u, v, x])) {
+                return None;
+            }
+            if vol6([self.pt(v), self.pt(u), self.pt(x), self.pt(a)]) <= 0.0 {
+                return None;
+            }
+            Some((na, nb, x))
+        })();
+        let Some((na, nb, x)) = expand else {
+            return (stop, id);
+        };
+        *budget -= 1;
+        path.push(x);
+        // the face `v u x`: its other edges are `u x` and `x v`
+        let (q1, n1) = self.sandwich_edge(a, b, dom, [u, x], na, nb, path, nodes, budget);
+        let (q2, n2) = self.sandwich_edge(a, b, dom, [x, v], na, nb, path, nodes, budget);
+        path.pop();
+        let q = q1.min(q2);
+        if q > stop {
+            nodes[id].expand = Some((na, nb, [n1, n2]));
+            (q, id)
+        } else {
+            (stop, id)
+        }
+    }
+
+    /// Multi-face removal at face `face` of tet `ei` (Klingner and
+    /// Shewchuk): the faces between the tet's apex `a` and the apex `b` of
+    /// its neighbour (a "sandwich" of `k` faces, each the base of a tet with
+    /// `a` and one with `b`) go away with their `2k` tets, and `k + 2` tets
+    /// around the new edge `a b` take their place. The sandwich grows from
+    /// the face by dynamic programming over the faces next to it, to
+    /// maximize the worst new tet; one face is the 2-3 flip.
+    fn multi_face_removal(&self, ei: ElementIndex, face: usize) -> Option<Change> {
         let t = self.tet(ei);
-        let d = t[face];
-        let f: Vec<PointIndex> = t.iter().copied().filter(|&p| p != d).collect();
-        let (a, b, c) = (f[0], f[1], f[2]);
-        if self.boundary_faces.contains(&sorted3([a, b, c])) {
+        let a = t[face];
+        let mut f: [PointIndex; 3] = {
+            let mut it = t.iter().copied().filter(|&p| p != a);
+            [it.next()?, it.next()?, it.next()?]
+        };
+        if self.boundary_faces.contains(&sorted3(f)) {
             return None;
         }
         let dom = self.changeable(ei)?;
-        let other = self.p2t[pidx(a)].iter().copied().find(|&o| {
+        let other = self.p2t[pidx(f[0])].iter().copied().find(|&o| {
             o != ei && {
                 let u = self.tet(o);
-                u.contains(&b) && u.contains(&c)
+                u.contains(&f[1]) && u.contains(&f[2])
             }
         })?;
         if self.changeable(other)? != dom {
             return None;
         }
-        let e = self.tet(other).into_iter().find(|&p| p != a && p != b && p != c)?;
-        let old_min = self.q4(t).min(self.q4(self.tet(other)));
-        let mut new = [[a, b, d, e], [b, c, d, e], [c, a, d, e]];
-        let s: Vec<f64> = new.iter().map(|&n| vol6(n.map(|p| self.pt(p)))).collect();
-        if s.iter().all(|&v| v < 0.0) {
-            for n in &mut new {
-                n.swap(0, 1);
-            }
-        } else if !s.iter().all(|&v| v > 0.0) {
+        let b = self.tet(other).into_iter().find(|p| !f.contains(p))?;
+        // the new edge must not be there yet
+        if self.p2t[pidx(a)].iter().any(|&o| self.tet(o).contains(&b)) {
             return None;
         }
+        let s = vol6([self.pt(f[0]), self.pt(f[1]), self.pt(f[2]), self.pt(a)]);
+        if s == 0.0 {
+            return None;
+        }
+        if s < 0.0 {
+            f.swap(0, 1);
+        }
+        let mut nodes = Vec::new();
+        let mut budget = MAX_SANDWICH - 1;
+        let mut path = vec![a, b, f[0], f[1], f[2]];
+        let mut root = [0; 3];
+        let mut new_min = f64::INFINITY;
+        for k in 0..3 {
+            let (q, n) =
+                self.sandwich_edge(a, b, dom, [f[k], f[(k + 1) % 3]], ei, other, &mut path, &mut nodes, &mut budget);
+            new_min = new_min.min(q);
+            root[k] = n;
+        }
+        if new_min <= 0.0 || new_min.is_nan() {
+            return None;
+        }
+        // collect the sandwich; branches may meet at a point, which makes
+        // its boundary no simple ring: then only the single face
+        let collect = |nodes: &[SandwichNode], single: bool| {
+            let mut old = vec![ei, other];
+            let mut new = Vec::new();
+            let mut pts = vec![f[0], f[1], f[2]];
+            let mut stack: Vec<usize> = root.to_vec();
+            while let Some(n) = stack.pop() {
+                match nodes[n].expand {
+                    Some((na, nb, ch)) if !single => {
+                        old.push(na);
+                        old.push(nb);
+                        pts.push(self.tet(na).into_iter().find(|p| *p != a && !nodes[n].uv.contains(p))?);
+                        stack.extend(ch);
+                    }
+                    _ => {
+                        let [u, v] = nodes[n].uv;
+                        new.push([u, v, b, a]);
+                    }
+                }
+            }
+            let mut sorted = pts.clone();
+            sorted.sort();
+            sorted.dedup();
+            (sorted.len() == pts.len()).then_some((old, new))
+        };
+        let (old, new) = collect(&nodes, false).or_else(|| collect(&nodes, true))?;
         let new_min = new.iter().map(|&n| self.q4(n)).fold(f64::INFINITY, f64::min);
-        let old_low = [t, self.tet(other)].iter().filter(|&&u| self.q4(u) < TARGET).count();
+        let mut old_min = f64::INFINITY;
+        let mut old_low = 0;
+        let mut old_vol = 0.0;
+        for &o in &old {
+            let u = self.tet(o);
+            let q = self.q4(u);
+            old_min = old_min.min(q);
+            old_low += usize::from(q < TARGET);
+            old_vol += vol6(u.map(|p| self.pt(p)));
+        }
+        let new_vol: f64 = new.iter().map(|&n| vol6(n.map(|p| self.pt(p)))).sum();
         let new_low = new.iter().filter(|&&n| self.q4(n) < TARGET).count();
-        (new_min > old_min && new_min > 0.0 && new_low <= old_low).then(|| Change {
-            old: vec![ei, other],
-            new: new.to_vec(),
+        let same_volume = (new_vol - old_vol).abs() <= 1e-9 * old_vol.abs();
+        (new_min > old_min && new_min > 0.0 && new_low <= old_low && same_volume).then_some(Change {
+            old,
+            new,
             new_min,
             edge: false,
         })
@@ -431,7 +585,7 @@ impl Improver<'_> {
             }
         }
         for face in 0..4 {
-            let c = self.face_removal(ei, face);
+            let c = self.multi_face_removal(ei, face);
             consider(c, &mut best);
         }
         best
@@ -606,6 +760,89 @@ mod tests {
                 let fd = (quality([&a[0], &a[1], &a[2], &a[3]]) - quality([&b[0], &b[1], &b[2], &b[3]])) / (2.0 * h);
                 assert!((fd - g[d]).abs() < 1e-6, "k {k} d {d}: {fd} vs {}", g[d]);
             }
+        }
+    }
+
+    /// A Delaunay mesh of random points in a box (the box's corners and
+    /// boundary triangles fixed): improving keeps it a valid mesh of the
+    /// same volume and raises its worst tet.
+    #[test]
+    fn improving_keeps_a_valid_mesh() {
+        use netgen_gprim::hilbert::SplitMix64;
+        use netgen_mesh::{Element2d, FaceRegion, FaceRegionIndex};
+        let mut rng = SplitMix64::new(7);
+        let mut pts: Vec<[f64; 3]> = Vec::new();
+        for i in 0..8 {
+            pts.push([f64::from(i & 1), f64::from((i >> 1) & 1), f64::from((i >> 2) & 1)]);
+        }
+        for _ in 0..400 {
+            pts.push(std::array::from_fn(|_| 0.02 + 0.96 * (rng.next_u64() % 1_000_000) as f64 / 1e6));
+        }
+        let n = pts.len() as u32;
+        pts.extend([[-10.0, -10.0, -10.0], [30.0, -10.0, -10.0], [-10.0, 30.0, -10.0], [-10.0, -10.0, 30.0]]);
+        let insert: Vec<u32> = (0..n).collect();
+        let tets = crate::delaunay_modern::tetrahedralize(&pts, [n, n + 1, n + 2, n + 3], &insert);
+        let mut mesh = Mesh::new();
+        for (i, p) in pts[..n as usize].iter().enumerate() {
+            let pi = mesh.add_point(Point3::new(p[0], p[1], p[2]));
+            if i >= 8 {
+                if let Some(mp) = mesh.point_mut(pi) {
+                    mp.set_typ(PointType::Inner);
+                }
+            }
+        }
+        mesh.add_face_descriptor(FaceRegion::new(1, 1, 0, 0));
+        // the hull of the box: Delaunay faces with all points on one side
+        let mut faces: std::collections::HashMap<[u32; 3], usize> = std::collections::HashMap::new();
+        for t in tets.iter().filter(|t| t.iter().all(|&v| v < n)) {
+            let pi = t.map(|v| PointIndex::from_usize(v as usize));
+            let mut el = Element::tet(pi);
+            if vol6(pi.map(|p| mesh.points()[pidx(p)].point())) < 0.0 {
+                el = Element::tet([pi[1], pi[0], pi[2], pi[3]]);
+            }
+            el.set_index(netgen_mesh::VolumeRegionIndex::from_nr1(1));
+            mesh.add_volume_element(el);
+            for k in 0..4 {
+                let mut f = [t[(k + 1) % 4], t[(k + 2) % 4], t[(k + 3) % 4]];
+                f.sort();
+                *faces.entry(f).or_insert(0) += 1;
+            }
+        }
+        for (f, c) in &faces {
+            if *c == 1 {
+                let mut sel = Element2d::trig(f.map(|v| PointIndex::from_usize(v as usize)));
+                sel.set_index(FaceRegionIndex::from_nr1(1));
+                mesh.add_surface_element(sel);
+            }
+        }
+        let volume = |m: &Mesh| -> f64 {
+            m.volume_elements()
+                .iter()
+                .map(|el| {
+                    let v = vol6([0, 1, 2, 3].map(|k| m.points()[pidx(el[k])].point()));
+                    assert!(v > 0.0, "inverted tet");
+                    v / 6.0
+                })
+                .sum()
+        };
+        let v0 = volume(&mesh);
+        assert!((v0 - 1.0).abs() < 1e-9, "{v0}");
+        let mp = MeshingParameters::default();
+        let stats = improve_worst(&mut mesh, &mp, true);
+        assert!((volume(&mesh) - 1.0).abs() < 1e-9);
+        assert!(stats.face_removals > 0 && stats.edge_removals > 0, "{stats:?}");
+        assert!(stats.min_after > stats.min_before, "{stats:?}");
+        // every face is shared by two tets or lies on the box
+        let mut faces: std::collections::HashMap<[PointIndex; 3], usize> = std::collections::HashMap::new();
+        for el in mesh.volume_elements() {
+            for k in 0..4 {
+                *faces.entry(sorted3([el[(k + 1) % 4], el[(k + 2) % 4], el[(k + 3) % 4]])).or_insert(0) += 1;
+            }
+        }
+        let bnd: HashSet<[PointIndex; 3]> =
+            mesh.surface_elements().iter().map(|s| sorted3([s[0], s[1], s[2]])).collect();
+        for (f, c) in faces {
+            assert!(c == 2 || (c == 1 && bnd.contains(&f)), "face {f:?} used {c} times");
         }
     }
 }
