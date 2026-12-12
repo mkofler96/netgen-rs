@@ -30,14 +30,14 @@ unreadable_literal = "allow"
 [profile.test]
 opt-level = 2
 
-# solidcore comes from the local fork next to this repository (branch
-# `portable-math` of github.com/tangency-labs/solidcore, cloned to
-# ../solidcore): it pins solidcore's transcendental functions to the `libm`
-# crate, so STEP models mesh to the same bits natively and in wasm.
+# solidcore comes from a fork (branch `portable-math` of
+# github.com/mkofler96/solidcore): upstream plus one commit that pins
+# solidcore's transcendental functions to the `libm` crate, so STEP models
+# mesh to the same bits natively and in wasm.
 [patch."https://github.com/tangency-labs/solidcore"]
-solidcore = { path = "../solidcore/crates/solidcore" }
-solidcore-record = { path = "../solidcore/crates/solidcore-record" }
-solidcore-convert = { path = "../solidcore/crates/solidcore-convert" }
-solidcore-step = { path = "../solidcore/crates/solidcore-step" }
-solidcore-ops = { path = "../solidcore/crates/solidcore-ops" }
-solidcore-tess = { path = "../solidcore/crates/solidcore-tess" }
+solidcore = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-record = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-convert = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-step = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-ops = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-tess = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }

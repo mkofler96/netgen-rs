@@ -368,6 +368,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "solidcore"
 version = "1.0.1"
+source = "git+https://github.com/mkofler96/solidcore?rev=7f17795f0f4df952cb9469907a41133129debfc4#7f17795f0f4df952cb9469907a41133129debfc4"
 dependencies = [
  "libm",
  "serde",
@@ -378,6 +379,7 @@ dependencies = [
 [[package]]
 name = "solidcore-convert"
 version = "0.1.0"
+source = "git+https://github.com/mkofler96/solidcore?rev=7f17795f0f4df952cb9469907a41133129debfc4#7f17795f0f4df952cb9469907a41133129debfc4"
 dependencies = [
  "solidcore",
  "solidcore-record",
@@ -386,6 +388,7 @@ dependencies = [
 [[package]]
 name = "solidcore-ops"
 version = "0.1.0"
+source = "git+https://github.com/mkofler96/solidcore?rev=7f17795f0f4df952cb9469907a41133129debfc4#7f17795f0f4df952cb9469907a41133129debfc4"
 dependencies = [
  "serde",
  "solidcore",
@@ -396,6 +399,7 @@ dependencies = [
 [[package]]
 name = "solidcore-record"
 version = "0.1.0"
+source = "git+https://github.com/mkofler96/solidcore?rev=7f17795f0f4df952cb9469907a41133129debfc4#7f17795f0f4df952cb9469907a41133129debfc4"
 dependencies = [
  "serde",
  "serde_json",
@@ -405,6 +409,7 @@ dependencies = [
 [[package]]
 name = "solidcore-step"
 version = "0.1.0"
+source = "git+https://github.com/mkofler96/solidcore?rev=7f17795f0f4df952cb9469907a41133129debfc4#7f17795f0f4df952cb9469907a41133129debfc4"
 dependencies = [
  "solidcore",
  "solidcore-convert",
@@ -415,6 +420,7 @@ dependencies = [
 [[package]]
 name = "solidcore-tess"
 version = "0.1.0"
+source = "git+https://github.com/mkofler96/solidcore?rev=7f17795f0f4df952cb9469907a41133129debfc4#7f17795f0f4df952cb9469907a41133129debfc4"
 dependencies = [
  "rayon",
  "serde",
