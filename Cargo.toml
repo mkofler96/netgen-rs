@@ -29,3 +29,15 @@ unreadable_literal = "allow"
 # change results (Rust never contracts or reorders floating-point operations).
 [profile.test]
 opt-level = 2
+
+# solidcore comes from a fork (branch `portable-math` of
+# github.com/mkofler96/solidcore): upstream plus one commit that pins
+# solidcore's transcendental functions to the `libm` crate, so STEP models
+# mesh to the same bits natively and in wasm.
+[patch."https://github.com/tangency-labs/solidcore"]
+solidcore = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-record = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-convert = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-step = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-ops = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }
+solidcore-tess = { git = "https://github.com/mkofler96/solidcore", rev = "7f17795f0f4df952cb9469907a41133129debfc4" }

@@ -16,6 +16,7 @@ use netgen_mesh::{Element, Element2d, ElementType, Mesh, PointType};
 use crate::meshtool::{calc_bad, calc_tet_badness};
 use crate::params::MeshingParameters;
 use crate::refine::identification_representatives;
+use netgen_gprim::math::libm;
 
 fn point(mesh: &Mesh, pi: PointIndex) -> Point3 {
     *mesh.points()[pi.idx().expect("invalid point")].point()
@@ -72,7 +73,7 @@ pub fn calc_total_bad(mesh: &Mesh, mp: &MeshingParameters) -> (f64, [i32; N_QUAL
         } else if teterrpow == 2.0 {
             bad.sqrt()
         } else {
-            bad.powf(1.0 / teterrpow)
+            libm::pow(bad, 1.0 / teterrpow)
         };
         let qualclass = ((N_QUALITY_CLASSES as f64 / elbad + 1.0) as i32).clamp(1, N_QUALITY_CLASSES as i32);
         classes[qualclass as usize - 1] += 1;

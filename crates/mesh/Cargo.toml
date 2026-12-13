@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# The platform libm, for output byte-identical to C++ (see netgen-gprim).
+cpp-math = ["netgen-gprim/cpp-math"]
+
 [dependencies]
 netgen-gprim = { path = "../gprim" }
 # .vol.gz files (upstream's gzstream over zlib)

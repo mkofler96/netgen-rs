@@ -7,7 +7,7 @@
 //! boundary layers, `FillCloseSurface` for OCC, `ConformToFreeSegments`) do
 //! nothing, as upstream for meshes without geometry.
 
-use std::collections::HashMap;
+use netgen_gprim::fxhash::FxHashMap as HashMap;
 use std::fmt;
 
 use netgen_gprim::geomtest3d::intersect_triangle_triangle;
@@ -222,7 +222,8 @@ fn merge_meshes(mesh: &mut Mesh, md: &[MeshingData]) {
 /// inconsistent layers within a triangle disable the check.
 pub fn check_overlapping_boundary(mesh: &mut Mesh) -> bool {
     let (pmin, pmax) = mesh.get_box(-1);
-    let mut setree: BoxTree<3, usize> = BoxTree::new(&pmin, &pmax);
+    // upstream's BoxTree query tolerance
+    let tol = BoxTree::<3, usize>::new(&pmin, &pmax).tolerance();
     for k in 0..mesh.surface_elements().len() {
         mesh.surface_element_mut(SurfaceElementIndex::from_usize(k)).unwrap_or_else(|| unreachable!()).flags.badel =
             false;
@@ -235,22 +236,42 @@ pub fn check_overlapping_boundary(mesh: &mut Mesh) -> bool {
         }
         b
     };
-    for k in 0..mesh.surface_elements().len() {
-        let mut b = tri_box(mesh, k);
-        b.increase(1e-3 * b.diam());
-        setree.insert(b.pmin(), b.pmax(), k);
-    }
+    let ne = mesh.surface_elements().len();
+    let boxes: Vec<BBox<3>> = (0..ne)
+        .map(|k| {
+            let mut b = tri_box(mesh, k);
+            b.increase(1e-3 * b.diam());
+            b
+        })
+        .collect();
+    // The pairs whose boxes meet, as upstream's BoxTree finds them (stored
+    // box against query box enlarged by the tolerance); every pair is
+    // looked at, so their order does not matter. A uniform grid finds the
+    // candidates: the tree's half-open 6D queries visit thousands of boxes
+    // each.
+    let grid = BoxGrid::new(&boxes, &pmin, &pmax);
+    let mut seen = vec![usize::MAX; ne];
     let mut overlap = false;
     let mut incons_layers = false;
     let mut bad = Vec::new();
-    for k in 0..mesh.surface_elements().len() {
+    let layer = |pi: PointIndex| mesh.points()[pidx(pi)].layer();
+    for k in 0..ne {
         let b = tri_box(mesh, k);
-        let tri = mesh.surface_elements()[k];
-        let layer = |pi: PointIndex| mesh.points()[pidx(pi)].layer();
-        setree.get_first_intersecting(b.pmin(), b.pmax(), |j| {
-            let tri2 = mesh.surface_elements()[j];
+        let qmin: [f64; 3] = std::array::from_fn(|i| b.pmin()[i] - tol);
+        let qmax: [f64; 3] = std::array::from_fn(|i| b.pmax()[i] + tol);
+        let tri = &mesh.surface_elements()[k];
+        grid.for_each_candidate(&qmin, &qmax, |j| {
+            if seen[j] == k {
+                return;
+            }
+            seen[j] = k;
+            let bj = &boxes[j];
+            if (0..3).any(|d| bj.pmin()[d] > qmax[d] || bj.pmax()[d] < qmin[d]) {
+                return;
+            }
+            let tri2 = &mesh.surface_elements()[j];
             if layer(tri[0]) != layer(tri2[0]) {
-                return false;
+                return;
             }
             if layer(tri[0]) != layer(tri[1]) || layer(tri[0]) != layer(tri[2]) {
                 incons_layers = true;
@@ -262,7 +283,6 @@ pub fn check_overlapping_boundary(mesh: &mut Mesh) -> bool {
                 bad.push(k);
                 bad.push(j);
             }
-            false
         });
     }
     for k in bad {
@@ -275,10 +295,107 @@ pub fn check_overlapping_boundary(mesh: &mut Mesh) -> bool {
     overlap
 }
 
+/// Boxes binned into a uniform grid of cells about their mean size: a
+/// superset of the boxes meeting a query box, each possibly more than once.
+struct BoxGrid {
+    origin: [f64; 3],
+    inv_h: f64,
+    n: [usize; 3],
+    start: Vec<usize>,
+    items: Vec<usize>,
+}
+
+impl BoxGrid {
+    fn new(boxes: &[BBox<3>], pmin: &netgen_gprim::point::Point3, pmax: &netgen_gprim::point::Point3) -> Self {
+        let ext: [f64; 3] = std::array::from_fn(|i| (pmax[i] - pmin[i]).max(0.0));
+        let mean = if boxes.is_empty() {
+            1.0
+        } else {
+            boxes.iter().map(|b| (0..3).map(|i| b.pmax()[i] - b.pmin()[i]).fold(0.0, f64::max)).sum::<f64>()
+                / boxes.len() as f64
+        };
+        // cells of twice the mean box, at most about 4 per box overall
+        let mut h = 2.0 * mean;
+        let budget = (4 * boxes.len()).max(1) as f64;
+        let cells = |h: f64| (0..3).map(|i| (ext[i] / h).floor() + 1.0).product::<f64>();
+        if h.is_nan() || h <= 0.0 || !h.is_finite() {
+            h = ext.iter().copied().fold(0.0, f64::max).max(1.0);
+        }
+        while cells(h) > budget {
+            h *= 1.5;
+        }
+        let n: [usize; 3] = std::array::from_fn(|i| (ext[i] / h) as usize + 1);
+        let origin = [pmin[0], pmin[1], pmin[2]];
+        let mut grid = Self { origin, inv_h: 1.0 / h, n, start: vec![0; n[0] * n[1] * n[2] + 1], items: Vec::new() };
+        let range = |g: &Self, b: &BBox<3>| {
+            (g.cell(&[b.pmin()[0], b.pmin()[1], b.pmin()[2]]), g.cell(&[b.pmax()[0], b.pmax()[1], b.pmax()[2]]))
+        };
+        for b in boxes {
+            let (lo, hi) = range(&grid, b);
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let c = grid.index(x, y, z);
+                        grid.start[c + 1] += 1;
+                    }
+                }
+            }
+        }
+        for i in 1..grid.start.len() {
+            grid.start[i] += grid.start[i - 1];
+        }
+        let mut fill = grid.start.clone();
+        grid.items = vec![0; grid.start[grid.start.len() - 1]];
+        for (k, b) in boxes.iter().enumerate() {
+            let (lo, hi) = range(&grid, b);
+            for x in lo[0]..=hi[0] {
+                for y in lo[1]..=hi[1] {
+                    for z in lo[2]..=hi[2] {
+                        let c = grid.index(x, y, z);
+                        grid.items[fill[c]] = k;
+                        fill[c] += 1;
+                    }
+                }
+            }
+        }
+        grid
+    }
+
+    /// The cell of `p`, clamped into the grid (monotone in each coordinate).
+    fn cell(&self, p: &[f64; 3]) -> [usize; 3] {
+        std::array::from_fn(|i| {
+            let c = ((p[i] - self.origin[i]) * self.inv_h).floor();
+            if c > 0.0 {
+                (c as usize).min(self.n[i] - 1)
+            } else {
+                0
+            }
+        })
+    }
+
+    fn index(&self, x: usize, y: usize, z: usize) -> usize {
+        (z * self.n[1] + y) * self.n[0] + x
+    }
+
+    fn for_each_candidate(&self, qmin: &[f64; 3], qmax: &[f64; 3], mut f: impl FnMut(usize)) {
+        let (lo, hi) = (self.cell(qmin), self.cell(qmax));
+        for x in lo[0]..=hi[0] {
+            for y in lo[1]..=hi[1] {
+                for z in lo[2]..=hi[2] {
+                    let c = self.index(x, y, z);
+                    for &k in &self.items[self.start[c]..self.start[c + 1]] {
+                        f(k);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Is every edge of the open elements used once in each direction?
 /// Returns 0 if so, else 2 (`Mesh::CheckConsistentBoundary`).
 pub fn check_consistent_boundary(mesh: &Mesh) -> i32 {
-    let mut edges: HashMap<[PointIndex; 2], i32> = HashMap::new();
+    let mut edges: HashMap<[PointIndex; 2], i32> = HashMap::default();
     for sel in mesh.open_elements() {
         let np = sel.np();
         for j in 0..np {
@@ -328,6 +445,7 @@ pub fn remove_illegal_elements(mesh: &mut Mesh, domain: i32) {
     let dummymp = MeshingParameters::default();
     let mut optmesh = MeshOptimize3d::new(mesh, &dummymp, OptimizeGoal::Legal);
     let mut it = 10;
+    let mut before = volume_fingerprint(optmesh.mesh());
     while nillegal != 0 && {
         let c = it > 0;
         it -= 1;
@@ -347,7 +465,37 @@ pub fn remove_illegal_elements(mesh: &mut Mesh, domain: i32) {
         if oldn != nillegal {
             it = 10;
         }
+        // a round that changed nothing repeats exactly in every round
+        // upstream still runs (up to 10): stop with the same mesh
+        let after = volume_fingerprint(optmesh.mesh());
+        if after == before {
+            break;
+        }
+        before = after;
     }
+}
+
+/// A hash of the volume elements (points, domain, in order) and the point
+/// coordinates: what the next optimization round starts from.
+fn volume_fingerprint(mesh: &Mesh) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    mesh.volume_elements().len().hash(&mut h);
+    for el in mesh.volume_elements() {
+        el.is_deleted().hash(&mut h);
+        el.index().nr1().hash(&mut h);
+        for &pi in el.pnums() {
+            pi.idx().hash(&mut h);
+        }
+    }
+    mesh.points().len().hash(&mut h);
+    for p in mesh.points() {
+        let q = p.point();
+        for i in 0..3 {
+            q[i].to_bits().hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 /// Closes open quads with hex, prism and pyramid rules (`CloseOpenQuads`).
@@ -412,10 +560,16 @@ fn mesh_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters) -> Resu
     }
     if mp.delaunay && mesh.n_open_elements() != 0 {
         let oldne = mesh.volume_elements().len();
+        // no clock on wasm32-unknown-unknown: timed only when asked for
+        let t = delaunay_stats().then(std::time::Instant::now);
         meshing.delaunay(mesh, domain, mp);
         set_new_element_indices(mesh, oldne, domain);
         mesh.find_open_elements(domain);
+        if let Some(t) = t {
+            eprintln!("delaunay stage {:.2?}: {} open faces left", t.elapsed(), mesh.n_open_elements());
+        }
     }
+    let t_front = delaunay_stats().then(std::time::Instant::now);
 
     let mut domain_bbox = BBox::<3>::empty();
     for sel in mesh.surface_elements() {
@@ -477,6 +631,9 @@ fn mesh_domain(mesh: &mut Mesh, domain: i32, mp: &mut MeshingParameters) -> Resu
         }
     }
 
+    if let Some(t_front) = t_front {
+        eprintln!("front stage {:.2?}: {cntsteps} outer steps", t_front.elapsed());
+    }
     mesh.find_open_elements(domain);
     if check_consistent_boundary(mesh) != 0 {
         return Err(MeshingError("Stop meshing since surface mesh not consistent".into()));
@@ -580,7 +737,11 @@ pub fn mesh_volume(mp: &MeshingParameters, mesh3d: &mut Mesh) -> Meshing3Result 
         let mut dmp = mp.clone();
         return match mesh_one_domain(mesh3d, domain, &mut dmp, occ) {
             Ok(()) => Meshing3Result::Ok,
-            Err(_) => Meshing3Result::GiveUp,
+            Err(e) => {
+                // upstream throws the message to the caller
+                eprintln!("{}", e.0);
+                Meshing3Result::GiveUp
+            }
         };
     }
 
@@ -612,7 +773,24 @@ pub fn mesh_volume(mp: &MeshingParameters, mesh3d: &mut Mesh) -> Meshing3Result 
 /// `D` split2, `s` swap, `t` swap2, `m`/`M` smoothing, `j` Jacobian
 /// smoothing), `mp.optsteps3d` times each.
 pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
+    if !mp.cpp_compat {
+        // upstream keeps the `fixed` flags the open-face repair in
+        // `mesh_domain` set (a single domain is meshed in place, so no merge
+        // clears them), and every step below skips fixed tets
+        for i in 0..mesh.volume_elements().len() {
+            if let Some(el) = mesh.volume_element_mut(ElementIndex::from_usize(i)) {
+                el.flags.fixed = false;
+            }
+        }
+    }
+    if mp.modern {
+        crate::improve3_modern::sort_points_hilbert(mesh);
+    }
     mesh.calc_surfaces_of_node();
+    if mp.modern {
+        crate::improve3_modern::improve_worst(mesh, mp, false);
+        crate::improve3_modern::sort_tets_hilbert(mesh);
+    }
     let mut optmesh = MeshOptimize3d::new(mesh, mp, OptimizeGoal::Quality);
 
     optmesh.set_min_badness(1000.0);
@@ -655,4 +833,13 @@ pub fn optimize_volume(mp: &MeshingParameters, mesh: &mut Mesh) {
             }
         }
     }
+    if mp.modern {
+        crate::improve3_modern::improve_worst(mesh, mp, true);
+        crate::improve3_modern::sort_tets_hilbert(mesh);
+    }
+}
+
+/// Timings and counts of the volume stages on stderr (`NG_DELAUNAY_STATS`).
+fn delaunay_stats() -> bool {
+    std::env::var_os("NG_DELAUNAY_STATS").is_some()
 }

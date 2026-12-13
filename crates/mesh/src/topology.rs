@@ -11,7 +11,7 @@
 //! Only the numbering is ported: the element-to-edge/face tables and the
 //! parent tables of refinement come with the users that need them.
 
-use std::collections::{HashMap, HashSet};
+use netgen_gprim::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::index::PointIndex;
 use crate::mesh::{Mesh, TopologyNumbering};
@@ -195,7 +195,7 @@ impl Mesh {
             return t;
         }
 
-        let mut old_edges: Vec<HashMap<PointIndex, usize>> = vec![HashMap::new(); nv];
+        let mut old_edges: Vec<HashMap<PointIndex, usize>> = vec![HashMap::default(); nv];
         for (i, e) in t.edges.iter().enumerate() {
             if let Some(m) = e[0].idx().and_then(|v| old_edges.get_mut(v)) {
                 m.insert(e[1], i);
@@ -275,7 +275,7 @@ impl Mesh {
                 add([sel[0], sel[1], sel[2]]);
             }
         }
-        let mut old_faces: Vec<HashSet<[PointIndex; 3]>> = vec![HashSet::new(); nv];
+        let mut old_faces: Vec<HashSet<[PointIndex; 3]>> = vec![HashSet::default(); nv];
         for f in &t.faces {
             if let Some(s) = f[0].idx().and_then(|v| old_faces.get_mut(v)) {
                 s.insert(face_key(f));
@@ -289,7 +289,7 @@ impl Mesh {
             new.clear();
             found.extend_from_slice(&intermediate[v]);
             self.faces_at(pv, &vol[v], &surf[v], &mut found);
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             for f in &found {
                 let k = face_key(f);
                 if !old_faces[v].contains(&k) && seen.insert(k) {

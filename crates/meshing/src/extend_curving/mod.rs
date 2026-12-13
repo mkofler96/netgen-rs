@@ -25,6 +25,7 @@ use bernstein::{
     bernstein_cofactors, bernstein_gradient, bernstein_min_bounds, int_rule, smax, smin, vandermonde_inverse,
     BernsteinProduct, Distortion, RuleType, TetBernstein,
 };
+use netgen_gprim::math::libm;
 
 pub use driver::{curved_element_quality, extend_curving, mesh_extend_curving};
 
@@ -593,7 +594,7 @@ impl<'a> Optimizer<'a> {
     }
 
     fn depth_weight(&self, ei: usize) -> f64 {
-        self.params.beta.powf(f64::from(self.eldepth[ei].max(0)))
+        libm::pow(self.params.beta, f64::from(self.eldepth[ei].max(0)))
     }
 
     fn add_bezier_data(&self, ev: &ElemEval, pos: usize, nc: usize, w: f64, dets: f64, work: &mut BlockWork) {

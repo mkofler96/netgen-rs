@@ -120,7 +120,7 @@ impl SolidGeometry {
 
         // the written file's items, as a reader sees them
         let ex = p21::parse(&text).map_err(|e| err(format!("STEP: {e:?}")))?;
-        let read = solidcore_step::topology::read_solids(&ex);
+        let read = solidcore_step::topology::read_solids_with(&ex, &crate::import::FitTrims);
         let mut face_item = vec![0u64; geo.faces.len()];
         let mut edge_item = vec![0u64; geo.edges.len()];
         let mut solid_item = vec![0u64; geo.solids.len()];
@@ -476,7 +476,7 @@ pub struct StepRead {
 /// As [`read_step_geometry`].
 pub fn read_step_traced(text: &str) -> Result<StepRead, GeometryError> {
     let ex = p21::parse(text).map_err(|e| err(format!("STEP: {e:?}")))?;
-    let read = solidcore_step::topology::read_solids(&ex);
+    let read = solidcore_step::topology::read_solids_with(&ex, &crate::import::FitTrims);
     let failures: Vec<String> =
         read.failures.iter().map(|f| format!("STEP solid #{}: {}", f.item, f.message)).collect();
     if read.solids.is_empty() {

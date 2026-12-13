@@ -36,11 +36,14 @@
 pub mod adtree;
 pub mod bbox;
 pub mod box3d;
+pub mod fxhash;
 pub mod geom3d;
 pub mod geomtest3d;
+pub mod hilbert;
 pub mod mat;
 pub mod math;
 pub mod point;
+pub mod predicates;
 pub mod spline;
 pub mod spline3d;
 pub mod transform;

@@ -10,7 +10,7 @@
 //! Upstream's arrays delete by moving the last element into the hole; the
 //! port does the same (`swap_remove`), so element order matches.
 
-use std::collections::HashMap;
+use netgen_gprim::fxhash::{FxHashMap as HashMap, FxHashSet};
 
 use netgen_gprim::adtree::BoxTree;
 use netgen_gprim::geomtest3d::{calc_sphere_center, intersect_tet_triangle};
@@ -384,15 +384,21 @@ fn max3(a: f64, b: f64, c: f64) -> f64 {
     }
 }
 
-/// `Delaunay1`: the Delaunay tetrahedralization of the front points, new
-/// inner points and locked points inside a large start tet; returns the
-/// tets, the start tet and the bounding box of the front.
-fn delaunay1(
-    mesh: &mut Mesh,
-    domainnr: i32,
-    adfront: &AdFront3,
-    oldnp: usize,
-) -> (Vec<DelaunayTet>, DelaunayTet, Point3, Point3) {
+/// What both Delaunay constructions start from: the points to insert
+/// (`usep`, for the first `np`), the large start tet whose corners were
+/// added to the mesh, the front's bounding box and the start tet's.
+struct Delaunay1Setup {
+    np: usize,
+    usep: Vec<bool>,
+    startel: DelaunayTet,
+    pmin: Point3,
+    pmax: Point3,
+    pmin2: Point3,
+    pmax2: Point3,
+}
+
+/// The first part of `Delaunay1`.
+fn delaunay1_setup(mesh: &mut Mesh, domainnr: i32, adfront: &AdFront3, oldnp: usize) -> Delaunay1Setup {
     let mut bbox = BBox::<3>::empty();
     for face in adfront.faces() {
         for &fpi in face.face().pnums() {
@@ -408,8 +414,8 @@ fn delaunay1(
     let vdiag = pmax - pmin;
     let r1 = 3.0f64.sqrt() * max3(vdiag[0], vdiag[1], vdiag[2]);
     let vdiag = Vec3::splat(r1);
-    let mut pmin2 = pmin - 8.0 * vdiag;
-    let mut pmax2 = pmax + 8.0 * vdiag;
+    let pmin2 = pmin - 8.0 * vdiag;
+    let pmax2 = pmax + 8.0 * vdiag;
     let cp1 = pmin2;
     let (mut cp2, mut cp3, mut cp4) = (pmax2, pmax2, pmax2);
     cp2[0] = pmin2[0];
@@ -441,6 +447,20 @@ fn delaunay1(
         }
     }
 
+    Delaunay1Setup { np, usep, startel, pmin, pmax, pmin2, pmax2 }
+}
+
+/// `Delaunay1`: the Delaunay tetrahedralization of the front points, new
+/// inner points and locked points inside a large start tet; returns the
+/// tets, the start tet and the bounding box of the front.
+fn delaunay1(
+    mesh: &mut Mesh,
+    domainnr: i32,
+    adfront: &AdFront3,
+    oldnp: usize,
+) -> (Vec<DelaunayTet>, DelaunayTet, Point3, Point3) {
+    let Delaunay1Setup { np, usep, startel, pmin, pmax, mut pmin2, mut pmax2 } =
+        delaunay1_setup(mesh, domainnr, adfront, oldnp);
     pmin2 = pmin2 + 0.1 * (pmin2 - pmax2);
     pmax2 = pmax2 + 0.1 * (pmax2 - pmin2);
     let mut st = DelaunayState {
@@ -562,7 +582,7 @@ fn remove_two_tria_tets(mesh: &Mesh, tempels: &mut Vec<DelaunayTet>) -> Vec<usiz
         row.sort();
     }
 
-    let mut face_table = std::collections::HashSet::new();
+    let mut face_table = FxHashSet::default();
     for &ei in &tets3 {
         for j in 0..4 {
             let i3 = tempels[ei].face(j);
@@ -711,7 +731,7 @@ fn remove_intersecting(mesh: &Mesh, tempels: &mut Vec<DelaunayTet>, openels: &[u
 /// by open faces) by the inside test of the first tet's centroid and removes
 /// the outer ones.
 fn remove_outer(mesh: &Mesh, tempels: &mut Vec<DelaunayTet>, adfront: &AdFront3) {
-    let boundaryfaces: std::collections::HashSet<[PointIndex; 3]> =
+    let boundaryfaces: FxHashSet<[PointIndex; 3]> =
         mesh.open_elements().iter().map(|tri| sorted3([tri[0], tri[1], tri[2]])).collect();
     for el in tempels.iter_mut() {
         el.nb = [0; 4];
@@ -728,7 +748,7 @@ fn remove_outer(mesh: &Mesh, tempels: &mut Vec<DelaunayTet>, adfront: &AdFront3)
 
     for p in 0..np {
         let pi = PointIndex::from_usize(p);
-        let mut faceht: HashMap<[PointIndex; 3], (i32, i32)> = HashMap::new();
+        let mut faceht: HashMap<[PointIndex; 3], (i32, i32)> = HashMap::default();
         for &i in &elsonpoint[p] {
             for j in 1..=4 {
                 let el = tempels[(i - 1) as usize];
@@ -901,6 +921,46 @@ impl Meshing3 {
         }
     }
 
+    /// The modern Delaunay step: exact tetrahedralization, front faces
+    /// recovered by flips, tets classified against the front
+    /// ([`crate::delaunay_modern`]); the inner tets are added to `mesh`.
+    fn delaunay_modern(&mut self, mesh: &mut Mesh, domainnr: i32, oldnp: usize) {
+        let Delaunay1Setup { np, usep, startel, .. } = delaunay1_setup(mesh, domainnr, self.front(), oldnp);
+        let pts: Vec<[f64; 3]> = mesh
+            .points()
+            .iter()
+            .map(|p| {
+                let q = p.point();
+                [q[0], q[1], q[2]]
+            })
+            .collect();
+        let raw = |pi: PointIndex| pidx(pi) as u32;
+        let start = startel.pnums.map(raw);
+        let insert: Vec<u32> = (0..np).filter(|&i| usep[i]).map(|i| i as u32).collect();
+        let faces: Vec<[u32; 3]> =
+            mesh.open_elements().iter().filter(|f| f.np() == 3).map(|f| [raw(f[0]), raw(f[1]), raw(f[2])]).collect();
+        let (inner, stats) = crate::delaunay_modern::tetrahedralize_recover(&pts, start, &insert, &faces);
+        if std::env::var_os("NG_DELAUNAY_STATS").is_some() {
+            eprintln!("recovery: {stats:?}; {} inner tets", inner.len());
+        }
+        for t in inner {
+            let mut el = Element::from_np(4).unwrap_or_else(|_| unreachable!());
+            for k in 0..4 {
+                el[k] = PointIndex::from_usize(t[k] as usize);
+            }
+            let p = |k: usize| *mesh.points()[pidx(el[k])].point();
+            let (v1, v2, v3): (Vec3, Vec3, Vec3) = (p(1) - p(0), p(2) - p(0), p(3) - p(0));
+            if v1.cross(&v2) * v3 > 0.0 {
+                let (a, b) = (el[2], el[3]);
+                el[2] = b;
+                el[3] = a;
+            }
+            mesh.add_volume_element(el);
+        }
+        mesh.find_open_elements(domainnr);
+        mesh.compress();
+    }
+
     /// Delaunay meshing of the front (`Meshing3::Delaunay`): optional block
     /// filling, Delaunay tetrahedralization, swap optimization towards the
     /// front, removal of degenerate, intersecting and outer tets; the tets
@@ -912,6 +972,10 @@ impl Meshing3 {
             self.block_fill_local_h(mesh, mp);
         }
         let np = mesh.points().len();
+        if mp.modern {
+            self.delaunay_modern(mesh, domainnr, oldnp);
+            return;
+        }
 
         let (tempels, startel, pmin, pmax) = delaunay1(mesh, domainnr, self.front(), oldnp);
 
@@ -976,10 +1040,26 @@ impl Meshing3 {
                 .collect::<Vec<_>>()
         };
 
+        let stats = std::env::var_os("NG_DELAUNAY_STATS").is_some();
+        let n0 = tempels.len();
         remove_degenerated(mesh, &mut tempels, np);
+        let n1 = tempels.len();
         let openels = remove_two_tria_tets(mesh, &mut tempels);
+        let n2 = tempels.len();
         remove_intersecting(mesh, &mut tempels, &openels, pmin, pmax);
+        let n3 = tempels.len();
         remove_outer(mesh, &mut tempels, self.front());
+        if stats {
+            eprintln!(
+                "cleanup: degenerated -{}, two-tria -{}, intersecting -{} ({} uncovered), outer -{}; {} tets",
+                n0 - n1,
+                n1 - n2,
+                n2 - n3,
+                openels.len(),
+                n3 - tempels.len(),
+                tempels.len()
+            );
+        }
 
         for t in &tempels {
             let mut el = Element::from_np(4).unwrap_or_else(|_| unreachable!());

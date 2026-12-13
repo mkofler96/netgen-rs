@@ -6,6 +6,7 @@ use netgen_gprim::{dist, Point3, Vec3};
 use netgen_mesh::Mesh;
 
 use crate::pointsearch::PointSearch;
+use netgen_gprim::math::libm;
 
 /// An explicit Runge-Kutta method with step size control by step
 /// doubling (`RKStepper`).
@@ -131,9 +132,9 @@ impl RkStepper {
                     self.adrun = 2;
                 } else if self.adrun == 2 {
                     let valh2 = *val;
-                    *val = valh2 + 1. / (2f64.powf(f64::from(self.order)) - 1.) * (valh2 - self.valh);
+                    *val = valh2 + 1. / (libm::pow(2.0, f64::from(self.order)) - 1.) * (valh2 - self.valh);
                     let err = (*val - self.valh).length();
-                    let mut fac = 0.7 * (self.tolerance / err).powf(1. / (f64::from(self.order) + 1.));
+                    let mut fac = 0.7 * libm::pow(self.tolerance / err, 1. / (f64::from(self.order) + 1.));
                     if fac > 1.3 {
                         fac = 1.3;
                     }

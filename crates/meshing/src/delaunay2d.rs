@@ -3,7 +3,7 @@
 //! by Bowyer-Watson insertion, boundary edges are recovered by swaps and the
 //! triangles inside the front are kept.
 
-use std::collections::HashMap;
+use netgen_gprim::fxhash::FxHashMap as HashMap;
 
 use netgen_gprim::{dist, dist2, BBox, DelaunayTree2, Point2, Point3, Vec2};
 use netgen_mesh::{
@@ -146,7 +146,7 @@ impl DelaunayMesh {
             bbox.add(&q);
         }
         let mut dm = Self {
-            edge_to_trig: HashMap::new(),
+            edge_to_trig: HashMap::default(),
             trigs: Vec::new(),
             tree: DelaunayTree2::new(*bbox.pmin(), *bbox.pmax()),
             intersecting: Vec::new(),
@@ -625,7 +625,7 @@ impl Meshing2<'_> {
         let point_to_trigs = point_to_surface_elements(&tempmesh, FaceRegionIndex::INVALID);
         let nse = tempmesh.surface_elements().len();
         let mut trig_pos = vec![Position::Unknown; nse];
-        let mut edge_pos: HashMap<(PointIndex, PointIndex), Position> = HashMap::new();
+        let mut edge_pos: HashMap<(PointIndex, PointIndex), Position> = HashMap::default();
         for si in 0..tempmesh.segments().len() {
             let seg = tempmesh.segments()[si];
             edge_pos.insert(sorted(seg[0], seg[1]), Position::Boundary);

@@ -7,7 +7,7 @@
 //! Edges and faces are numbered from 0 here (upstream's `EdgeIndex::Nr0`);
 //! the functions with upstream's old 1-based conventions say so.
 
-use std::collections::{HashMap, HashSet};
+use netgen_gprim::fxhash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::element::Element2d;
 use crate::index::PointIndex;
@@ -408,7 +408,7 @@ impl MeshTopology {
         let parents = |v: PointIndex| -> Option<[PointIndex; 2]> { v.idx().and_then(|i| ml.get(i)).copied() };
         let v2e: HashSet<[PointIndex; 2]> = self.edge2vert.iter().map(|e| sorted2(e[0], e[1])).collect();
         // upstream's hash table: a lookup of a missing key creates it
-        let mut v2f: HashMap<[PointIndex; 3], Option<usize>> = HashMap::new();
+        let mut v2f: HashMap<[PointIndex; 3], Option<usize>> = HashMap::default();
         for (i, f) in self.face2vert.iter().enumerate() {
             v2f.insert(sorted3([f[0], f[1], f[2]]), Some(i));
         }

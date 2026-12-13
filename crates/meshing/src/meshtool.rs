@@ -6,6 +6,7 @@ use netgen_gprim::{dist2, Point3, Vec3};
 use netgen_mesh::{Element, ElementType, MeshPoint};
 
 use crate::params::MeshingParameters;
+use netgen_gprim::math::libm;
 
 /// Badness of a tet (`CalcTetBadness`): 1 for the regular tet, growing as it
 /// degenerates, `1e24` for inverted ones; with `h > 0` plus a size term.
@@ -41,7 +42,7 @@ pub fn calc_tet_badness(p1: &Point3, p2: &Point3, p3: &Point3, p4: &Point3, h: f
     if teterrpow == 2.0 {
         return err * err;
     }
-    err.powf(teterrpow)
+    libm::pow(err, teterrpow)
 }
 
 fn pt(points: &[MeshPoint], el: &Element, i: usize) -> Point3 {

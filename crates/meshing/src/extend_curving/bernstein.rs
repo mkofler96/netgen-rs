@@ -7,6 +7,7 @@ use netgen_gprim::math::cos;
 use netgen_gprim::Mat3;
 
 use crate::linalg::{calc_inverse, DenseMatrix};
+use netgen_gprim::math::libm;
 
 /// Largest degree of the lazily built tables (`MAXDEG`).
 pub(crate) const MAXDEG: usize = 40;
@@ -303,7 +304,7 @@ pub(crate) fn bernstein_min_bounds(d: usize, c: &[f64], depth: i32, t: f64) -> (
         lo = smin(lo, c[i]);
         cen += c[i] * td.multinom[i];
     }
-    cen /= 4f64.powf(d as f64);
+    cen /= libm::pow(4.0, d as f64);
     let mut up = cen;
     for k in 0..4 {
         up = smin(up, c[td.vertex[k]]);
@@ -534,7 +535,7 @@ impl Add9 {
         r
     }
     fn exp(&self) -> Self {
-        let mut r = Self::cst(self.v.exp());
+        let mut r = Self::cst(libm::exp(self.v));
         for k in 0..9 {
             r.d[k] = self.d[k] * r.v;
         }
@@ -546,7 +547,7 @@ impl Add9 {
         r
     }
     fn ln(&self) -> Self {
-        let mut r = Self::cst(self.v.ln());
+        let mut r = Self::cst(libm::ln(self.v));
         let xinv = 1.0 / self.v;
         for k in 0..9 {
             r.d[k] = self.d[k] * xinv;
@@ -584,7 +585,7 @@ impl Distortion {
         if h <= 0.0 {
             return 1e300;
         }
-        n / (3.0 * h.powf(2.0 / 3.0))
+        n / (3.0 * libm::pow(h, 2.0 / 3.0))
     }
 
     fn value_ad(&self, f: &[Add9; 9]) -> Add9 {

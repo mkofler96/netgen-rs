@@ -11,8 +11,10 @@ use netgen_gprim::point::{center3, determinant};
 use netgen_gprim::{Point3, Vec3};
 use netgen_mesh::{MeshPoint, PointGeomInfo, PointIndex, PointType, SurfaceElementIndex};
 
-use crate::geometry::SurfaceGeometry;
-use crate::improve2::{calc_triangle_badness, calc_triangle_badness_grad, point_to_surface_elements, MeshOptimize2d};
+use crate::improve2::{
+    calc_triangle_badness, calc_triangle_badness_grad, clear_point_rows, fill_point_rows, point_to_surface_elements,
+    MeshOptimize2d,
+};
 use crate::opti::{bfgs, MinFunction, OptiParameters};
 use crate::params::MeshingParameters;
 use crate::smoothing3::compute_coloring;
@@ -40,7 +42,6 @@ struct LocalData {
 /// (`Opti2SurfaceMinFunction`).
 struct SurfaceMinFunction<'a> {
     ld: &'a LocalData,
-    geo: &'a dyn SurfaceGeometry,
 }
 
 impl SurfaceMinFunction<'_> {
@@ -60,7 +61,9 @@ impl MinFunction for SurfaceMinFunction<'_> {
     fn func(&self, x: &[f64]) -> f64 {
         let ld = self.ld;
         let mut badness = 0.0;
-        let n = self.geo.normal(ld.surfi, ld.sp1.point(), Some(&ld.gi1));
+        // upstream asks the geometry again each time, with the arguments
+        // `normal` was computed from
+        let n = ld.normal;
         let pp1 = self.point(x);
         for j in 0..ld.locelements.len() {
             let e1: Vec3 = ld.loc_pnts2[j] - pp1;
@@ -221,14 +224,30 @@ fn sidx(si: SurfaceElementIndex) -> usize {
 pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParameters) {
     let faceindex = opt.faceindex;
     let geo = opt.geo;
-    let elementsonpoint = point_to_surface_elements(opt.mesh, faceindex);
+    // on one face: the optimizer's reused tables, set and cleared at the
+    // face's points and elements only
+    let mut sc = std::mem::take(&mut opt.scratch);
+    let mut face_points = Vec::new();
+    let all_rows;
+    let elementsonpoint: &Vec<Vec<SurfaceElementIndex>> = if faceindex.is_valid() {
+        face_points = fill_point_rows(opt.mesh, faceindex, &mut sc.rows);
+        &sc.rows
+    } else {
+        all_rows = point_to_surface_elements(opt.mesh, faceindex);
+        &all_rows
+    };
     let nse = opt.mesh.surface_elements().len();
+    let np_all = opt.mesh.points().len();
+    sc.cache.reserve(np_all);
 
     let mixed;
     let color_table: Vec<Vec<PointIndex>> = if faceindex.is_valid() {
         let seia = opt.mesh.surface_elements_of_face(faceindex);
         mixed = seia.iter().any(|&s| opt.mesh.surface_elements()[sidx(s)].np() != 3);
-        let mut compress = vec![0i32; opt.mesh.points().len()];
+        let compress = &mut sc.mark;
+        if compress.len() < opt.mesh.points().len() {
+            compress.resize(opt.mesh.points().len(), 0);
+        }
         let mut icompress: Vec<PointIndex> = Vec::new();
         for &s in &seia {
             for &pi in opt.mesh.surface_elements()[sidx(s)].pnums() {
@@ -243,8 +262,21 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
                 }
             }
         }
-        let (colors, ncolors) = compute_coloring(icompress.len(), nse, |i| {
-            elementsonpoint[pidx(icompress[i])].iter().map(|&s| sidx(s)).collect()
+        for &pi in &icompress {
+            compress[pidx(pi)] = 0;
+        }
+        // the face's elements numbered 0.. for the coloring: the same
+        // conflicts, so the same colors, with a mask of the face's size
+        let elocal = &mut sc.elocal;
+        if elocal.len() < nse {
+            elocal.resize(nse, 0);
+        }
+        for (k, &s) in seia.iter().enumerate() {
+            elocal[sidx(s)] = k;
+        }
+        let elocal = &*elocal;
+        let (colors, ncolors) = compute_coloring(icompress.len(), seia.len(), |i| {
+            elementsonpoint[pidx(icompress[i])].iter().map(|&s| elocal[sidx(s)]).collect()
         });
         let mut table = vec![Vec::new(); ncolors];
         for (i, &c) in colors.iter().enumerate() {
@@ -317,10 +349,10 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
                 if ld.uselocalh {
                     let pmid = center3(&pt(bel[0]), &pt(bel[1]), &pt(bel[2]));
                     let layer = mesh.points()[pidx(pi)].layer().max(0) as usize;
-                    ld.lochs.push(mesh.get_h(pmid, layer));
+                    ld.lochs.push(sc.cache.h_in(mesh, sei, pmid, layer));
                 }
             }
-            ld.normal = geo.normal(ld.surfi, ld.sp1.point(), Some(&ld.gi1));
+            ld.normal = sc.cache.normal(geo, ld.surfi, pi, ld.sp1.point(), &ld.gi1);
             ld.t1 = ld.normal.normal();
             ld.t2 = ld.normal.cross(&ld.t1);
 
@@ -351,7 +383,7 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
                 let f = SurfaceMinFunctionJacobian { mesh: &*mesh, ld: &ld };
                 bfgs(&mut x, &f, &par, 1e-6);
             } else {
-                let f = SurfaceMinFunction { ld: &ld, geo };
+                let f = SurfaceMinFunction { ld: &ld };
                 bfgs(&mut x, &f, &par, 1e-6);
             }
 
@@ -398,8 +430,9 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
                     let el = &mesh.surface_elements()[sidx(sei)];
                     for k in 0..el.np() {
                         if el[k] != pi {
+                            let q = el[k];
                             let mut n =
-                                geo.normal(ld.surfi, mesh.points()[pidx(el[k])].point(), Some(&el.geominfo()[k]));
+                                sc.cache.normal(geo, ld.surfi, q, mesh.points()[pidx(q)].point(), &el.geominfo()[k]);
                             n.normalize();
                             nbnormals.push(n);
                         }
@@ -425,12 +458,15 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
                     moved.set_singularity(mpt.singularity());
                     *mpt = moved;
                 }
+                // upstream computes this normal twice
+                let mut nq = None;
                 if moveisok && !mixed {
-                    let n = geo.normal(ld.surfi, &q, Some(&ngi));
+                    let n = sc.cache.normal(geo, ld.surfi, pi, &q, &ngi);
+                    nq = Some(n);
                     moveisok = patch_badness(&ld, &q, &n) < origbad;
                 }
                 if moveisok && !nbnormals.is_empty() {
-                    let nnew = geo.normal(ld.surfi, &q, Some(&ngi)).normalized();
+                    let nnew = nq.unwrap_or_else(|| sc.cache.normal(geo, ld.surfi, pi, &q, &ngi)).normalized();
                     for nq in &nbnormals {
                         let lim = if opt.maxbend_cos < nold * *nq { opt.maxbend_cos } else { nold * *nq };
                         if nnew * *nq < lim {
@@ -450,4 +486,6 @@ pub(crate) fn improve_mesh_2d(opt: &mut MeshOptimize2d<'_>, mp: &MeshingParamete
             }
         }
     }
+    clear_point_rows(&mut sc.rows, &face_points);
+    opt.scratch = sc;
 }

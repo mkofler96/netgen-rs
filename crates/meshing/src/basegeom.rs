@@ -226,6 +226,13 @@ pub trait GeometryFace {
     /// their end points (`GetBoundary`); the face lies on the left with
     /// respect to its normal.
     fn boundary(&self, mesh: &Mesh) -> Vec<Segment>;
+    /// [`GeometryFace::boundary`], with the mesh's segments on edge number
+    /// `e` (in mesh order) from `segments_of_edge(e)` instead of a scan of
+    /// all segments.
+    fn boundary_with(&self, mesh: &Mesh, segments_of_edge: &dyn Fn(i32) -> Vec<Segment>) -> Vec<Segment> {
+        let _ = segments_of_edge;
+        self.boundary(mesh)
+    }
     /// Projects `p` onto the face (`Project`).
     fn project(&self, p: &mut Point3) -> PointGeomInfo;
     /// Projects `p` starting from the parameters in `gi` (`ProjectPointGI`).
@@ -253,6 +260,14 @@ pub trait GeometryFace {
     /// (OCC-style face meshing); `None` for the generic tangent-plane
     /// meshing only.
     fn parametric(&self) -> Option<&dyn ParametricSurface> {
+        None
+    }
+
+    /// The face's surface area, for capping its meshing at twice that
+    /// (`BRepGProp::SurfaceProperties` before `Meshing2::SetMaxArea`):
+    /// a face whose front cannot close then gives up instead of meshing on.
+    /// `None` (no cap) by default.
+    fn area(&self) -> Option<f64> {
         None
     }
 
@@ -564,6 +579,55 @@ impl Line {
     }
 }
 
+/// The mesh's segments by edge number and by point, for the faces of one
+/// surface meshing run: each face scanning all segments costs quadratic
+/// time. Rebuilt when the segments may have changed their numbers or
+/// points (a different count, or [`SegmentTables::invalidate`] after
+/// `compress`).
+#[derive(Default)]
+pub struct SegmentTables {
+    built: bool,
+    nseg: usize,
+    by_edge: HashMap<i32, Vec<usize>>,
+    by_point: Vec<Vec<usize>>,
+}
+
+impl SegmentTables {
+    /// Builds the tables again if they may be stale.
+    pub fn refresh(&mut self, mesh: &Mesh) {
+        if self.built && self.nseg == mesh.segments().len() {
+            return;
+        }
+        self.by_edge.clear();
+        self.by_point.clear();
+        self.by_point.resize(mesh.points().len(), Vec::new());
+        for (i, s) in mesh.segments().iter().enumerate() {
+            if let Some(ed) = mesh.edge_descriptor(s.index()) {
+                self.by_edge.entry(ed.edgenr()).or_default().push(i);
+            }
+            for j in 0..2 {
+                if let Some(row) = s[j].idx().and_then(|p| self.by_point.get_mut(p)) {
+                    row.push(i);
+                }
+            }
+        }
+        self.nseg = mesh.segments().len();
+        self.built = true;
+    }
+    /// Marks the tables stale (after the points were renumbered).
+    pub fn invalidate(&mut self) {
+        self.built = false;
+    }
+    /// The segments on edge number `e`, in mesh order.
+    fn of_edge(&self, mesh: &Mesh, e: i32) -> Vec<Segment> {
+        self.by_edge.get(&e).map_or_else(Vec::new, |row| row.iter().map(|&i| mesh.segments()[i]).collect())
+    }
+    /// The numbers of the segments at point `p`.
+    fn at_point(&self, p: usize) -> &[usize] {
+        self.by_point.get(p).map_or(&[], Vec::as_slice)
+    }
+}
+
 impl NetgenGeometry {
     /// Face `surfind` (1-based), if it exists.
     fn face(&self, surfind: i32) -> Option<&dyn GeometryFace> {
@@ -862,14 +926,22 @@ impl NetgenGeometry {
 
     /// Meshes face `k` (0-based) from its boundary (`MeshFace`); returns
     /// whether that failed.
-    pub fn mesh_face(&self, mesh: &mut Mesh, mp: &MeshingParameters, k: usize, glob2loc: &mut [i32]) -> bool {
+    pub fn mesh_face(
+        &self,
+        mesh: &mut Mesh,
+        mp: &MeshingParameters,
+        k: usize,
+        glob2loc: &mut [i32],
+        segtab: &mut SegmentTables,
+    ) -> bool {
         let face = self.faces[k].as_ref();
         let mut bb = face.bounding_box();
         bb.increase(bb.diam() / 10.0);
         let mut meshing = Meshing2::new(self, mp, &Box3d::from_points(bb.pmin(), bb.pmax()));
         glob2loc.fill(0);
         let mut cntp = 0;
-        let segments = face.boundary(mesh);
+        segtab.refresh(mesh);
+        let segments = face.boundary_with(mesh, &|e| segtab.of_edge(mesh, e));
         for seg in &segments {
             for j in 0..2 {
                 let pi = seg[j];
@@ -923,6 +995,7 @@ impl NetgenGeometry {
         glob2loc: &mut [i32],
         projecttype: ProjectType,
         delete_on_failure: bool,
+        segtab: &mut SegmentTables,
     ) -> bool {
         let face = self.faces[k].as_ref();
         let surf = face.parametric().expect("OCC face meshing needs a parametric face");
@@ -930,7 +1003,8 @@ impl NetgenGeometry {
         let bb = &self.bounding_box;
         let chart = SurfaceChart::new(surf, projecttype);
         let mut meshing = Meshing2::with_chart(Box::new(chart), mp, &Box3d::from_points(bb.pmin(), bb.pmax()));
-        let segments = face.boundary(mesh);
+        segtab.refresh(mesh);
+        let segments = face.boundary_with(mesh, &|e| segtab.of_edge(mesh, e));
         let k1 = k as i32 + 1;
         let segment_gi =
             |seg: &Segment, j: usize| PointGeomInfo { trignum: k1, u: seg.geominfo(j).u, v: seg.geominfo(j).v };
@@ -979,7 +1053,23 @@ impl NetgenGeometry {
                     let p2 = netgen_gprim::Point2::new(seg.geominfo(1).u, seg.geominfo(1).v);
                     tol = min2(tol, netgen_gprim::dist(&p1, &p2));
                 }
+                if debug_faces() {
+                    eprintln!(
+                        "face {}: {} segments, uv box {:?}..{:?}, min uv segment {:e}, surface uv {:?}",
+                        k + 1,
+                        segments.len(),
+                        uv_box.pmin(),
+                        uv_box.pmax(),
+                        tol,
+                        surf.uv_bounds()
+                    );
+                }
                 uv_tree.set_tolerance(0.9 * tol);
+                // front points that start a different number of lines than
+                // end there: the loop is open in the parameters (a pole or
+                // apex without a degenerate edge, as upstream skips them), the
+                // front could never close: plane space instead
+                let mut degree: std::collections::HashMap<i32, i32> = std::collections::HashMap::new();
                 for seg in &segments {
                     let gi = [segment_gi(seg, 0), segment_gi(seg, 1)];
                     let mut locpnum = [crate::index::Front2PointIndex::INVALID; 2];
@@ -1001,6 +1091,14 @@ impl NetgenGeometry {
                         }
                     }
                     meshing.add_boundary_element_front(locpnum[0], locpnum[1], &gi[0], &gi[1]);
+                    *degree.entry(locpnum[0].nr1()).or_default() += 1;
+                    *degree.entry(locpnum[1].nr1()).or_default() -= 1;
+                }
+                if degree.values().any(|&d| d != 0) {
+                    if debug_faces() {
+                        eprintln!("face {}: boundary open in parameter space", k + 1);
+                    }
+                    return true;
                 }
                 for v in self.face_vertices(k) {
                     if glob2loc[v] == 0 {
@@ -1022,10 +1120,16 @@ impl NetgenGeometry {
         let maxh = min2(mp.maxh, props.maxh);
         let noldsurfel = mesh.surface_elements().len();
         let layer = props.layer.max(0) as usize;
+        if let Some(area) = face.area() {
+            meshing.set_max_area(2.0 * area);
+        }
+        meshing.limit_front_growth(true);
         let mp_without_overlap = MeshingParameters { checkoverlap: false, ..mp.clone() };
         let res = meshing.generate_mesh(mesh, &mp_without_overlap, maxh, k1, layer);
         let mut meshing_failed = res != Meshing2Result::Ok;
-
+        if debug_faces() {
+            eprintln!("face {}: {projecttype:?} meshing {res:?}", k + 1);
+        }
         if !meshing_failed && projecttype == ProjectType::ParameterSpace {
             let (mut npos, mut nneg) = (0, 0);
             for sei in noldsurfel..mesh.surface_elements().len() {
@@ -1036,7 +1140,22 @@ impl NetgenGeometry {
                 let p = |i: usize| *mesh.points()[el[i].idx().expect("invalid point")].point();
                 let (p0, p1, p2) = (p(0), p(1), p(2));
                 let n = (p1 - p0).cross(&(p2 - p0));
-                let ns = face.normal(&netgen_gprim::point::center3(&p0, &p1, &p2), Some(&el.geominfo()[0]));
+                // slivers (a few degrees thin, as at an apex) have no reliable
+                // orientation: degenerate, not flipped
+                let lmax2 = (p1 - p0).length2().max((p2 - p0).length2()).max((p2 - p1).length2());
+                if n.length() < 0.05 * lmax2 {
+                    continue;
+                }
+                // the normal at the first corner where the surface is regular
+                // (not at a pole or apex, where it is undefined)
+                let regular = |gi: &PointGeomInfo| {
+                    let (_, du, dv) = surf.d1(gi.u, gi.v);
+                    let (a, b) = (du.length(), dv.length());
+                    a.min(b) >= 1e-6 * a.max(b)
+                };
+                let gis = el.geominfo();
+                let gi = (0..3).map(|i| &gis[i]).find(|gi| regular(gi)).unwrap_or(&gis[0]);
+                let ns = face.normal(&netgen_gprim::point::center3(&p0, &p1, &p2), Some(gi));
                 let c = n * ns / (n.length() * ns.length() + 1e-300);
                 if c > 0.5 {
                     npos += 1;
@@ -1048,6 +1167,13 @@ impl NetgenGeometry {
             if npos > 0 && nneg > 0 {
                 meshing_failed = true;
             }
+            if debug_faces() {
+                eprintln!(
+                    "face {}: parameter space {} triangles, {npos} along the normal, {nneg} against",
+                    k + 1,
+                    mesh.surface_elements().len() - noldsurfel
+                );
+            }
         }
 
         if meshing_failed && delete_on_failure {
@@ -1057,23 +1183,253 @@ impl NetgenGeometry {
                     .delete();
             }
             mesh.compress();
+            segtab.invalidate();
         }
         for sei in oldnf..mesh.surface_elements().len() {
             let el = mesh.surface_element_mut(SurfaceElementIndex::from_usize(sei)).unwrap_or_else(|| unreachable!());
             el.set_index(FaceRegionIndex::from_nr1(k1));
         }
         if !meshing_failed {
-            self.split_bent_edges(mesh, mp, noldsurfel);
+            self.split_bent_edges(mesh, mp, noldsurfel, segtab);
         }
-        mesh.find_illegal_trigs();
+        // upstream's FindIllegalTrigs here, after every face, rebuilds a
+        // table only surface optimization reads: mesh_surface builds it
+        // once after the last face
         meshing_failed
+    }
+
+    /// Meshes face `k` by frontal Delaunay in its parameters
+    /// ([`crate::frontal2d`], modern mode); `false`, with nothing added, if
+    /// the face has no parameters, its boundary is no set of closed loops
+    /// in them, or the triangles fold over in space (then the advancing
+    /// front meshes it).
+    fn mesh_face_frontal(&self, mesh: &mut Mesh, mp: &MeshingParameters, k: usize, segtab: &mut SegmentTables) -> bool {
+        use crate::frontal2d::{mesh_frontal, FrontalInput, Metric};
+        let face = self.faces[k].as_ref();
+        let Some(surf) = face.parametric() else {
+            return false;
+        };
+        segtab.refresh(mesh);
+        let segments = face.boundary_with(mesh, &|e| segtab.of_edge(mesh, e));
+        if segments.is_empty() {
+            return false;
+        }
+        let k1 = k as i32 + 1;
+        // the boundary points: a mesh point at one place in the parameters
+        // (a point on a seam is at two)
+        let uv_of = |seg: &Segment, j: usize| [seg.geominfo(j).u, seg.geominfo(j).v];
+        let mut tol = f64::INFINITY;
+        for seg in &segments {
+            let (a, b) = (uv_of(seg, 0), uv_of(seg, 1));
+            tol = tol.min(((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt());
+        }
+        tol *= 0.5;
+        let mut uv: Vec<[f64; 2]> = Vec::new();
+        let mut global: Vec<PointIndex> = Vec::new();
+        let mut by_global: HashMap<PointIndex, Vec<u32>> = HashMap::new();
+        let mut segs: Vec<[u32; 2]> = Vec::with_capacity(segments.len());
+        for seg in &segments {
+            let mut ends = [0u32; 2];
+            for j in 0..2 {
+                let p = uv_of(seg, j);
+                let row = by_global.entry(seg[j]).or_default();
+                let found = row.iter().copied().find(|&l| {
+                    let q = uv[l as usize];
+                    ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt() < tol
+                });
+                ends[j] = found.unwrap_or_else(|| {
+                    uv.push(p);
+                    global.push(seg[j]);
+                    let l = (uv.len() - 1) as u32;
+                    row.push(l);
+                    l
+                });
+            }
+            if ends[0] == ends[1] {
+                return false;
+            }
+            segs.push(ends);
+        }
+        let props = face.properties();
+        let maxh = min2(mp.maxh, props.maxh);
+        let layer = props.layer.max(0) as usize;
+        let Some(on_pole) = close_at_poles(surf, mesh, &mut uv, &mut global, &mut segs, maxh, layer) else {
+            if debug_faces() {
+                eprintln!("face {k1}: frontal Delaunay: boundary not closed in the parameters");
+            }
+            return false;
+        };
+        let nb = uv.len();
+        let result = {
+            let mesh_ref: &Mesh = mesh;
+            let metric = |q: [f64; 2]| {
+                let (p, du, dv) = surf.d1(q[0], q[1]);
+                let h = min2(maxh, mesh_ref.get_h(p, layer));
+                Metric::of_surface([du[0], du[1], du[2]], [dv[0], dv[1], dv[2]], h)
+            };
+            mesh_frontal(&FrontalInput { uv, segments: segs, metric: &metric })
+        };
+        let fm = match result {
+            Ok(fm) => fm,
+            Err(e) => {
+                if debug_faces() {
+                    eprintln!("face {k1}: frontal Delaunay: {}", e.0);
+                }
+                return false;
+            }
+        };
+        // the triangles on the pole lines collapse in space
+        let mut fm = fm;
+        fm.triangles.retain(|t| t.iter().filter(|&&i| on_pole.get(i as usize) == Some(&true)).count() < 2);
+        let pts: Vec<Point3> = fm
+            .uv
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                if i < nb {
+                    *mesh.points()[global[i].idx().expect("invalid point")].point()
+                } else {
+                    surf.value(q[0], q[1])
+                }
+            })
+            .collect();
+        // the triangles must not fold over in space
+        let (mut npos, mut nneg) = (0, 0);
+        for t in &fm.triangles {
+            let [p0, p1, p2] = t.map(|i| pts[i as usize]);
+            let n = (p1 - p0).cross(&(p2 - p0));
+            let lmax2 = (p1 - p0).length2().max((p2 - p0).length2()).max((p2 - p1).length2());
+            if n.length() < 0.05 * lmax2 {
+                continue;
+            }
+            let c = netgen_gprim::point::center3(&p0, &p1, &p2);
+            let q = t.map(|i| fm.uv[i as usize]);
+            let gi = PointGeomInfo {
+                trignum: k1,
+                u: (q[0][0] + q[1][0] + q[2][0]) / 3.0,
+                v: (q[0][1] + q[1][1] + q[2][1]) / 3.0,
+            };
+            let ns = face.normal(&c, Some(&gi));
+            let cos = n * ns / (n.length() * ns.length() + 1e-300);
+            if cos > 0.5 {
+                npos += 1;
+            }
+            if cos < -0.5 {
+                nneg += 1;
+            }
+        }
+        if npos > 0 && nneg > 0 {
+            if debug_faces() {
+                eprintln!("face {k1}: frontal Delaunay folds over ({npos} along the normal, {nneg} against)");
+            }
+            return false;
+        }
+        // nor turn by more than a right angle from one to the next: on a
+        // narrow face whose normal turns half round, triangles that each
+        // follow the normal can still fold onto each other
+        {
+            let normal = |t: &[u32; 3]| {
+                let [p0, p1, p2] = t.map(|i| pts[i as usize]);
+                let n = (p1 - p0).cross(&(p2 - p0));
+                let lmax2 = (p1 - p0).length2().max((p2 - p0).length2()).max((p2 - p1).length2());
+                (n.length() >= 0.05 * lmax2).then(|| n * (1.0 / n.length()))
+            };
+            let mut by_edge: HashMap<[u32; 2], usize> = HashMap::new();
+            for (ti, t) in fm.triangles.iter().enumerate() {
+                for j in 0..3 {
+                    let (a, b) = (t[j], t[(j + 1) % 3]);
+                    let key = if a < b { [a, b] } else { [b, a] };
+                    if let Some(other) = by_edge.insert(key, ti) {
+                        if let (Some(n1), Some(n2)) = (normal(t), normal(&fm.triangles[other])) {
+                            if n1 * n2 < 0.0 {
+                                if debug_faces() {
+                                    eprintln!("face {k1}: frontal Delaunay folds at an edge");
+                                }
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // a point at two places in the parameters (a seam or pole) must not
+        // be twice in a triangle
+        if fm.triangles.iter().any(|t| {
+            let g = t.map(|i| if (i as usize) < nb { global[i as usize] } else { PointIndex::INVALID });
+            (g[0] == g[1] && g[0].is_valid()) || (g[1] == g[2] && g[1].is_valid()) || (g[0] == g[2] && g[0].is_valid())
+        }) {
+            if debug_faces() {
+                eprintln!("face {k1}: frontal Delaunay joins a point with itself");
+            }
+            return false;
+        }
+        if debug_faces() {
+            let mut amin = 180.0f64;
+            let mut bad_inner = 0;
+            for t in &fm.triangles {
+                let p = t.map(|i| pts[i as usize]);
+                let mut tmin = 180.0f64;
+                for i in 0..3 {
+                    let (u, v) = (p[(i + 1) % 3] - p[i], p[(i + 2) % 3] - p[i]);
+                    tmin = tmin.min(((u * v) / (u.length() * v.length())).clamp(-1.0, 1.0).acos().to_degrees());
+                }
+                amin = amin.min(tmin);
+                if tmin < 10.0 && t.iter().any(|&i| i as usize >= nb) {
+                    bad_inner += 1;
+                }
+            }
+            eprintln!("face {k1}: frontal Delaunay, smallest angle {amin:.2}, {bad_inner} bad with new points, {} boundary points", nb);
+        }
+        let noldsurfel = mesh.surface_elements().len();
+        let mut index: Vec<PointIndex> = global;
+        for p in &pts[nb..] {
+            index.push(mesh.add_point_with(*p, layer as i32, PointType::Inner));
+        }
+        for t in &fm.triangles {
+            let mut el = Element2d::trig(t.map(|i| index[i as usize]));
+            el.set_index(FaceRegionIndex::from_nr1(k1));
+            for j in 0..3 {
+                let q = fm.uv[t[j] as usize];
+                el.geominfo_mut()[j] = PointGeomInfo { trignum: k1, u: q[0], v: q[1] };
+            }
+            mesh.add_surface_element(el);
+        }
+        if debug_faces() {
+            eprintln!("face {k1}: frontal Delaunay, {} triangles", fm.triangles.len());
+        }
+        // a face finer than the mesh: the size field learns it, or the
+        // surface optimization coarsens the face back to the field's size
+        if props.maxh < mp.maxh {
+            for p in &pts {
+                mesh.restrict_local_h(*p, props.maxh, layer);
+            }
+        }
+        let mut poles: Vec<PointIndex> = (0..nb).filter(|&i| on_pole[i]).map(|i| index[i]).collect();
+        poles.sort_unstable();
+        poles.dedup();
+        self.split_bent_edges_except(mesh, mp, noldsurfel, segtab, &poles);
+        true
     }
 
     /// Splits the surface edges (of elements from `first` on) whose
     /// normals turn by more than the bent edge angle at their midpoint on
     /// the surface, unless the new triangles would overlap the mesh
     /// (`SplitBentEdges`).
-    pub fn split_bent_edges(&self, mesh: &mut Mesh, mp: &MeshingParameters, first: usize) {
+    pub fn split_bent_edges(&self, mesh: &mut Mesh, mp: &MeshingParameters, first: usize, segtab: &mut SegmentTables) {
+        self.split_bent_edges_except(mesh, mp, first, segtab, &[]);
+    }
+
+    /// [`Self::split_bent_edges`], leaving the edges at the points `poles`
+    /// alone: at a pole the normal jumps, so an edge there stays bent
+    /// however often it is split.
+    fn split_bent_edges_except(
+        &self,
+        mesh: &mut Mesh,
+        mp: &MeshingParameters,
+        first: usize,
+        segtab: &mut SegmentTables,
+        poles: &[PointIndex],
+    ) {
         use std::collections::{BTreeMap, BTreeSet};
         let maxturn = self.bent_edge_angle(mp);
         if maxturn <= 0.0 || self.faces.is_empty() {
@@ -1101,9 +1457,31 @@ impl NetgenGeometry {
             layer: i32,
         }
         let mut straight: BTreeSet<Key> = BTreeSet::new();
+        // the segments between points of these elements: the only ones an
+        // element edge can be (all segments, per face, cost quadratic time)
+        let mut on_face = vec![false; mesh.points().len()];
+        let mut face_points = Vec::new();
+        for el in &mesh.surface_elements()[first.min(mesh.surface_elements().len())..] {
+            for &pi in el.pnums() {
+                if let Some(i) = pi.idx() {
+                    if !on_face[i] {
+                        on_face[i] = true;
+                        face_points.push(i);
+                    }
+                }
+            }
+        }
+        let on = |pi: PointIndex| pi.idx().is_some_and(|i| on_face.get(i).copied().unwrap_or(false));
+        // a set: the segments at the face's points are all candidates
         let mut segedges: BTreeSet<(PointIndex, PointIndex)> = BTreeSet::new();
-        for seg in mesh.segments() {
-            segedges.insert(if seg[0] < seg[1] { (seg[0], seg[1]) } else { (seg[1], seg[0]) });
+        segtab.refresh(mesh);
+        for &i in &face_points {
+            for &si in segtab.at_point(i) {
+                let seg = &mesh.segments()[si];
+                if on(seg[0]) && on(seg[1]) {
+                    segedges.insert(if seg[0] < seg[1] { (seg[0], seg[1]) } else { (seg[1], seg[0]) });
+                }
+            }
         }
         let pt = |m: &Mesh, pi: PointIndex| *m.points()[pi.idx().expect("invalid point")].point();
         let mut nsplit = 0;
@@ -1131,7 +1509,7 @@ impl NetgenGeometry {
                     if opposite.get(&e).map_or(0, Vec::len) != 2 || marked.contains_key(&e) || straight.contains(&e) {
                         continue;
                     }
-                    if segedges.contains(&(e.1, e.2)) {
+                    if segedges.contains(&(e.1, e.2)) || poles.contains(&e.1) || poles.contains(&e.2) {
                         continue;
                     }
                     let (mut g1, mut g2) = (el.geominfo()[i], el.geominfo()[j]);
@@ -1323,9 +1701,15 @@ impl NetgenGeometry {
 
         let mut n_failed_faces = 0;
         let mut glob2loc = vec![0i32; mesh.points().len()];
+        let mut segtab = SegmentTables::default();
         for k in 0..self.faces.len() {
             if self.identifications.faces.primary(k) != k {
                 continue;
+            }
+            if let Some(only) = debug_only_faces() {
+                if !only.contains(&(k + 1)) {
+                    continue;
+                }
             }
             if self.is_connecting_close_surfaces(k) {
                 self.mesh_connecting_face(mesh, k);
@@ -1334,22 +1718,48 @@ impl NetgenGeometry {
             if glob2loc.len() < mesh.points().len() {
                 glob2loc.resize(mesh.points().len(), 0);
             }
+            let debug_t0 = debug_faces().then(std::time::Instant::now);
+            let debug_n0 = mesh.surface_elements().len();
+            let mut debug_fallback = false;
             let failed = match (self.face_meshing, self.faces[k].parametric()) {
+                (FaceMeshing::Occ, Some(_))
+                    if mp.modern
+                        && std::env::var_os("NG_NO_FRONTAL").is_none()
+                        && self.mesh_face_frontal(mesh, mp, k, &mut segtab) =>
+                {
+                    false
+                }
                 (FaceMeshing::Occ, Some(_)) => {
-                    let mut failed = self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::ParameterSpace, true);
+                    let mut failed =
+                        self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::ParameterSpace, true, &mut segtab);
                     if failed {
+                        debug_fallback = true;
                         if glob2loc.len() < mesh.points().len() {
                             glob2loc.resize(mesh.points().len(), 0);
                         }
-                        failed = self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::PlaneSpace, false);
+                        failed =
+                            self.mesh_face_occ(mesh, mp, k, &mut glob2loc, ProjectType::PlaneSpace, false, &mut segtab);
                     }
                     failed
                 }
-                _ => self.mesh_face(mesh, mp, k, &mut glob2loc),
+                _ => self.mesh_face(mesh, mp, k, &mut glob2loc, &mut segtab),
             };
+            if let Some(t0) = debug_t0 {
+                eprintln!(
+                    "face {}: {:.3}s, {} triangles{}{}",
+                    k + 1,
+                    t0.elapsed().as_secs_f64(),
+                    mesh.surface_elements().len() - debug_n0,
+                    if debug_fallback { ", plane-space fallback" } else { "" },
+                    if failed { ", FAILED" } else { "" }
+                );
+            }
             if failed {
                 n_failed_faces += 1;
             }
+        }
+        if self.face_meshing == FaceMeshing::Occ && self.faces.iter().any(|f| f.parametric().is_some()) {
+            mesh.find_illegal_trigs();
         }
         if n_failed_faces > 0 {
             return n_failed_faces;
@@ -1935,5 +2345,270 @@ impl crate::geometry::RefinementGeometry for NetgenGeometry {
         if surfnr > 0 && (surfnr as usize) <= self.faces.len() {
             self.faces[surfnr as usize - 1].align_geom_info(gi1, gi2);
         }
+    }
+}
+
+/// Whether `NG_DEBUG_FACES` asks for a line per meshed face.
+fn debug_faces() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("NG_DEBUG_FACES").is_some())
+}
+
+/// The faces (1-based) `NG_ONLY_FACES` restricts surface meshing to, for debugging.
+fn debug_only_faces() -> Option<&'static Vec<usize>> {
+    static ONLY: std::sync::OnceLock<Option<Vec<usize>>> = std::sync::OnceLock::new();
+    ONLY.get_or_init(|| {
+        let v = std::env::var("NG_ONLY_FACES").ok()?;
+        Some(v.split(',').filter_map(|x| x.trim().parse().ok()).collect())
+    })
+    .as_ref()
+}
+
+/// Closes the boundary loops of a face in its parameters at its poles: a
+/// pole is a line in the parameters (`u` or `v` constant) that the surface
+/// maps to one point, where the loop arrives at one end of the line and
+/// leaves from the other. The gap gets segments along the line, all at the
+/// pole's mesh point, as many as fit around the pole at the mesh size `h`
+/// (its triangles there collapse onto the pole and are dropped after
+/// meshing, leaving a fan). Returns which points lie on a pole line, `None`
+/// if a loop is open anywhere else.
+fn close_at_poles(
+    surf: &dyn ParametricSurface,
+    mesh: &Mesh,
+    uv: &mut Vec<[f64; 2]>,
+    global: &mut Vec<PointIndex>,
+    segs: &mut Vec<[u32; 2]>,
+    maxh: f64,
+    layer: usize,
+) -> Option<Vec<bool>> {
+    let n = uv.len();
+    let mut degree = vec![0i32; n];
+    for s in segs.iter() {
+        degree[s[0] as usize] += 1;
+        degree[s[1] as usize] -= 1;
+    }
+    let mut on_pole = vec![false; n];
+    if degree.iter().all(|&d| d == 0) {
+        return Some(on_pole);
+    }
+    if degree.iter().any(|&d| d.abs() > 1) {
+        return None;
+    }
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in uv.iter() {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    let tol = 1e-9 * (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let ins: Vec<usize> = (0..n).filter(|&i| degree[i] < 0).collect();
+    let outs: Vec<usize> = (0..n).filter(|&i| degree[i] > 0).collect();
+    let mut used = vec![false; outs.len()];
+    // pairs of ends at one place: (a, b, the parameters they share)
+    let mut merges: Vec<(usize, usize, [f64; 2])> = Vec::new();
+    for &a in &ins {
+        // the loop arrives at a and leaves from b, the same mesh point
+        let j = (0..outs.len()).find(|&j| !used[j] && global[outs[j]] == global[a])?;
+        used[j] = true;
+        let b = outs[j];
+        let (pa, pb) = (uv[a], uv[b]);
+        // k: the coordinate along the pole line, c the constant one
+        let k = if (pa[1] - pb[1]).abs() <= tol {
+            Some(0)
+        } else if (pa[0] - pb[0]).abs() <= tol {
+            Some(1)
+        } else {
+            None
+        };
+        let pole = k.is_some_and(|k| {
+            let deriv = |q: [f64; 2]| {
+                let (_, du, dv) = surf.d1(q[0], q[1]);
+                if k == 0 {
+                    (du.length(), dv.length())
+                } else {
+                    (dv.length(), du.length())
+                }
+            };
+            let (da, xa) = deriv(pa);
+            let (db, xb) = deriv(pb);
+            !(da.is_nan() || db.is_nan() || da > 1e-6 * xa || db > 1e-6 * xb)
+        });
+        if !pole {
+            // the curves of two edges ending at a vertex leave a gap in the
+            // parameters (a CAD model within its tolerance): small next to
+            // the segments there, the ends become one, where the surface
+            // is nearest the vertex
+            let at = |i: usize| *mesh.points()[global[i].idx().expect("invalid point")].point();
+            let vertex = at(a);
+            let (sa, sb) = (surf.value(pa[0], pa[1]), surf.value(pb[0], pb[1]));
+            let next = |i: usize, incoming: bool| {
+                segs.iter()
+                    .find(|s| s[usize::from(incoming)] as usize == i)
+                    .map(|s| (at(s[usize::from(!incoming)] as usize) - vertex).length())
+            };
+            let (Some(lin), Some(lout)) = (next(a, true), next(b, false)) else {
+                return None;
+            };
+            let gap = (sa - sb).length();
+            if gap >= 0.5 * lin.min(lout) || gap.is_nan() {
+                return None;
+            }
+            let keep = if (sa - vertex).length() <= (sb - vertex).length() { pa } else { pb };
+            merges.push((a, b, keep));
+            continue;
+        }
+        let k = k?;
+        let c = 1 - k;
+        // along the pole line the parameter of a point on the pole is
+        // arbitrary: the end of an edge there takes it from the edge's next
+        // point, so the edge meets the pole the way it approaches it
+        if let Some(s) = segs.iter().find(|s| s[1] as usize == a) {
+            uv[a][k] = uv[s[0] as usize][k];
+        }
+        if let Some(s) = segs.iter().find(|s| s[0] as usize == b) {
+            uv[b][k] = uv[s[1] as usize][k];
+        }
+        let (pa, pb) = (uv[a], uv[b]);
+        let deriv = |q: [f64; 2]| {
+            let (_, du, dv) = surf.d1(q[0], q[1]);
+            if k == 0 {
+                (du.length(), dv.length())
+            } else {
+                (dv.length(), du.length())
+            }
+        };
+        let (_, xa) = deriv(pa);
+        let (_, xb) = deriv(pb);
+        // the circumference around the pole at distance h, into the face
+        let pole = *mesh.points()[global[a].idx().expect("invalid point")].point();
+        let h = min2(maxh, mesh.get_h(pole, layer));
+        let toward = if pa[c] - lo[c] <= hi[c] - pa[c] { 1.0 } else { -1.0 };
+        let delta = toward * (h / (0.5 * (xa + xb))).min(0.5 * (hi[c] - lo[c]));
+        let at = |t: f64| {
+            let mut q = [0.0; 2];
+            q[k] = pa[k] + t * (pb[k] - pa[k]);
+            q[c] = pa[c] + delta;
+            surf.value(q[0], q[1])
+        };
+        const SAMPLES: usize = 32;
+        let ring: f64 =
+            (0..SAMPLES).map(|i| (at((i + 1) as f64 / SAMPLES as f64) - at(i as f64 / SAMPLES as f64)).length()).sum();
+        let pieces = ((ring / h).round() as usize).clamp(1, 64);
+        on_pole[a] = true;
+        on_pole[b] = true;
+        let mut prev = a as u32;
+        for i in 1..pieces {
+            let t = i as f64 / pieces as f64;
+            let mut q = [0.0; 2];
+            q[k] = pa[k] + t * (pb[k] - pa[k]);
+            q[c] = pa[c];
+            uv.push(q);
+            global.push(global[a]);
+            on_pole.push(true);
+            let id = (uv.len() - 1) as u32;
+            segs.push([prev, id]);
+            prev = id;
+        }
+        segs.push([prev, b as u32]);
+    }
+    // b goes, a takes its segments
+    let mut gone: Vec<usize> = Vec::new();
+    for &(a, b, keep) in &merges {
+        uv[a] = keep;
+        for s in segs.iter_mut() {
+            for e in s.iter_mut() {
+                if *e as usize == b {
+                    *e = a as u32;
+                }
+            }
+        }
+        gone.push(b);
+    }
+    gone.sort_unstable();
+    for &b in gone.iter().rev() {
+        uv.remove(b);
+        global.remove(b);
+        on_pole.remove(b);
+        for s in segs.iter_mut() {
+            for e in s.iter_mut() {
+                if *e as usize > b {
+                    *e -= 1;
+                }
+            }
+        }
+    }
+    Some(on_pole)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The plane z = 0 over the unit square.
+    struct Plane;
+
+    impl ParametricSurface for Plane {
+        fn value(&self, u: f64, v: f64) -> Point3 {
+            Point3::new(u, v, 0.0)
+        }
+        fn d1(&self, u: f64, v: f64) -> (Point3, Vec3, Vec3) {
+            (Point3::new(u, v, 0.0), Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0))
+        }
+        fn normal(&self, _: &PointGeomInfo) -> Vec3 {
+            Vec3::new(0.0, 0.0, 1.0)
+        }
+        fn project(&self, p: &mut Point3, gi: &mut PointGeomInfo) {
+            *p = Point3::new(p[0], p[1], 0.0);
+            gi.u = p[0];
+            gi.v = p[1];
+        }
+        fn uv_bounds(&self) -> [f64; 4] {
+            [0.0, 1.0, 0.0, 1.0]
+        }
+    }
+
+    /// A mesh and a face's loop: parameters, mesh points, segments.
+    type Loop = (Mesh, Vec<[f64; 2]>, Vec<PointIndex>, Vec<[u32; 2]>);
+
+    /// The unit square's loop with the curve of the bottom edge ending
+    /// `gap` below the vertex at (1, 0.01), where the right edge starts.
+    fn square_with_gap(gap: f64) -> Loop {
+        let mut mesh = Mesh::new();
+        let uv = vec![
+            [0.0, 0.0],
+            [0.5, 0.0],
+            [1.0, 0.01 - gap],
+            [1.0, 0.01],
+            [1.0, 0.5],
+            [1.0, 1.0],
+            [0.5, 1.0],
+            [0.0, 1.0],
+            [0.0, 0.5],
+        ];
+        let mut global = Vec::new();
+        for (i, q) in uv.iter().enumerate() {
+            global.push(if i == 3 { global[2] } else { mesh.add_point(Point3::new(q[0], q[1], 0.0)) });
+        }
+        mesh.points_mut()[global[2].idx().expect("point")].set_point(Point3::new(1.0, 0.01, 0.0));
+        let segs = vec![[0, 1], [1, 2], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 0]];
+        (mesh, uv, global, segs)
+    }
+
+    #[test]
+    fn small_parameter_gap_at_a_vertex_is_closed() {
+        let (mesh, mut uv, mut global, mut segs) = square_with_gap(0.01);
+        let on_pole = close_at_poles(&Plane, &mesh, &mut uv, &mut global, &mut segs, 1.0, 0).expect("closed");
+        assert_eq!((uv.len(), global.len(), on_pole.len()), (8, 8, 8));
+        assert!(on_pole.iter().all(|&p| !p));
+        // the end where the surface meets the vertex
+        assert_eq!(uv[2], [1.0, 0.01]);
+        assert_eq!(segs, vec![[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 0]]);
+    }
+
+    #[test]
+    fn large_parameter_gap_stays_open() {
+        let (mesh, mut uv, mut global, mut segs) = square_with_gap(0.3);
+        assert!(close_at_poles(&Plane, &mesh, &mut uv, &mut global, &mut segs, 1.0, 0).is_none());
     }
 }
